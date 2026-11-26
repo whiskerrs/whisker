@@ -473,6 +473,11 @@ impl SurfaceRuntime {
         self.state.borrow().surface.scene().accepted_revision()
     }
 
+    /// Returns whether the scene held back a sub-pixel change it must still send exactly.
+    pub fn has_deferred_presentation(&self) -> bool {
+        self.state.borrow().surface.has_deferred_presentation()
+    }
+
     /// Returns the element contracts negotiated by this surface runtime.
     ///
     /// A Host binds this snapshot before accepting the first frame. Built-in
