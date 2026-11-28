@@ -266,7 +266,11 @@ pub fn app() -> Element {
             .iter()
             .find_map(|f| f.properties.get("name").and_then(|n| n.as_str()))
             .unwrap_or("");
-        let text = format!("{} {name}", layers.join(", "));
+        let at = tap
+            .position
+            .map(|p| format!("{:.4}, {:.4}", p.lat, p.lng))
+            .unwrap_or_default();
+        let text = format!("{at} {} {name}", layers.join(", "));
         tapped.set(text);
         let cluster = tap.features.iter().find_map(|f| {
             let id = f.properties.get("cluster_id")?.as_u64()?;

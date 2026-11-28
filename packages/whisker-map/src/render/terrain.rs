@@ -415,14 +415,16 @@ pub(crate) fn drape_size(view: &View, tile: PlacedTile, scale: f32, spent: &mut 
     } else {
         512.0
     } * f64::from(scale);
-    let mut size = SIZES
+    let wanted = SIZES
         .iter()
+        .position(|size| f64::from(*size) >= screen)
+        .unwrap_or(SIZES.len() - 1);
+    let size = SIZES[..=wanted]
+        .iter()
+        .rev()
         .copied()
-        .find(|size| f64::from(*size) >= screen)
-        .unwrap_or(SIZES[SIZES.len() - 1]);
-    if *spent + u64::from(size * size * 4) > BUDGET {
-        size = SIZES[0];
-    }
+        .find(|size| *spent + u64::from(size * size * 4) <= BUDGET)
+        .unwrap_or(SIZES[0]);
     *spent += u64::from(size * size * 4);
     size
 }

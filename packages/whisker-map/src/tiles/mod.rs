@@ -669,6 +669,7 @@ fn decode_dem(image: &image::RgbaImage, terrarium: bool) -> Dem {
     let stride = size as usize + 2;
     let mut heights = vec![0.0f32; stride * stride];
     for y in 0..size {
+        let mut last = 0.0;
         for x in 0..size {
             let [r, g, b, _] = image.get_pixel(x, y).0;
             let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
@@ -677,8 +678,11 @@ fn decode_dem(image: &image::RgbaImage, terrarium: bool) -> Dem {
             } else {
                 -10000.0 + (r * 256.0 * 256.0 + g * 256.0 + b) * 0.1
             };
-            // Some published tiles hold spikes far past any ground, such as 32767 m.
-            heights[(y as usize + 1) * stride + x as usize + 1] = height.clamp(-11_000.0, 9_000.0);
+            // Some published tiles hold no-data spikes such as 32767 m, which take their neighbor's height.
+            if (-11_000.0..=9_000.0).contains(&height) {
+                last = height;
+            }
+            heights[(y as usize + 1) * stride + x as usize + 1] = last;
         }
     }
     // Borders repeat the edge so slopes at the tile's edge stay flat.
