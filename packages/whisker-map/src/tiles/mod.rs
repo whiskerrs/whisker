@@ -247,7 +247,14 @@ impl TileSource {
             .collect();
         *self.layer_indices.borrow_mut() = indices;
         *self.layers.borrow_mut() = layers;
-        self.tiles.borrow_mut().clear();
+        // Raster tiles do not depend on the style's layers.
+        let raster = matches!(
+            self.source.borrow().kind,
+            SourceKind::Raster { .. } | SourceKind::RasterDem { .. }
+        );
+        if !raster {
+            self.tiles.borrow_mut().clear();
+        }
     }
 
     /// The zoom of the tiles that best fit a camera zoom.
@@ -353,6 +360,36 @@ impl TileSource {
         // Ancestors first, so children drawn later take their place.
         chosen.sort_by_key(|(p, _)| p.id.z);
         chosen
+    }
+
+    /// Asks for `id` and keeps it from eviction this frame.
+    pub fn want(self: &Rc<Self>, id: TileId) {
+        if self.ready.get() && self.in_bounds(id) {
+            self.request(id);
+        }
+    }
+
+    /// The tile `id` once it has loaded, without asking for it.
+    pub fn loaded_tile(&self, id: TileId) -> Option<Rc<LoadedTile>> {
+        let mut tiles = self.tiles.borrow_mut();
+        let entry = tiles.get_mut(&id)?;
+        entry.used = entry.used.max(self.frame.get());
+        match &entry.state {
+            TileState::Loaded(tile) => Some(tile.clone()),
+            _ => entry.previous.clone(),
+        }
+    }
+
+    /// Every tile that has loaded.
+    pub fn loaded_tiles(&self) -> Vec<Rc<LoadedTile>> {
+        self.tiles
+            .borrow()
+            .values()
+            .filter_map(|entry| match &entry.state {
+                TileState::Loaded(tile) => Some(tile.clone()),
+                _ => entry.previous.clone(),
+            })
+            .collect()
     }
 
     fn loaded(
@@ -640,7 +677,8 @@ fn decode_dem(image: &image::RgbaImage, terrarium: bool) -> Dem {
             } else {
                 -10000.0 + (r * 256.0 * 256.0 + g * 256.0 + b) * 0.1
             };
-            heights[(y as usize + 1) * stride + x as usize + 1] = height;
+            // Some published tiles hold spikes far past any ground, such as 32767 m.
+            heights[(y as usize + 1) * stride + x as usize + 1] = height.clamp(-11_000.0, 9_000.0);
         }
     }
     // Borders repeat the edge so slopes at the tile's edge stay flat.

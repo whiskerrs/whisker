@@ -505,6 +505,7 @@ impl LabelRenderer {
                 stencil: 0,
                 mesh: MeshRef::Labels(mesh),
                 texture: Some(TextureRef::Labels(texture)),
+                heights: None,
             });
         }
     }
@@ -665,6 +666,12 @@ impl Placer<'_> {
                 || screen.y < -VIEW_MARGIN
                 || screen.x > self.view.width + VIEW_MARGIN
                 || screen.y > self.view.height + VIEW_MARGIN
+            {
+                continue;
+            }
+            if self
+                .view
+                .tile_point_hidden(tile, anchor.point, f64::from(EXTENT))
             {
                 continue;
             }

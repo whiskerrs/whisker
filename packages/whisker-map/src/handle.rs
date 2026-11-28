@@ -9,10 +9,11 @@ use whisker::prelude::*;
 
 use crate::animation::{Animation, FlyPath, Motion};
 use crate::camera::MapCamera;
-use crate::geo::LatLng;
+use crate::geo::{LatLng, mercator};
 use crate::map::{MapInner, StyleEdit};
 use crate::query::{Keep, MapFeature, RenderedQuery, ScreenArea, SourceQuery};
 use crate::style::MapProjection;
+use crate::terrain::TerrainSnapshot;
 use crate::tiles::geojson::ClusterQuery;
 
 /// Passed as a `MapView`'s `map_ref:`, it reaches that map once it is mounted. Style and data
@@ -22,6 +23,7 @@ use crate::tiles::geojson::ClusterQuery;
 #[derive(Clone, Copy)]
 pub struct MapRef {
     map: StoredValue<RefCell<Slot>>,
+    terrain_revision: RwSignal<u64>,
 }
 
 type Change = Box<dyn FnOnce(&Rc<MapInner>)>;
@@ -43,6 +45,7 @@ impl MapRef {
     pub fn new() -> MapRef {
         MapRef {
             map: StoredValue::new(RefCell::new(Slot::default())),
+            terrain_revision: RwSignal::new(0),
         }
     }
 
@@ -52,6 +55,7 @@ impl MapRef {
             slot.map = Rc::downgrade(map);
             std::mem::take(&mut slot.waiting)
         });
+        map.bind_terrain_revision(self.terrain_revision);
         for change in waiting {
             change(map);
         }
@@ -118,6 +122,40 @@ impl MapRef {
     /// Lays the map out as `projection`, whatever the style asks for.
     pub fn set_projection(&self, projection: MapProjection) {
         self.change(move |map| map.set_projection(projection));
+    }
+
+    /// Raises the ground with `terrain`, given as a style's `terrain` JSON such as
+    /// `{"source": "dem", "exaggeration": 1.5}`, or lays it flat again with `None`.
+    pub fn set_terrain(&self, terrain: Option<serde_json::Value>) {
+        let edit = StyleEdit::SetTerrain(terrain);
+        self.change(move |map| map.edit_style(edit));
+    }
+
+    /// The ground's height at `place` in meters, multiplied by the terrain's exaggeration, from the
+    /// finest heights loaded there; `None` without terrain or before any heights there have loaded.
+    pub fn query_terrain_elevation(&self, place: LatLng) -> Option<f64> {
+        let relief = self.map()?.relief()?;
+        let (x, y) = mercator(place);
+        Some(relief.elevation(x, y)? * relief.exaggeration)
+    }
+
+    /// Goes up by one each time the terrain is set or more of its heights load, so that an effect
+    /// reading it can place things again with [`query_terrain_elevation`](Self::query_terrain_elevation).
+    pub fn terrain_revision(&self) -> Signal<u64> {
+        self.terrain_revision.into()
+    }
+
+    /// A copy of the terrain's loaded heights between `south_west` and `north_east`, to read off the
+    /// main thread; `None` without terrain.
+    ///
+    /// It holds whatever has loaded so far, so parts of the area may have no heights, where
+    /// [`TerrainSnapshot::elevation`] returns `None`.
+    pub fn terrain_snapshot(
+        &self,
+        south_west: LatLng,
+        north_east: LatLng,
+    ) -> Option<TerrainSnapshot> {
+        Some(self.map()?.relief()?.snapshot(south_west, north_east))
     }
 
     /// Where `place` is drawn, in logical pixels from the map's top left; `None` when it is behind

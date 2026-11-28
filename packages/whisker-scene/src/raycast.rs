@@ -131,6 +131,17 @@ pub(crate) fn ray_through(view_proj: Mat4, point: Vec2, size: Vec2) -> Option<Ra
     })
 }
 
+/// How far the ray through `point` runs from the near plane to the far plane.
+pub(crate) fn reach_through(view_proj: Mat4, point: Vec2, size: Vec2) -> f32 {
+    let inverse = view_proj.inverse();
+    let ndc = Vec2::new(point.x / size.x * 2.0 - 1.0, 1.0 - point.y / size.y * 2.0);
+    let unproject = |depth: f32| {
+        let p = inverse * Vec4::new(ndc.x, ndc.y, depth, 1.0);
+        p.truncate() / p.w
+    };
+    unproject(0.0).distance(unproject(1.0))
+}
+
 pub(crate) fn project(view_proj: Mat4, world: Vec3, size: Vec2) -> Option<Vec2> {
     let clip = view_proj * world.extend(1.0);
     if clip.w <= 0.0 {

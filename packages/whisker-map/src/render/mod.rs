@@ -10,22 +10,23 @@ use glam::{DMat4, Mat4};
 use whisker_surface::{FrameInfo, SurfaceSize};
 use whisker_wgpu::{Gpu, LayerTarget, Renderer, wgpu};
 
-use crate::camera::View;
-use crate::geo::{PlacedTile, globe_cells};
-use crate::map::{MapInner, StyleState};
+use crate::camera::{Ground, View};
+use crate::geo::{PlacedTile, TileId, globe_cells};
+use crate::map::{LayerSlot, MapInner, StyleState};
 use crate::style::color::Rgba;
 use crate::style::expr::Context;
 use crate::style::{Layer, LayerKind};
 use crate::tiles::bucket::{
     CircleVertex, EXTENT, ExtrusionVertex, FillVertex, Geometry, LineVertex,
 };
-use crate::tiles::{LoadedTile, TileContent};
+use crate::tiles::{LoadedTile, TileContent, TileSource};
 
 pub(crate) mod labels;
+mod terrain;
 
 pub(crate) use labels::PlacedLabel;
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const MSAA_SAMPLES: u32 = 4;
 
 /// The atmosphere's glow at the globe's edge and the space beyond, premultiplied sRGB.
@@ -44,6 +45,12 @@ pub(crate) struct FrameUniform {
     camera_dir: [f32; 4],
     halo: [f32; 4],
     space: [f32; 4],
+    terrain: [f32; 4],
+    inverse: [[f32; 4]; 4],
+    sky_color: [f32; 4],
+    horizon_color: [f32; 4],
+    fog_color: [f32; 4],
+    sky: [f32; 4],
 }
 
 #[repr(C)]
@@ -57,6 +64,7 @@ pub(crate) struct DrawUniform {
     pub dash0: [f32; 4],
     pub dash1: [f32; 4],
     pub tile: [f32; 4],
+    pub dem: [f32; 4],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -79,19 +87,27 @@ pub(crate) enum Program {
     /// The background on the globe's surface rather than across the screen.
     GlobeBackground,
     Atmosphere,
+    Hillshade,
+    ColorRelief,
+    /// A terrain tile raised over its heights, colored by its drape.
+    Ground,
+    Sky,
 }
 
 pub(crate) struct Shared {
     pub frame_layout: wgpu::BindGroupLayout,
     pub draw_layout: wgpu::BindGroupLayout,
     pub texture_layout: wgpu::BindGroupLayout,
+    pub heights_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
     pub symbol_shader: wgpu::ShaderModule,
     pub linear: wgpu::Sampler,
     /// Tile-sized meshes cut into 1, 2, 4 … 32 cells each way, indexed by the power of two.
     grids: Vec<GpuMesh>,
+    ground: GpuMesh,
     pub empty_texture: wgpu::BindGroup,
+    pub empty_heights: wgpu::BindGroup,
     pipelines: RefCell<HashMap<(Program, wgpu::TextureFormat, u32), wgpu::RenderPipeline>>,
 }
 
@@ -173,12 +189,26 @@ impl Shared {
                 },
             ],
         });
+        let heights_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("whisker-map heights"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("whisker-map"),
             bind_group_layouts: &[
                 Some(&frame_layout),
                 Some(&draw_layout),
                 Some(&texture_layout),
+                Some(&heights_layout),
             ],
             immediate_size: 0,
         });
@@ -208,16 +238,20 @@ impl Shared {
             &[0, 0, 0, 0],
             wgpu::TextureFormat::Rgba8Unorm,
         );
+        let empty_heights = heights_bind_group(gpu, &heights_layout, 1, &[0.0]);
         Shared {
             frame_layout,
             draw_layout,
             texture_layout,
+            heights_layout,
             layout,
             shader,
             symbol_shader,
             linear,
             grids,
+            ground: ground_mesh(gpu, 128),
             empty_texture: empty.1,
+            empty_heights,
             pipelines: RefCell::new(HashMap::new()),
         }
     }
@@ -254,6 +288,7 @@ impl Shared {
         let attrs_line = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4];
         let attrs_circle = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4];
         let attrs_quad = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
+        let attrs_ground = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32];
         let attrs_extrusion =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
         let attrs_symbol = labels::SYMBOL_ATTRIBUTES;
@@ -263,6 +298,16 @@ impl Shared {
                     (&self.shader, "vs_screen", "fs_solid", 0, &[])
                 }
                 Program::Atmosphere => (&self.shader, "vs_screen", "fs_atmosphere", 0, &[]),
+                Program::Sky => (&self.shader, "vs_screen", "fs_sky", 0, &[]),
+                Program::Hillshade => (&self.shader, "vs_raster", "fs_hillshade", 16, &attrs_quad),
+                Program::ColorRelief => (
+                    &self.shader,
+                    "vs_raster",
+                    "fs_color_relief",
+                    16,
+                    &attrs_quad,
+                ),
+                Program::Ground => (&self.shader, "vs_ground", "fs_ground", 20, &attrs_ground),
                 Program::GlobeBackground => {
                     (&self.shader, "vs_screen", "fs_globe_background", 0, &[])
                 }
@@ -349,7 +394,9 @@ impl Shared {
             | Program::Line
             | Program::LinePattern
             | Program::LineGradient
-            | Program::Raster => {
+            | Program::Raster
+            | Program::Hillshade
+            | Program::ColorRelief => {
                 let face = stencil_face(wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep);
                 wgpu::StencilState {
                     front: face,
@@ -398,9 +445,13 @@ impl Shared {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(program == Program::ExtrusionDepth),
+                    depth_write_enabled: Some(matches!(
+                        program,
+                        Program::ExtrusionDepth | Program::Ground
+                    )),
                     depth_compare: Some(match program {
                         Program::ExtrusionDepth => wgpu::CompareFunction::LessEqual,
+                        Program::Ground => wgpu::CompareFunction::Less,
                         Program::Extrusion | Program::ExtrusionPattern => {
                             wgpu::CompareFunction::Equal
                         }
@@ -437,6 +488,94 @@ fn grid_mesh(gpu: &Gpu, cells: u32) -> GpuMesh {
         }
     }
     GpuMesh::new(gpu, &vertices, &indices)
+}
+
+/// A terrain tile's square cut into `cells` each way, with skirts hanging from its edges so that
+/// neighbours of different heights leave no gap; the last attribute is 1 on a skirt's bottom.
+fn ground_mesh(gpu: &Gpu, cells: u32) -> GpuMesh {
+    let mut vertices: Vec<[f32; 5]> = Vec::new();
+    for j in 0..=cells {
+        for i in 0..=cells {
+            let (u, v) = (i as f32 / cells as f32, j as f32 / cells as f32);
+            vertices.push([u * EXTENT, v * EXTENT, u, v, 0.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    let row = cells + 1;
+    for j in 0..cells {
+        for i in 0..cells {
+            let a = j * row + i;
+            indices.extend_from_slice(&[a, a + 1, a + row, a + 1, a + row + 1, a + row]);
+        }
+    }
+    let edges: [Vec<u32>; 4] = [
+        (0..=cells).collect(),
+        (0..=cells).map(|i| cells * row + i).collect(),
+        (0..=cells).map(|j| j * row).collect(),
+        (0..=cells).map(|j| j * row + cells).collect(),
+    ];
+    for edge in edges {
+        let start = vertices.len() as u32;
+        for &top in &edge {
+            let mut bottom = vertices[top as usize];
+            bottom[4] = 1.0;
+            vertices.push(bottom);
+        }
+        for k in 0..cells as usize {
+            let (a, b) = (edge[k], edge[k + 1]);
+            let (c, d) = (start + k as u32, start + k as u32 + 1);
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+    }
+    GpuMesh::new(gpu, &vertices, &indices)
+}
+
+/// A heights texture of `size` samples across inside a one-sample border, in meters.
+pub(crate) fn heights_bind_group(
+    gpu: &Gpu,
+    layout: &wgpu::BindGroupLayout,
+    side: u32,
+    data: &[f32],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d {
+        width: side,
+        height: side,
+        depth_or_array_layers: 1,
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("whisker-map heights"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(data),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side * 4),
+            rows_per_image: Some(side),
+        },
+        size,
+    );
+    let view = texture.create_view(&Default::default());
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("whisker-map heights"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
 }
 
 /// Where a tile sits in the world, for projecting its units onto the globe.
@@ -547,6 +686,7 @@ impl GpuMesh {
 struct GpuTile {
     meshes: HashMap<usize, (Program, GpuMesh)>,
     raster: Option<wgpu::BindGroup>,
+    heights: Option<wgpu::BindGroup>,
 }
 
 /// How long a frame may spend putting newly made tiles on the GPU, after its first.
@@ -556,6 +696,7 @@ fn gpu_tile<'a>(gpu: &Gpu, shared: &Shared, tile: &'a LoadedTile) -> std::cell::
     if tile.gpu.borrow().is_none() {
         let mut meshes = HashMap::new();
         let mut raster = None;
+        let mut heights = None;
         match &tile.content {
             TileContent::Vector { buckets, .. } => {
                 for bucket in buckets {
@@ -592,7 +733,7 @@ fn gpu_tile<'a>(gpu: &Gpu, shared: &Shared, tile: &'a LoadedTile) -> std::cell::
                 );
             }
             TileContent::Dem(dem) => {
-                let shade = crate::raster::hillshade_texture(dem, tile.id.z);
+                let shade = crate::raster::hillshade_texture(dem, tile.id.z, tile.id.y);
                 raster = Some(
                     upload_texture(
                         gpu,
@@ -605,9 +746,19 @@ fn gpu_tile<'a>(gpu: &Gpu, shared: &Shared, tile: &'a LoadedTile) -> std::cell::
                     )
                     .1,
                 );
+                heights = Some(heights_bind_group(
+                    gpu,
+                    &shared.heights_layout,
+                    dem.size + 2,
+                    &dem.heights,
+                ));
             }
         }
-        *tile.gpu.borrow_mut() = Some(Box::new(GpuTile { meshes, raster }));
+        *tile.gpu.borrow_mut() = Some(Box::new(GpuTile {
+            meshes,
+            raster,
+            heights,
+        }));
     }
     std::cell::Ref::map(tile.gpu.borrow(), |gpu| {
         gpu.as_ref()
@@ -640,6 +791,7 @@ pub(crate) enum Step {
         stencil: u32,
         mesh: MeshRef,
         texture: Option<TextureRef>,
+        heights: Option<HeightsRef>,
     },
     Screen {
         program: Program,
@@ -654,7 +806,15 @@ pub(crate) enum MeshRef {
     Tile(Rc<LoadedTile>, usize),
     /// A tile's square cut into this many cells each way.
     Grid(u32),
+    Ground,
     Labels(usize),
+}
+
+#[derive(Clone)]
+pub(crate) enum HeightsRef {
+    /// A `raster-dem` tile's own heights.
+    Tile(Rc<LoadedTile>),
+    Group(wgpu::BindGroup),
 }
 
 #[derive(Clone)]
@@ -681,6 +841,9 @@ pub(crate) struct MapRenderer {
     labels: labels::LabelRenderer,
     /// Each `line-gradient` layer's colors, kept while the layer is in the style.
     gradients: Vec<(Arc<Layer>, wgpu::BindGroup)>,
+    /// Each `color-relief` layer's colors and the elevations at their ends.
+    ramps: Vec<(Arc<Layer>, wgpu::BindGroup, (f32, f32))>,
+    terrain: terrain::TerrainRenderer,
 }
 
 fn draw_buffer(
@@ -733,8 +896,19 @@ fn unplaced_layers(steps: &[Step], count: usize) -> Vec<usize> {
     (0..count).filter(|index| !placed[*index]).collect()
 }
 
-fn mat(m: DMat4) -> [[f32; 4]; 4] {
+pub(crate) fn mat(m: DMat4) -> [[f32; 4]; 4] {
     Mat4::from_cols_array(&m.to_cols_array().map(|v| v as f32)).to_cols_array_2d()
+}
+
+/// Which style layers a recording takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Every layer, on flat ground.
+    Flat,
+    /// Those that stand on the raised ground.
+    Raised,
+    /// Those drawn into a terrain tile's drape.
+    Drape,
 }
 
 /// The uniform data and steps one frame records before encoding them.
@@ -802,6 +976,8 @@ impl MapRenderer {
             attachments: None,
             labels,
             gradients: Vec::new(),
+            ramps: Vec::new(),
+            terrain: terrain::TerrainRenderer::default(),
         }
     }
 
@@ -846,6 +1022,7 @@ impl MapRenderer {
         map: &MapInner,
         view: &View,
         style: &StyleState,
+        wants: Option<(&Rc<TileSource>, &[TileId])>,
     ) -> TileSet {
         let deadline = web_time::Instant::now() + UPLOAD_BUDGET;
         let mut uploaded = false;
@@ -873,6 +1050,14 @@ impl MapRenderer {
             } else {
                 view.covering_tiles(z, min_z, 400)
             };
+            // The terrain's heights go first, ahead of the source's own tiles.
+            if let Some((dem, ids)) = wants
+                && Rc::ptr_eq(dem, source)
+            {
+                for id in ids {
+                    source.want(*id);
+                }
+            }
             let mut tiles = source.tiles_for(&wanted, &mut ready);
             tiles.truncate(254);
             source.evict();
@@ -884,7 +1069,8 @@ impl MapRenderer {
         tiles_by_source
     }
 
-    /// Records every style layer's draws for this frame.
+    /// Records the draws of the style layers `mode` takes for this frame.
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         gpu: &Gpu,
@@ -892,11 +1078,9 @@ impl MapRenderer {
         style: &StyleState,
         tiles_by_source: &TileSet,
         befores: &[Option<String>],
-    ) -> FrameRecorder {
-        let mut rec = FrameRecorder {
-            uniforms: Vec::new(),
-            steps: Vec::new(),
-        };
+        mode: Mode,
+        rec: &mut FrameRecorder,
+    ) {
         let zoom = view.zoom();
         let ctx = Context::zoom(zoom);
         let cells = |placed: &PlacedTile| {
@@ -916,11 +1100,18 @@ impl MapRenderer {
 
         self.gradients
             .retain(|(kept, _)| style.layers.iter().any(|layer| Arc::ptr_eq(layer, kept)));
+        self.ramps
+            .retain(|(kept, _, _)| style.layers.iter().any(|layer| Arc::ptr_eq(layer, kept)));
+        let relief = view.ground.as_ref().map(|ground| ground.relief.clone());
         let mut masked: Option<&str> = None;
         for (index, layer) in style.layers.iter().enumerate() {
             rec.steps
                 .extend(layers_before(befores, &layer.id).map(Step::Layer));
             if !layer.shown_at(zoom) {
+                continue;
+            }
+            let draped = terrain::draped(layer.kind);
+            if (mode == Mode::Raised && draped) || (mode == Mode::Drape && !draped) {
                 continue;
             }
             if layer.kind == LayerKind::Background {
@@ -942,7 +1133,7 @@ impl MapRenderer {
                 continue;
             }
             if layer.kind == LayerKind::Symbol {
-                self.labels.record_layer(index, &mut rec);
+                self.labels.record_layer(index, rec);
                 continue;
             }
             let Some(source_id) = layer.source.as_deref() else {
@@ -954,7 +1145,8 @@ impl MapRenderer {
             if tiles.is_empty() {
                 continue;
             }
-            if masked != Some(source_id) {
+            // What stands on the raised ground is not clipped to its tile.
+            if mode != Mode::Raised && masked != Some(source_id) {
                 rec.steps.push(Step::ClearMask);
                 for (i, (placed, _)) in tiles.iter().enumerate() {
                     let uniform = rec.push(DrawUniform {
@@ -976,19 +1168,53 @@ impl MapRenderer {
                 let matrix = mat(view.tile_matrix(*placed, f64::from(EXTENT)));
                 let units = f64::from(EXTENT) / (512.0 * 2f64.powf(zoom - f64::from(placed.id.z)));
                 match layer.kind {
-                    LayerKind::Raster | LayerKind::Hillshade => {
-                        if !matches!(tile.content, TileContent::Raster(_) | TileContent::Dem(_)) {
-                            continue;
-                        }
-                        let mut uniform = raster_uniform(layer, &ctx, matrix);
+                    LayerKind::Raster | LayerKind::Hillshade | LayerKind::ColorRelief => {
+                        let program = match (layer.kind, &tile.content) {
+                            (LayerKind::Raster, TileContent::Raster(_)) => Program::Raster,
+                            (LayerKind::Hillshade, TileContent::Dem(_)) => Program::Hillshade,
+                            (LayerKind::ColorRelief, TileContent::Dem(_)) => Program::ColorRelief,
+                            _ => continue,
+                        };
+                        let mut uniform = match program {
+                            Program::Hillshade => hillshade_uniform(layer, &ctx, matrix, view),
+                            Program::ColorRelief => {
+                                let (group, range) = self.ramp(gpu, layer);
+                                let mut uniform = DrawUniform {
+                                    matrix,
+                                    params: [
+                                        0.0,
+                                        layer.get("color-relief-opacity").number(&ctx, 1.0) as f32,
+                                        range.0,
+                                        range.1,
+                                    ],
+                                    ..Default::default()
+                                };
+                                if let TileContent::Dem(dem) = &tile.content {
+                                    uniform.dem = [0.0, 0.0, 1.0, dem.size as f32];
+                                }
+                                uniform.tile = tile_params(*placed);
+                                let uniform = rec.push(uniform);
+                                rec.steps.push(Step::Draw {
+                                    program,
+                                    uniform,
+                                    stencil,
+                                    mesh: MeshRef::Grid(cells(placed)),
+                                    texture: Some(TextureRef::Group(group)),
+                                    heights: Some(HeightsRef::Tile(tile.clone())),
+                                });
+                                continue;
+                            }
+                            _ => raster_uniform(layer, &ctx, matrix),
+                        };
                         uniform.tile = tile_params(*placed);
                         let uniform = rec.push(uniform);
                         rec.steps.push(Step::Draw {
-                            program: Program::Raster,
+                            program,
                             uniform,
                             stencil,
                             mesh: MeshRef::Grid(cells(placed)),
                             texture: Some(TextureRef::Tile(tile.clone())),
+                            heights: None,
                         });
                     }
                     _ => {
@@ -1040,6 +1266,14 @@ impl MapRenderer {
                             program = Program::LineGradient;
                             texture = Some(TextureRef::Group(self.gradient(gpu, layer)));
                         }
+                        let mut heights = None;
+                        if let Some(relief) = &relief
+                            && let Some((dem, group, _)) =
+                                self.terrain.heights(gpu, &self.shared, relief, placed.id)
+                        {
+                            uniform.dem = dem;
+                            heights = Some(HeightsRef::Group(group));
+                        }
                         uniform.tile = tile_params(*placed);
                         let uniform = rec.push(uniform);
                         rec.steps.push(Step::Draw {
@@ -1048,6 +1282,7 @@ impl MapRenderer {
                             stencil,
                             mesh: MeshRef::Tile(tile.clone(), index),
                             texture,
+                            heights,
                         });
                     }
                 }
@@ -1062,7 +1297,40 @@ impl MapRenderer {
                 rec.steps.extend(color);
             }
         }
-        rec
+    }
+
+    /// `layer`'s `color-relief-color` across 1024 texels between its lowest and highest stops,
+    /// premultiplied, and those stops.
+    fn ramp(&mut self, gpu: &Gpu, layer: &Arc<Layer>) -> (wgpu::BindGroup, (f32, f32)) {
+        if let Some((_, group, range)) = self.ramps.iter().find(|(l, _, _)| Arc::ptr_eq(l, layer)) {
+            return (group.clone(), *range);
+        }
+        let color = layer.get("color-relief-color");
+        let stops = color.input_stops();
+        let (low, high) = match (stops.first(), stops.last()) {
+            (Some(low), Some(high)) if high > low => (*low, *high),
+            (Some(low), _) => (*low, *low + 1.0),
+            _ => (0.0, 1.0),
+        };
+        let mut pixels = Vec::with_capacity(1024 * 4);
+        for i in 0..1024 {
+            let mut ctx = Context::zoom(0.0);
+            ctx.input = Some(low + (high - low) * f64::from(i) / 1023.0);
+            let c = color.color(&ctx, Rgba::TRANSPARENT).premultiplied(1.0);
+            pixels.extend(c.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+        let (_, group) = upload_texture(
+            gpu,
+            &self.shared.texture_layout,
+            &self.shared.linear,
+            1024,
+            1,
+            &pixels,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let range = (low as f32, high as f32);
+        self.ramps.push((layer.clone(), group.clone(), range));
+        (group, range)
     }
 
     /// `layer`'s `line-gradient` across 256 texels, premultiplied.
@@ -1205,16 +1473,51 @@ fn circle_uniform(layer: &Layer, ctx: &Context, matrix: [[f32; 4]; 4]) -> DrawUn
     }
 }
 
-fn raster_uniform(layer: &Layer, ctx: &Context, matrix: [[f32; 4]; 4]) -> DrawUniform {
-    if layer.kind == LayerKind::Hillshade {
-        let exaggeration = layer.get("hillshade-exaggeration").number(ctx, 0.5) as f32;
-        return DrawUniform {
-            matrix,
-            params: [0.0, exaggeration, 0.0, 0.0],
-            extra: [0.0, 1.0, 0.0, 0.0],
-            ..Default::default()
-        };
+fn hillshade_uniform(
+    layer: &Layer,
+    ctx: &Context,
+    matrix: [[f32; 4]; 4],
+    view: &View,
+) -> DrawUniform {
+    let method = match layer.get("hillshade-method").string(ctx).as_deref() {
+        Some("combined") => 1.0,
+        Some("igor") => 2.0,
+        Some("basic" | "multidirectional") => 3.0,
+        _ => 0.0,
+    };
+    let color =
+        |name: &str, fallback: Rgba| layer.get(name).color(ctx, fallback).premultiplied(1.0);
+    let mut azimuth = layer
+        .get("hillshade-illumination-direction")
+        .number(ctx, 335.0);
+    if layer
+        .get("hillshade-illumination-anchor")
+        .string(ctx)
+        .as_deref()
+        != Some("map")
+    {
+        azimuth += f64::from(view.camera.bearing);
     }
+    let altitude = layer
+        .get("hillshade-illumination-altitude")
+        .number(ctx, 45.0);
+    DrawUniform {
+        matrix,
+        color: color("hillshade-shadow-color", Rgba::BLACK),
+        color2: color("hillshade-highlight-color", Rgba([1.0; 4])),
+        dash0: color("hillshade-accent-color", Rgba::BLACK),
+        params: [
+            method,
+            layer.get("hillshade-exaggeration").number(ctx, 0.5) as f32,
+            azimuth.to_radians() as f32,
+            altitude.to_radians() as f32,
+        ],
+        extra: [1.0, 0.0, 0.0, 0.0],
+        ..Default::default()
+    }
+}
+
+fn raster_uniform(layer: &Layer, ctx: &Context, matrix: [[f32; 4]; 4]) -> DrawUniform {
     DrawUniform {
         matrix,
         params: [
@@ -1291,16 +1594,18 @@ impl Renderer for MapRenderer {
         let layers = map.layers();
         let mut targets = Vec::with_capacity(layers.len());
         for slot in &layers {
-            let target = view.layer_view(slot.anchor.get()).map(|local| LayerTarget {
-                view: mat(local),
-                projection: mat(view.perspective),
-                frame,
-                color_format: self.format,
-                depth_format: DEPTH_FORMAT,
-                samples: self.samples,
-                size: (self.size.width.max(1), self.size.height.max(1)),
-                scale: self.size.scale,
-            });
+            let target = view
+                .layer_view(slot.anchor.get(), slot.altitude.get())
+                .map(|local| LayerTarget {
+                    view: mat(local),
+                    projection: mat(view.perspective),
+                    frame,
+                    color_format: self.format,
+                    depth_format: DEPTH_FORMAT,
+                    samples: self.samples,
+                    size: (self.size.width.max(1), self.size.height.max(1)),
+                    scale: self.size.scale,
+                });
             slot.target.set(target);
             targets.push(target);
         }
@@ -1308,20 +1613,54 @@ impl Renderer for MapRenderer {
             .iter()
             .map(|slot| slot.before.borrow().clone())
             .collect();
-        let mut rec = match &style {
-            Some(style) => {
-                let tiles = Self::collect_tiles(gpu, &shared, &map, &view, style);
-                self.labels
-                    .prepare(gpu, &shared, &map, &view, style, &tiles);
-                let rec = self.record(gpu, &view, style, &tiles, &befores);
-                map.publish_frame(tiles, std::mem::take(&mut self.labels.placed));
-                rec
-            }
-            None => FrameRecorder {
-                uniforms: Vec::new(),
-                steps: Vec::new(),
-            },
+        self.terrain.begin_frame();
+        let terrain_tiles = match &view.ground {
+            Some(_) => terrain::terrain_tiles(&view),
+            None => Vec::new(),
         };
+        let mut rec = FrameRecorder {
+            uniforms: Vec::new(),
+            steps: Vec::new(),
+        };
+        let mut drapes = Vec::new();
+        if let Some(style) = &style {
+            let dems = view.ground.as_ref().map_or_else(Vec::new, |ground| {
+                terrain::dem_tiles(&ground.relief, &terrain_tiles)
+            });
+            let wants = view
+                .ground
+                .as_ref()
+                .map(|ground| (&ground.relief.source, dems.as_slice()));
+            let tiles = Self::collect_tiles(gpu, &shared, &map, &view, style, wants);
+            self.labels
+                .prepare(gpu, &shared, &map, &view, style, &tiles);
+            match &view.ground {
+                Some(ground) => {
+                    let uniform = rec.push(DrawUniform::default());
+                    rec.steps.push(Step::Screen {
+                        program: Program::Sky,
+                        uniform,
+                    });
+                    let ground = ground.clone();
+                    self.record_ground(
+                        gpu,
+                        &map,
+                        &view,
+                        &ground,
+                        style,
+                        &tiles,
+                        &terrain_tiles,
+                        &mut rec,
+                        &mut drapes,
+                    );
+                    self.record(gpu, &view, style, &tiles, &befores, Mode::Raised, &mut rec);
+                }
+                None => self.record(gpu, &view, style, &tiles, &befores, Mode::Flat, &mut rec),
+            }
+            map.publish_frame(tiles, std::mem::take(&mut self.labels.placed));
+        }
+        self.terrain
+            .end_frame(&terrain_tiles.iter().copied().collect());
         if let Some(style) = &style {
             self.labels.record_overlay(&mut rec, style);
         }
@@ -1331,7 +1670,7 @@ impl Renderer for MapRenderer {
             .as_ref()
             .map(|style| light_uniform(style, &view))
             .unwrap_or(([0.0, 0.0, 1.0, 0.5], [1.0; 4]));
-        let frame_uniform = FrameUniform {
+        let mut frame_uniform = FrameUniform {
             viewport: [
                 view.width as f32,
                 view.height as f32,
@@ -1351,7 +1690,33 @@ impl Renderer for MapRenderer {
             camera_dir: view.camera_dir.as_vec3().extend(0.0).to_array(),
             halo: HALO,
             space: SPACE,
+            inverse: mat(view.inverse),
+            ..FrameUniform::zeroed()
         };
+        if let Some(ground) = &view.ground {
+            frame_uniform.terrain = [
+                ground.relief.exaggeration as f32,
+                ground.base as f32,
+                ground.per_meter as f32,
+                1.0,
+            ];
+            let styled = style.as_ref().and_then(|style| style.sky.clone());
+            let fog = styled.is_some();
+            {
+                let sky = styled.unwrap_or_default();
+                let ctx = Context::zoom(view.zoom());
+                let color = |name: &str| sky.get(name).color(&ctx, Rgba::BLACK).premultiplied(1.0);
+                frame_uniform.sky_color = color("sky-color");
+                frame_uniform.horizon_color = color("horizon-color");
+                frame_uniform.fog_color = color("fog-color");
+                frame_uniform.sky = [
+                    sky.get("sky-horizon-blend").number(&ctx, 0.8) as f32,
+                    sky.get("horizon-fog-blend").number(&ctx, 0.8) as f32,
+                    sky.get("fog-ground-blend").number(&ctx, 0.5) as f32,
+                    if fog { view.far as f32 } else { 0.0 },
+                ];
+            }
+        }
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame_uniform));
 
@@ -1374,9 +1739,10 @@ impl Renderer for MapRenderer {
         let Some(attachments) = &self.attachments else {
             return;
         };
+        let depth = attachments.depth.clone();
         let (view_target, resolve_target) = match &attachments.msaa {
-            Some(msaa) => (msaa, Some(target)),
-            None => (target, None),
+            Some(msaa) => (msaa.clone(), Some(target)),
+            None => (target.clone(), None),
         };
         let clear = map.clear_color();
         let mut encoder = gpu
@@ -1389,11 +1755,53 @@ impl Renderer for MapRenderer {
                 slot.layer.borrow_mut().prepare(gpu, &mut encoder, target);
             }
         }
+        for (i, (tile, steps, uniform)) in drapes.iter().enumerate() {
+            let Some(drape) = self.terrain.drape(*tile) else {
+                continue;
+            };
+            let (size, color) = (drape.size, drape.view());
+            let depth = self.terrain.depth(gpu, size);
+            let frame_group = self.terrain.frame_group(gpu, &shared, i, uniform);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("whisker-map drape"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                ..Default::default()
+            });
+            self.encode(
+                gpu,
+                &mut pass,
+                steps,
+                &frame_group,
+                (terrain::DRAPE_FORMAT, 1),
+                (size, size),
+                &[],
+                &[],
+            );
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("whisker-map"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: view_target,
+                    view: &view_target,
                     depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
@@ -1406,7 +1814,7 @@ impl Renderer for MapRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &attachments.depth,
+                    view: &depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -1418,114 +1826,236 @@ impl Renderer for MapRenderer {
                 }),
                 ..Default::default()
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_bind_group(2, &shared.empty_texture, &[]);
-            let (format, samples) = (self.format, self.samples);
-            let mut current: Option<Program> = None;
-            let stride = self.draw_stride;
-            let offset = |uniform: u32| (u64::from(uniform) * stride) as u32;
-            let set_program =
-                |pass: &mut wgpu::RenderPass, current: &mut Option<Program>, program: Program| {
-                    if *current != Some(program) {
-                        pass.set_pipeline(&shared.pipeline(gpu, program, format, samples));
-                        *current = Some(program);
+            let size = (self.size.width.max(1), self.size.height.max(1));
+            self.encode(
+                gpu,
+                &mut pass,
+                &rec.steps,
+                &self.frame_bind_group,
+                (self.format, self.samples),
+                size,
+                &layers,
+                &targets,
+            );
+        }
+        gpu.queue.submit([encoder.finish()]);
+        map.end_frame(&view);
+    }
+}
+
+impl MapRenderer {
+    /// Records each terrain tile's ground, and the drapes that need drawing before it.
+    #[allow(clippy::too_many_arguments)]
+    fn record_ground(
+        &mut self,
+        gpu: &Gpu,
+        map: &MapInner,
+        view: &View,
+        ground: &Ground,
+        style: &StyleState,
+        tiles: &TileSet,
+        terrain_tiles: &[PlacedTile],
+        rec: &mut FrameRecorder,
+        drapes: &mut Vec<(PlacedTile, Vec<Step>, FrameUniform)>,
+    ) {
+        ground.relief.prune();
+        let shared = self.shared.clone();
+        let motion = terrain::motion_key(style, view);
+        let skirt = ((ground.high - ground.low).max(ground.per_meter * 100.0) * 0.2) as f32;
+        let (mut spent, mut redraws) = (0, 0);
+        let mut range = (f64::MAX, f64::MIN);
+        for &tile in terrain_tiles {
+            let over = terrain::tiles_over(tiles, style, tile);
+            let size = terrain::drape_size(view, tile, self.size.scale, &mut spent);
+            let key = terrain::content_key(style, &over);
+            let redraw = match self.terrain.stale(tile, size, key, motion) {
+                terrain::Stale::Fresh => false,
+                terrain::Stale::Content => true,
+                terrain::Stale::Motion => {
+                    redraws += 1;
+                    if redraws > terrain::REDRAWS {
+                        map.keep_drawing();
                     }
+                    redraws <= terrain::REDRAWS
+                }
+            };
+            if redraw {
+                self.terrain.claim(gpu, &shared, tile, size, key, motion);
+                let flat = terrain::drape_view(view, tile);
+                let outer = std::mem::take(&mut rec.steps);
+                self.record(gpu, &flat, style, &over, &[], Mode::Drape, rec);
+                let steps = std::mem::replace(&mut rec.steps, outer);
+                let (_, _, side) = terrain::tile_rect(view, tile);
+                let uniform = FrameUniform {
+                    viewport: [side as f32, side as f32, size as f32 / side as f32, 0.0],
+                    ..FrameUniform::zeroed()
                 };
-            let (width, height) = (self.size.width.max(1), self.size.height.max(1));
-            for step in &rec.steps {
-                match step {
-                    Step::Layer(index) => {
-                        let (Some(slot), Some(Some(target))) =
-                            (layers.get(*index), targets.get(*index))
-                        else {
-                            continue;
-                        };
-                        slot.layer.borrow_mut().draw(gpu, &mut pass, target);
-                        current = None;
-                        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-                        pass.set_scissor_rect(0, 0, width, height);
-                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                drapes.push((tile, steps, uniform));
+            }
+            let Some(drape) = self.terrain.drape(tile) else {
+                continue;
+            };
+            let texture = Some(TextureRef::Group(drape.group.clone()));
+            let mut uniform = DrawUniform {
+                matrix: mat(view.tile_matrix(tile, f64::from(EXTENT))),
+                tile: tile_params(tile),
+                params: [0.0, 1.0, 0.0, skirt],
+                ..Default::default()
+            };
+            let mut heights = None;
+            if let Some((dem, group, (low, high))) =
+                self.terrain.heights(gpu, &shared, &ground.relief, tile.id)
+            {
+                uniform.dem = dem;
+                heights = Some(HeightsRef::Group(group));
+                range = (range.0.min(f64::from(low)), range.1.max(f64::from(high)));
+            }
+
+            let uniform = rec.push(uniform);
+            rec.steps.push(Step::Draw {
+                program: Program::Ground,
+                uniform,
+                stencil: 0,
+                mesh: MeshRef::Ground,
+                texture,
+                heights,
+            });
+        }
+        if range.0 <= range.1 {
+            ground.relief.range.set(range);
+        }
+    }
+
+    /// Encodes `steps` into `pass`, a target of `size` physical pixels.
+    #[allow(clippy::too_many_arguments)]
+    fn encode(
+        &self,
+        gpu: &Gpu,
+        pass: &mut wgpu::RenderPass,
+        steps: &[Step],
+        frame_group: &wgpu::BindGroup,
+        (format, samples): (wgpu::TextureFormat, u32),
+        (width, height): (u32, u32),
+        layers: &[Rc<LayerSlot>],
+        targets: &[Option<LayerTarget>],
+    ) {
+        let shared = &self.shared;
+        let bind_defaults = |pass: &mut wgpu::RenderPass| {
+            pass.set_bind_group(0, frame_group, &[]);
+            pass.set_bind_group(2, &shared.empty_texture, &[]);
+            pass.set_bind_group(3, &shared.empty_heights, &[]);
+        };
+        bind_defaults(pass);
+        let mut current: Option<Program> = None;
+        let stride = self.draw_stride;
+        let offset = |uniform: u32| (u64::from(uniform) * stride) as u32;
+        let set_program =
+            |pass: &mut wgpu::RenderPass, current: &mut Option<Program>, program: Program| {
+                if *current != Some(program) {
+                    pass.set_pipeline(&shared.pipeline(gpu, program, format, samples));
+                    *current = Some(program);
+                }
+            };
+        let draw_mesh = |pass: &mut wgpu::RenderPass, mesh: &GpuMesh| {
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.count, 0, 0..1);
+        };
+        for step in steps {
+            match step {
+                Step::Layer(index) => {
+                    let (Some(slot), Some(Some(target))) =
+                        (layers.get(*index), targets.get(*index))
+                    else {
+                        continue;
+                    };
+                    slot.layer.borrow_mut().draw(gpu, pass, target);
+                    current = None;
+                    pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(0, 0, width, height);
+                    bind_defaults(pass);
+                }
+                Step::ClearMask => {
+                    set_program(pass, &mut current, Program::ClearMask);
+                    pass.set_stencil_reference(0);
+                    pass.set_bind_group(1, &self.draw_bind_group, &[0]);
+                    pass.draw(0..3, 0..1);
+                }
+                Step::Mask {
+                    uniform,
+                    stencil,
+                    cells,
+                } => {
+                    set_program(pass, &mut current, Program::Mask);
+                    pass.set_stencil_reference(*stencil);
+                    pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
+                    shared.draw_grid(pass, *cells);
+                }
+                Step::Screen { program, uniform } => {
+                    set_program(pass, &mut current, *program);
+                    pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
+                    pass.draw(0..3, 0..1);
+                }
+                Step::Draw {
+                    program,
+                    uniform,
+                    stencil,
+                    mesh,
+                    texture,
+                    heights,
+                } => {
+                    set_program(pass, &mut current, *program);
+                    pass.set_stencil_reference(*stencil);
+                    pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
+                    match texture {
+                        Some(TextureRef::Tile(tile)) => {
+                            let gpu_tile = gpu_tile(gpu, shared, tile);
+                            if let Some(group) = &gpu_tile.raster {
+                                pass.set_bind_group(2, group, &[]);
+                            }
+                        }
+                        Some(TextureRef::Labels(i)) => {
+                            if let Some(group) = self.labels.texture(*i) {
+                                pass.set_bind_group(2, group, &[]);
+                            }
+                        }
+                        Some(TextureRef::Group(group)) => pass.set_bind_group(2, group, &[]),
+                        None => {}
+                    }
+                    match heights {
+                        Some(HeightsRef::Tile(tile)) => {
+                            let gpu_tile = gpu_tile(gpu, shared, tile);
+                            if let Some(group) = &gpu_tile.heights {
+                                pass.set_bind_group(3, group, &[]);
+                            }
+                        }
+                        Some(HeightsRef::Group(group)) => pass.set_bind_group(3, group, &[]),
+                        None => {}
+                    }
+                    match mesh {
+                        MeshRef::Grid(cells) => shared.draw_grid(pass, *cells),
+                        MeshRef::Ground => draw_mesh(pass, &shared.ground),
+                        MeshRef::Tile(tile, layer) => {
+                            let gpu_tile = gpu_tile(gpu, shared, tile);
+                            if let Some((_, mesh)) = gpu_tile.meshes.get(layer) {
+                                draw_mesh(pass, mesh);
+                            }
+                        }
+                        MeshRef::Labels(i) => {
+                            if let Some(mesh) = self.labels.mesh(*i) {
+                                draw_mesh(pass, mesh);
+                            }
+                        }
+                    }
+                    if texture.is_some() {
                         pass.set_bind_group(2, &shared.empty_texture, &[]);
                     }
-                    Step::ClearMask => {
-                        set_program(&mut pass, &mut current, Program::ClearMask);
-                        pass.set_stencil_reference(0);
-                        pass.set_bind_group(1, &self.draw_bind_group, &[0]);
-                        pass.draw(0..3, 0..1);
-                    }
-                    Step::Mask {
-                        uniform,
-                        stencil,
-                        cells,
-                    } => {
-                        set_program(&mut pass, &mut current, Program::Mask);
-                        pass.set_stencil_reference(*stencil);
-                        pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
-                        shared.draw_grid(&mut pass, *cells);
-                    }
-                    Step::Screen { program, uniform } => {
-                        set_program(&mut pass, &mut current, *program);
-                        pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
-                        pass.draw(0..3, 0..1);
-                    }
-                    Step::Draw {
-                        program,
-                        uniform,
-                        stencil,
-                        mesh,
-                        texture,
-                    } => {
-                        set_program(&mut pass, &mut current, *program);
-                        pass.set_stencil_reference(*stencil);
-                        pass.set_bind_group(1, &self.draw_bind_group, &[offset(*uniform)]);
-                        match texture {
-                            Some(TextureRef::Tile(tile)) => {
-                                let gpu_tile = gpu_tile(gpu, &shared, tile);
-                                if let Some(group) = &gpu_tile.raster {
-                                    pass.set_bind_group(2, group, &[]);
-                                }
-                            }
-                            Some(TextureRef::Labels(i)) => {
-                                if let Some(group) = self.labels.texture(*i) {
-                                    pass.set_bind_group(2, group, &[]);
-                                }
-                            }
-                            Some(TextureRef::Group(group)) => pass.set_bind_group(2, group, &[]),
-                            None => {}
-                        }
-                        match mesh {
-                            MeshRef::Grid(cells) => shared.draw_grid(&mut pass, *cells),
-                            MeshRef::Tile(tile, layer) => {
-                                let gpu_tile = gpu_tile(gpu, &shared, tile);
-                                if let Some((_, mesh)) = gpu_tile.meshes.get(layer) {
-                                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                                    pass.set_index_buffer(
-                                        mesh.indices.slice(..),
-                                        wgpu::IndexFormat::Uint32,
-                                    );
-                                    pass.draw_indexed(0..mesh.count, 0, 0..1);
-                                }
-                            }
-                            MeshRef::Labels(i) => {
-                                if let Some(mesh) = self.labels.mesh(*i) {
-                                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                                    pass.set_index_buffer(
-                                        mesh.indices.slice(..),
-                                        wgpu::IndexFormat::Uint32,
-                                    );
-                                    pass.draw_indexed(0..mesh.count, 0, 0..1);
-                                }
-                            }
-                        }
-                        if texture.is_some() {
-                            pass.set_bind_group(2, &shared.empty_texture, &[]);
-                        }
+                    if heights.is_some() {
+                        pass.set_bind_group(3, &shared.empty_heights, &[]);
                     }
                 }
             }
         }
-        gpu.queue.submit([encoder.finish()]);
-        map.end_frame(&view);
     }
 }
 

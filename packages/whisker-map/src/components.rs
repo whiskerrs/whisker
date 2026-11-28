@@ -232,7 +232,12 @@ pub fn marker(position: Signal<LatLng>, children: Children) -> Element {
     }
 }
 
-/// Draws `layer` inside the map, in meters around `anchor`: +X east, +Y up and -Z north.
+/// Draws `layer` inside the map, in meters around `anchor` raised `altitude` meters: +X east, +Y
+/// up and -Z north.
+///
+/// `altitude` is in the units of [`MapRef::query_terrain_elevation`](crate::MapRef), so a layer
+/// at the ground's elevation stands on the terrain. X, Y and Z are meters at `anchor`'s latitude;
+/// the terrain's exaggeration does not stretch Y.
 ///
 /// The layer shares the map's depth, so extrusions drawn before it hide it and it hides those
 /// drawn after it where it is nearer. It draws beneath the style layer `before`, or above every
@@ -245,6 +250,7 @@ pub fn marker(position: Signal<LatLng>, children: Children) -> Element {
 pub fn map_layer(
     layer: LayerHandle,
     anchor: Signal<LatLng>,
+    #[prop(default = 0.0.into())] altitude: Signal<f64>,
     #[prop(default = None.into())] before: Signal<Option<String>>,
 ) -> Element {
     let map = use_context::<MapContext>()
@@ -253,6 +259,7 @@ pub fn map_layer(
     let slot = Rc::new(LayerSlot {
         layer: layer.clone(),
         anchor: Cell::new(anchor.try_get_untracked().unwrap_or(LatLng::new(0.0, 0.0))),
+        altitude: Cell::new(altitude.try_get_untracked().unwrap_or(0.0)),
         before: RefCell::new(before.try_get_untracked().flatten()),
         target: Cell::new(None),
     });
@@ -262,6 +269,7 @@ pub fn map_layer(
         let map = map.clone();
         effect(move || {
             slot.anchor.set(anchor.get());
+            slot.altitude.set(altitude.get());
             *slot.before.borrow_mut() = before.get();
             map.request_frame();
         });

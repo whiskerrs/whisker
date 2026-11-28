@@ -15,7 +15,7 @@ use whisker::css::Color;
 use whisker_surface::{FrameInfo, SurfaceSize};
 use whisker_wgpu::{Gpu, Layer, LayerHost, LayerTarget, Renderer, wgpu};
 
-use crate::raycast::{dispatch_tap, ray_through};
+use crate::raycast::{dispatch_tap, ray_through, reach_through};
 
 pub(crate) use collect::{Collected, Draw, camera_for, collect, within_distance};
 pub(crate) use pipeline::{material_source, translucent};
@@ -1046,9 +1046,11 @@ impl Layer for SceneLayer {
             return false;
         };
         let eye = view.inverse().transform_point3(Vec3::ZERO);
+        // Past the far plane nothing is drawn, so nothing there takes the tap.
+        let reach = reach_through(view_proj, Vec2::from(point), size);
         self.scene
             .raycast_from(ray, eye)
             .first()
-            .is_some_and(dispatch_tap)
+            .is_some_and(|hit| hit.distance <= reach && dispatch_tap(hit))
     }
 }
