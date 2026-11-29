@@ -10,7 +10,7 @@ use whisker::runtime::module::RustModuleRuntime;
 use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime};
 use whisker_engine::LayoutOptions;
 use whisker_protocol::{
-    CapabilityEntry, CapabilitySupport, InputEvent, InputEventKind, InputPoint, PointerId,
+    CapabilityEntry, CapabilitySupport, InputEvent, InputEventKind, InputPoint, NodeId, PointerId,
     PointerInput, PointerKind, ProtocolVersion, RenderCapabilities, RenderCapability, SurfaceId,
     WhiskerValue,
 };
@@ -21,9 +21,13 @@ use crate::scene::{GtkFrameSink, SharedScrollFeedback, max_scroll_offset};
 use crate::text::PangoMeasurementProvider;
 use crate::{LinuxAppConfig, LinuxError, LinuxModuleDefinition};
 
+type ViewFrame = Box<dyn FnOnce(f64)>;
+
 thread_local! {
     static APPLICATION: RefCell<Option<LinuxApplication>> = const { RefCell::new(None) };
     static FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static VIEW_FRAMES: RefCell<Vec<ViewFrame>> = const { RefCell::new(Vec::new()) };
+    static RUNNING_VIEW_FRAMES: Cell<bool> = const { Cell::new(false) };
     // Separate from APPLICATION so wakes raised during a frame can still schedule one.
     static SURFACE: RefCell<Option<NodeWidget>> = const { RefCell::new(None) };
 }
@@ -336,16 +340,60 @@ impl LinuxApplication {
             .map_err(|error| LinuxError(format!("dispatch GTK pointer input: {error}")))
     }
 
-    /// Scrolls the innermost enabled ScrollView under `point` that can still move.
-    fn scroll_at(&mut self, point: InputPoint, delta: [f32; 2]) -> bool {
-        let Some(widget) = self.surface.pick(
-            f64::from(point.x),
-            f64::from(point.y),
-            gtk::PickFlags::NON_TARGETABLE,
-        ) else {
-            return false;
+    /// Dispatches a wheel with deltas in logical pixels and returns whether a catching listener took
+    /// it, in which case the Host must not scroll.
+    fn dispatch_wheel(
+        &mut self,
+        point: InputPoint,
+        delta: [f32; 2],
+        ctrl_key: bool,
+        timestamp_ms: f64,
+    ) -> Result<bool, LinuxError> {
+        let mut detail = vec![
+            ("deltaX", WhiskerValue::Float(f64::from(delta[0]))),
+            ("deltaY", WhiskerValue::Float(f64::from(delta[1]))),
+            ("ctrlKey", WhiskerValue::Bool(ctrl_key)),
+        ];
+        if !ctrl_key && let Some((scroller, _)) = self.scroller_at(point, delta) {
+            detail.push(("scroller", WhiskerValue::Int(scroller.get() as i64)));
+        }
+        let presentation = self.feedback.borrow_mut().take_presentation_updates();
+        let event = InputEvent {
+            presentation_revision: None,
+            surface: self.runtime.surface().surface(),
+            timestamp_ms,
+            kind: InputEventKind::Wheel,
+            pointer: Some(PointerInput {
+                id: PointerId::new(1).expect("non-zero"),
+                kind: PointerKind::Mouse,
+                position: point,
+                buttons: 0,
+                changed_button: -1,
+            }),
+            target: None,
+            detail: WhiskerValue::map(detail),
         };
-        let mut node = self.frames.node_for_widget(&widget);
+        self.modules
+            .with_host(|| {
+                self.runtime
+                    .dispatch_input_with_presentation(&event, &presentation)
+            })
+            .map(|dispatch| dispatch.caught)
+            .map_err(|error| LinuxError(format!("dispatch GTK wheel input: {error}")))
+    }
+
+    fn scroll_at(&mut self, point: InputPoint, delta: [f32; 2]) -> bool {
+        self.scroller_at(point, delta)
+            .is_some_and(|(id, offset)| self.frames.scroll_to(id, offset))
+    }
+
+    /// The innermost enabled ScrollView under `point` that can still move by `delta`, and the offset
+    /// it would move to.
+    fn scroller_at(&self, point: InputPoint, delta: [f32; 2]) -> Option<(NodeId, [f32; 2])> {
+        let mut node = self
+            .surface
+            .hit_test(point.x, point.y)
+            .and_then(|widget| widget.state().id);
         while let Some(id) = node {
             let scroll = self.frames.widget(id).and_then(|widget| {
                 widget
@@ -366,16 +414,41 @@ impl LinuxApplication {
                 if target != scroll.offset[axis] {
                     let mut offset = scroll.offset;
                     offset[axis] = target;
-                    return self.frames.scroll_to(id, offset);
+                    return Some((id, offset));
                 }
             }
             node = self.frames.parent(id);
         }
-        false
+        None
     }
 }
 
+/// Calls `callback` with the frame clock time in milliseconds on the next frame, before Whisker
+/// applies that frame's updates, so what it publishes lands in the same frame.
+///
+/// It runs outside Whisker's commit, so it may update the runtime.
+pub fn request_view_frame(callback: impl FnOnce(f64) + 'static) {
+    VIEW_FRAMES.with_borrow_mut(|frames| frames.push(Box::new(callback)));
+    request_frame();
+}
+
+fn run_view_frames(timestamp_ms: f64) {
+    let due = VIEW_FRAMES.with_borrow_mut(std::mem::take);
+    if due.is_empty() {
+        return;
+    }
+    RUNNING_VIEW_FRAMES.set(true);
+    for callback in due {
+        callback(timestamp_ms);
+    }
+    RUNNING_VIEW_FRAMES.set(false);
+}
+
 pub(crate) fn request_frame() {
+    // The tick that follows the View frames picks up anything they wake.
+    if RUNNING_VIEW_FRAMES.get() {
+        return;
+    }
     if FRAME_SCHEDULED.replace(true) {
         return;
     }
@@ -387,10 +460,14 @@ pub(crate) fn request_frame() {
     surface.add_tick_callback(|_, clock| {
         FRAME_SCHEDULED.set(false);
         let timestamp_ms = clock.frame_time() as f64 / 1000.0;
+        run_view_frames(timestamp_ms);
         match with_application(|host| host.drive_frame(timestamp_ms)) {
             Ok(true) => request_frame(),
             Ok(false) => {}
             Err(error) => eprintln!("whisker: {error}"),
+        }
+        if VIEW_FRAMES.with_borrow(|frames| !frames.is_empty()) {
+            request_frame();
         }
         glib::ControlFlow::Break
     });
@@ -480,13 +557,11 @@ fn translate_pointer(
 }
 
 fn update_cursor(surface: &NodeWidget, point: InputPoint) {
-    let picked = surface.pick(
-        f64::from(point.x),
-        f64::from(point.y),
-        gtk::PickFlags::NON_TARGETABLE,
-    );
-    let name = picked.and_then(|widget| {
-        with_application(|host| Ok(host.frames.cursor_for_widget(&widget)))
+    let node = surface
+        .hit_test(point.x, point.y)
+        .and_then(|widget| widget.state().id);
+    let name = node.and_then(|node| {
+        with_application(|host| Ok(host.frames.cursor_for(node)))
             .ok()
             .flatten()
     });
@@ -528,7 +603,18 @@ fn install_input(surface: &NodeWidget) {
             .current_event()
             .and_then(|event| surface_point(&target, &event))
             .unwrap_or_else(|| last_pointer.get());
-        let moved = with_application(|host| Ok(host.scroll_at(point, delta))).unwrap_or(false);
+        let ctrl_key = controller
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK);
+        let timestamp_ms = f64::from(controller.current_event_time());
+        let moved = with_application(|host| {
+            Ok(host.dispatch_wheel(point, delta, ctrl_key, timestamp_ms)?
+                || host.scroll_at(point, delta))
+        })
+        .unwrap_or_else(|error| {
+            eprintln!("whisker: {error}");
+            false
+        });
         if moved {
             request_frame();
             glib::Propagation::Stop

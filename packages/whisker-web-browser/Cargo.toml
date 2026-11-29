@@ -1,6 +1,6 @@
 [package]
 name = "whisker-web-browser"
-version = "0.14.7"
+version = "0.14.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Whisker module mirroring Expo's expo-web-browser: openBrowserAsync (SFSafariViewController / Custom Tabs) and openAuthSessionAsync (ASWebAuthenticationSession / Custom Tabs + deep link) for in-app OAuth flows."
+readme = "../../README.md"
 
 include = [
     "Cargo.toml",
@@ -34,5 +35,5 @@ windows = { manifest = "desktop/Cargo.toml" }
 linux = { manifest = "desktop/Cargo.toml" }
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.18.1" }
+whisker = { path = "../../crates/whisker", version = "0.19.0" }
 futures-channel = "0.3"

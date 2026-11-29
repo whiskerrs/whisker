@@ -973,8 +973,14 @@ final class HostConformanceTests: XCTestCase {
                 WhiskerPropertyBinding(id: 2, name: "item-snap", value: .map),
                 WhiskerPropertyBinding(id: 3, name: "scroll-snap-stop", value: .string),
                 WhiskerPropertyBinding(id: 4, name: "enable-scroll", value: .bool),
+                WhiskerPropertyBinding(id: 5, name: "show-scroll-indicator", value: .bool),
+                WhiskerPropertyBinding(id: 6, name: "enable-refresh", value: .bool),
+                WhiskerPropertyBinding(id: 7, name: "refreshing", value: .bool),
             ],
-            events: [WhiskerEventBinding(id: 1, name: "scroll", detail: .map)],
+            events: [
+                WhiskerEventBinding(id: 1, name: "scroll", detail: .map),
+                WhiskerEventBinding(id: 2, name: "refresh", detail: .map),
+            ],
             commands: [
                 WhiskerCommandBinding(id: 1, name: "scrollTo", arguments: .map),
                 WhiskerCommandBinding(id: 2, name: "scrollBy", arguments: .map),
@@ -994,6 +1000,22 @@ final class HostConformanceTests: XCTestCase {
 
         scrollView.setScrollOrientation("horizontal")
         node.setWhiskerVisibility(true)
+        XCTAssertTrue(scrollView.showsHorizontalScrollIndicator)
+        XCTAssertFalse(scrollView.showsVerticalScrollIndicator)
+    }
+
+    func testScrollIndicatorCanBeDisabledIndependentlyOfVisibility() {
+        let scrollView = WhiskerScrollContainerView(frame: .zero)
+        scrollView.setScrollOrientation("horizontal")
+
+        scrollView.setScrollIndicatorVisible(false)
+        XCTAssertFalse(scrollView.showsHorizontalScrollIndicator)
+        XCTAssertFalse(scrollView.showsVerticalScrollIndicator)
+
+        scrollView.setWhiskerChromeVisible(true)
+        XCTAssertFalse(scrollView.showsHorizontalScrollIndicator)
+
+        scrollView.setScrollIndicatorVisible(true)
         XCTAssertTrue(scrollView.showsHorizontalScrollIndicator)
         XCTAssertFalse(scrollView.showsVerticalScrollIndicator)
     }
@@ -1039,8 +1061,14 @@ final class HostConformanceTests: XCTestCase {
                 WhiskerPropertyBinding(id: 2, name: "item-snap", value: .map),
                 WhiskerPropertyBinding(id: 3, name: "scroll-snap-stop", value: .string),
                 WhiskerPropertyBinding(id: 4, name: "enable-scroll", value: .bool),
+                WhiskerPropertyBinding(id: 5, name: "show-scroll-indicator", value: .bool),
+                WhiskerPropertyBinding(id: 6, name: "enable-refresh", value: .bool),
+                WhiskerPropertyBinding(id: 7, name: "refreshing", value: .bool),
             ],
-            events: [WhiskerEventBinding(id: 1, name: "scroll", detail: .map)],
+            events: [
+                WhiskerEventBinding(id: 1, name: "scroll", detail: .map),
+                WhiskerEventBinding(id: 2, name: "refresh", detail: .map),
+            ],
             commands: [
                 WhiskerCommandBinding(id: 1, name: "scrollTo", arguments: .map),
                 WhiskerCommandBinding(id: 2, name: "scrollBy", arguments: .map),
