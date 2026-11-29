@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Browser DOM Host for Whisker applications."
+readme = "../../README.md"
 
 [features]
 default = []
@@ -63,6 +64,8 @@ web-sys = { version = "0.3", features = [
     "Node",
     "Performance",
     "PointerEvent",
+    "AddEventListenerOptions",
+    "WheelEvent",
     "MouseEvent",
     "MouseEventInit",
     "KeyboardEvent",

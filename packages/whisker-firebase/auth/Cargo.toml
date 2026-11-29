@@ -1,6 +1,6 @@
 [package]
 name = "whisker-firebase-auth"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Firebase Authentication for Whisker"
+readme = "../../../README.md"
 include = ["Cargo.toml", "src/**", "bin/**", "Package.swift", "build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
 
 [lib]
@@ -31,9 +32,9 @@ android = { manifest = "build.gradle.kts" }
 ios = { manifest = "Package.swift" }
 
 [dependencies]
-whisker = { path = "../../../crates/whisker", version = "0.18.1" }
-whisker-firebase-core = { path = "../core", version = "0.1.4" }
-whisker-plugin = { path = "../../../crates/whisker-plugin", version = "0.18.1" }
+whisker = { path = "../../../crates/whisker", version = "0.19.0" }
+whisker-firebase-core = { path = "../core", version = "0.1.5" }
+whisker-plugin = { path = "../../../crates/whisker-plugin", version = "0.19.0" }
 serde = { workspace = true }
 anyhow = { workspace = true }
 

@@ -1,6 +1,6 @@
 [package]
 name = "whisker-video"
-version = "0.14.7"
+version = "0.14.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Whisker video element for Android, iOS, and Web, with imperative playback controls."
+readme = "../../README.md"
 
 # Phase K — explicit `include` list so a `cargo publish` of this crate
 # ships the Kotlin + Swift platform sources alongside `src/lib.rs`.
@@ -39,4 +40,4 @@ web = { manifest = "web/Cargo.toml" }
 # `::whisker::runtime::view::Element`, `::whisker::platform_module::WhiskerValue`,
 # …) resolve under the `whisker` name. A published module would write
 # `whisker = "0.1"`.
-whisker = { path = "../../crates/whisker", version = "0.18.1" }
+whisker = { path = "../../crates/whisker", version = "0.19.0" }

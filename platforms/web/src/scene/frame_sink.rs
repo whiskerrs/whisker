@@ -120,6 +120,8 @@ impl DomFrameSink {
         set_style(&root, "width", "100%")?;
         set_style(&root, "height", "100%")?;
         set_style(&root, "overflow", "hidden")?;
+        // Scroll views still pan, since a touch's effective touch-action stops at its nearest scroll container.
+        set_style(&root, "touch-action", "none")?;
         shadow
             .append_child(&root)
             .map_err(|error| js_error("attach Whisker Web surface root", error))?;
@@ -149,6 +151,26 @@ impl DomFrameSink {
 
     pub(crate) fn take_events(&self) -> Vec<WebProviderEvent> {
         self.pending_events.borrow_mut().drain(..).collect()
+    }
+
+    /// The scene node `element` presents, or the nearest one above it.
+    pub(crate) fn node_presenting(&self, element: &web_sys::Element) -> Option<NodeId> {
+        let mut current = Some(element.clone());
+        while let Some(element) = current {
+            if let Some(node) = self
+                .nodes
+                .iter()
+                .find(|(_, presented)| presented.is_same_node(Some(&element)))
+                .map(|(node, _)| *node)
+            {
+                return Some(node);
+            }
+            if element.is_same_node(Some(&self.root)) {
+                return None;
+            }
+            current = element.parent_element();
+        }
+        None
     }
 
     pub(crate) fn take_presentation_updates(

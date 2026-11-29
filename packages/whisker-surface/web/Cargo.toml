@@ -1,0 +1,14 @@
+[package]
+name = "whisker-surface-web"
+version = "0.1.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Web Host implementation for whisker-surface."
+readme = "../../../README.md"
+
+[dependencies]
+whisker-surface = { path = "..", version = "0.1.1" }
+whisker-web = { path = "../../../platforms/web", version = "0.19.2" }
+web-sys = { version = "0.3", features = ["Document", "Element", "Event", "EventTarget", "HtmlCanvasElement", "Window"] }
