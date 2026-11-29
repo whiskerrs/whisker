@@ -13,6 +13,7 @@ description = "Host-independent retained scene and frame production for Whisker.
 readme = "../../README.md"
 
 [dependencies]
+rustc-hash.workspace = true
 whisker-layout = { workspace = true }
 whisker-protocol = { workspace = true }
 whisker-style = { workspace = true }
