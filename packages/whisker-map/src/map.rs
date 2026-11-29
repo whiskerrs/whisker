@@ -409,6 +409,9 @@ impl MapInner {
     /// Advances any motion and resolves the camera for the frame about to draw.
     pub fn begin_frame(&self, frame: &FrameInfo, size: SurfaceSize) -> View {
         self.size.set(size);
+        if let Some(relief) = self.relief() {
+            relief.begin_frame();
+        }
         let sampled = {
             let view = self.view();
             self.animation

@@ -606,54 +606,47 @@ impl View {
         if outline.len() < 3 {
             return Vec::new();
         }
-        let tiles_at = |z: u8| f64::from(1u32 << z);
-        let scale = tiles_at(z) / self.world_size;
-        let (mut min, mut max) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
-        for point in &outline {
-            min = min.min(*point * scale);
-            max = max.max(*point * scale);
-        }
-        let center_tile = self.center * scale;
-        let count = tiles_at(z) as i64;
-        let y0 = min.y.floor().max(0.0) as i64;
-        let y1 = (max.y.floor() as i64).min(count - 1);
-        let x0 = min.x.floor() as i64;
-        let x1 = max.x.floor() as i64;
-        let polygon: Vec<DVec2> = convex_hull(outline.iter().map(|p| *p * scale).collect());
+        let count = 1i64 << z;
+        let scale = count as f64 / self.world_size;
+        let polygon = ConvexPolygon::new(convex_hull(outline.iter().map(|p| *p * scale).collect()));
+        let (min_x, max_x) = polygon
+            .points
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                (lo.min(p.x), hi.max(p.x))
+            });
+        let center = self.center * scale;
         let lod = self.camera.pitch > LOD_PITCH;
 
         let mut tiles = Vec::new();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let lo = DVec2::new(x as f64, y as f64);
-                if !square_meets_polygon(lo, 1.0, &polygon) {
+        let mut stack = Vec::new();
+        let copies = (min_x / count as f64).floor() as i64..=(max_x / count as f64).floor() as i64;
+        for wrap in copies {
+            stack.push((0u8, 0i64, 0i64));
+            while let Some((level, x, y)) = stack.pop() {
+                let span = (1i64 << (z - level)) as f64;
+                let lo = DVec2::new((wrap * count) as f64 + x as f64 * span, y as f64 * span);
+                if !polygon.meets_square(lo, span) {
                     continue;
                 }
-                let middle = lo + DVec2::splat(0.5);
-                let tile_z = if lod {
-                    lod_zoom(x, y, z, min_z, center_tile)
-                } else {
-                    z
-                };
-                let wrap = x.div_euclid(count);
-                let wx = x.rem_euclid(count) as u32;
-                let id = TileId::new(z, wx, y as u32).ancestor(tile_z);
-                let distance = (middle - center_tile).length_squared();
-                tiles.push((
-                    distance,
-                    PlacedTile {
-                        id,
-                        wrap: wrap as i32,
-                    },
-                ));
+                if level == z || (lod && level >= min_z && lod_stops(lo, span, center)) {
+                    let nearest = center.clamp(lo + 0.5, lo + DVec2::splat(span - 0.5));
+                    tiles.push((
+                        (nearest - center).length_squared(),
+                        PlacedTile {
+                            id: TileId::new(level, x as u32, y as u32),
+                            wrap: wrap as i32,
+                        },
+                    ));
+                    continue;
+                }
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    stack.push((level + 1, x * 2 + dx, y * 2 + dy));
+                }
             }
         }
         tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut seen = std::collections::HashSet::new();
-        let mut out: Vec<PlacedTile> = tiles
-            .into_iter()
-            .filter_map(|(_, tile)| seen.insert(tile).then_some(tile))
-            .collect();
+        let mut out: Vec<PlacedTile> = tiles.into_iter().map(|(_, tile)| tile).collect();
         out.truncate(max_tiles);
         out
     }
@@ -761,18 +754,13 @@ impl View {
 
 /// MapLibre's quadtree split: the zoom the tile at `x`, `y` of `z` is drawn from, where each level
 /// up is used once its tile lies farther from `center` (in tiles of `z`) than the level below needs.
-fn lod_zoom(x: i64, y: i64, z: u8, min_z: u8, center: DVec2) -> u8 {
-    for level in 0..z {
-        let span = 1i64 << (z - level);
-        let lo = DVec2::new(x.div_euclid(span) as f64, y.div_euclid(span) as f64) * span as f64;
-        let hi = lo + DVec2::splat(span as f64);
-        let longest = (center.clamp(lo, hi) - center).abs().max_element();
-        let split_within = LOD_RADIUS + span as f64 - 2.0;
-        if level >= min_z && longest > split_within {
-            return level;
-        }
-    }
-    z
+/// Whether the tiles inside a square `span` tiles across, at `lo`, all take its zoom, being far
+/// enough from `center`.
+fn lod_stops(lo: DVec2, span: f64, center: DVec2) -> bool {
+    let longest = (center.clamp(lo, lo + DVec2::splat(span)) - center)
+        .abs()
+        .max_element();
+    longest > LOD_RADIUS + span - 2.0
 }
 
 fn convex_hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
@@ -802,33 +790,46 @@ fn convex_hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
     lower
 }
 
-/// Whether an axis-aligned square meets a convex polygon, by separating axes.
-fn square_meets_polygon(lo: DVec2, size: f64, polygon: &[DVec2]) -> bool {
-    if polygon.len() < 3 {
-        return true;
-    }
-    let square = [
-        lo,
-        lo + DVec2::new(size, 0.0),
-        lo + DVec2::new(size, size),
-        lo + DVec2::new(0.0, size),
-    ];
-    let mut axes = vec![DVec2::X, DVec2::Y];
-    for i in 0..polygon.len() {
-        let edge = polygon[(i + 1) % polygon.len()] - polygon[i];
-        axes.push(edge.perp());
-    }
-    axes.iter().all(|axis| {
-        let range = |points: &[DVec2]| {
-            points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-                let d = p.dot(*axis);
-                (lo.min(d), hi.max(d))
+/// A convex polygon, with its extent along each axis that could separate a square from it.
+struct ConvexPolygon {
+    points: Vec<DVec2>,
+    axes: Vec<(DVec2, f64, f64)>,
+}
+
+impl ConvexPolygon {
+    fn new(points: Vec<DVec2>) -> Self {
+        let mut axes = vec![DVec2::X, DVec2::Y];
+        if points.len() >= 3 {
+            for i in 0..points.len() {
+                axes.push((points[(i + 1) % points.len()] - points[i]).perp());
+            }
+        }
+        let axes = axes
+            .into_iter()
+            .map(|axis| {
+                let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                    let d = p.dot(axis);
+                    (lo.min(d), hi.max(d))
+                });
+                (axis, lo, hi)
             })
-        };
-        let (a0, a1) = range(&square);
-        let (b0, b1) = range(polygon);
-        a1 >= b0 && b1 >= a0
-    })
+            .collect();
+        ConvexPolygon { points, axes }
+    }
+
+    /// Whether an axis-aligned square meets the polygon, by separating axes.
+    fn meets_square(&self, lo: DVec2, size: f64) -> bool {
+        if self.points.len() < 3 {
+            return true;
+        }
+        self.axes.iter().all(|&(axis, b0, b1)| {
+            let d = lo.dot(axis);
+            let (dx, dy) = (axis.x * size, axis.y * size);
+            let a0 = d + dx.min(0.0) + dy.min(0.0);
+            let a1 = d + dx.max(0.0) + dy.max(0.0);
+            a1 >= b0 && b1 >= a0
+        })
+    }
 }
 
 #[cfg(test)]
@@ -940,6 +941,18 @@ mod tests {
             }),
             "{tiles:?}"
         );
+    }
+
+    /// The zoom a tile at `z` takes from `lod_stops`, from the top down.
+    fn lod_zoom(x: i64, y: i64, z: u8, min_z: u8, center: DVec2) -> u8 {
+        (min_z..z)
+            .find(|&level| {
+                let span = 1i64 << (z - level);
+                let lo =
+                    DVec2::new(x.div_euclid(span) as f64, y.div_euclid(span) as f64) * span as f64;
+                lod_stops(lo, span as f64, center)
+            })
+            .unwrap_or(z)
     }
 
     #[test]

@@ -99,11 +99,21 @@ fn sample(size: u32, data: &[f32], u: f64, v: f64) -> f64 {
     top * (1.0 - fy) + bottom * fy
 }
 
+/// The deepest loaded tile over a point, and its heights.
+type Found = Rc<Option<(TileId, Heights)>>;
+
 /// The terrain of one style: its DEM source and how much taller the ground is drawn.
 pub(crate) struct Relief {
     pub source: Rc<TileSource>,
     pub exaggeration: f64,
     heights: RefCell<HashMap<TileId, Heights>>,
+    /// For each tile at the source's highest zoom, the deepest loaded tile over it and its heights,
+    /// until more tiles load.
+    deepest: RefCell<HashMap<TileId, Found>>,
+    /// The last entry of `deepest` read, so that nearby points skip the lookup.
+    last: RefCell<Option<(TileId, Found)>>,
+    /// The source's data version `deepest` was found under.
+    found_at: Cell<u64>,
     /// The lowest and highest ground, in meters before exaggeration, under the last frame.
     pub range: Cell<(f64, f64)>,
 }
@@ -114,6 +124,9 @@ impl Relief {
             source,
             exaggeration,
             heights: RefCell::new(HashMap::new()),
+            deepest: RefCell::new(HashMap::new()),
+            last: RefCell::new(None),
+            found_at: Cell::new(0),
             range: Cell::new((0.0, 0.0)),
         })
     }
@@ -167,6 +180,8 @@ impl Relief {
             if self.entry(other_id).is_none() {
                 continue;
             }
+            // Copies held here would make the border fill below copy the whole tile.
+            self.forget_deepest();
             let mut heights = self.heights.borrow_mut();
             let Some(other) = heights.get(&other_id).cloned() else {
                 continue;
@@ -211,11 +226,46 @@ impl Relief {
         let n = f64::from(1u32 << z);
         let tx = (x * n).floor().rem_euclid(n);
         let ty = (y * n).floor().clamp(0.0, n - 1.0);
-        let (id, heights) = self.deepest(TileId::new(z, tx as u32, ty as u32))?;
-        let n = f64::from(1u32 << id.z);
-        let u = x.rem_euclid(1.0) * n - f64::from(id.x);
-        let v = y * n - f64::from(id.y);
-        Some(heights.sample(u, v))
+        let top = TileId::new(z, tx as u32, ty as u32);
+        let at = |found: &Found| {
+            found.as_ref().as_ref().map(|(id, heights)| {
+                let n = f64::from(1u32 << id.z);
+                heights.sample(
+                    x.rem_euclid(1.0) * n - f64::from(id.x),
+                    y * n - f64::from(id.y),
+                )
+            })
+        };
+        if let Some((last, found)) = &*self.last.borrow()
+            && *last == top
+        {
+            return at(found);
+        }
+        let known = self.deepest.borrow().get(&top).cloned();
+        let found = match known {
+            Some(found) => found,
+            None => {
+                let found = Rc::new(self.deepest(top));
+                self.deepest.borrow_mut().insert(top, found.clone());
+                found
+            }
+        };
+        let height = at(&found);
+        *self.last.borrow_mut() = Some((top, found));
+        height
+    }
+
+    /// Forgets which tiles held the deepest heights once more have loaded.
+    pub fn begin_frame(&self) {
+        let version = self.source.data_version.get();
+        if self.found_at.replace(version) != version {
+            self.forget_deepest();
+        }
+    }
+
+    fn forget_deepest(&self) {
+        self.deepest.borrow_mut().clear();
+        self.last.borrow_mut().take();
     }
 
     /// Forgets the heights of tiles the source has let go of.
