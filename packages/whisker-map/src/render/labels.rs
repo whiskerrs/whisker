@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -11,9 +12,7 @@ use glam::DVec2;
 use web_time::Instant;
 use whisker_wgpu::{Gpu, wgpu};
 
-use super::{
-    DrawUniform, FrameRecorder, GpuMesh, MeshRef, Program, Shared, Step, TextureRef, TileSet,
-};
+use super::{DrawUniform, FrameRecorder, MeshRef, Program, Shared, Step, TextureRef, TileSet};
 use crate::camera::View;
 use crate::geo::{PlacedTile, TileId};
 use crate::map::{MapInner, StyleState};
@@ -321,7 +320,14 @@ struct Fade {
 pub(crate) struct LabelRenderer {
     atlas: Option<GlyphAtlas>,
     sprite_groups: Vec<(wgpu::BindGroup, [f32; 2])>,
-    meshes: Vec<Option<GpuMesh>>,
+    /// This frame's label vertices and indices, all draws packed into buffers kept across
+    /// frames, so a moving camera rewrites them instead of making new ones each frame.
+    vertices: Stream,
+    indices: Stream,
+    vertex_data: Vec<SymbolVertex>,
+    index_data: Vec<u32>,
+    /// Per mesh, its range of `indices`.
+    ranges: Vec<Range<u32>>,
     textures: Vec<wgpu::BindGroup>,
     /// Per style layer: the mesh, texture, and texture size of each draw, icons first.
     draws: HashMap<usize, Vec<(usize, usize, [f32; 2])>>,
@@ -337,7 +343,11 @@ impl LabelRenderer {
         LabelRenderer {
             atlas: None,
             sprite_groups: Vec::new(),
-            meshes: Vec::new(),
+            vertices: Stream::new("whisker-map label vertices", wgpu::BufferUsages::VERTEX),
+            indices: Stream::new("whisker-map label indices", wgpu::BufferUsages::INDEX),
+            vertex_data: Vec::new(),
+            index_data: Vec::new(),
+            ranges: Vec::new(),
             textures: Vec::new(),
             draws: HashMap::new(),
             fades: HashMap::new(),
@@ -356,7 +366,9 @@ impl LabelRenderer {
         style: &StyleState,
         tiles: &TileSet,
     ) {
-        self.meshes.clear();
+        self.vertex_data.clear();
+        self.index_data.clear();
+        self.ranges.clear();
         self.draws.clear();
         self.placed.clear();
         self.frame += 1;
@@ -479,12 +491,21 @@ impl LabelRenderer {
                 } else {
                     self.sprite_groups[texture - 1].1
                 };
-                self.meshes
-                    .push(Some(GpuMesh::new(gpu, &batch.vertices, &batch.indices)));
-                draws.push((self.meshes.len() - 1, texture, size));
+                // Rebased here rather than with a base vertex, which some GLES devices lack.
+                let base = self.vertex_data.len() as u32;
+                let start = self.index_data.len() as u32;
+                self.vertex_data.extend_from_slice(&batch.vertices);
+                self.index_data
+                    .extend(batch.indices.iter().map(|index| index + base));
+                self.ranges.push(start..self.index_data.len() as u32);
+                draws.push((self.ranges.len() - 1, texture, size));
             }
             self.draws.insert(index, draws);
         }
+        self.vertices
+            .upload(gpu, bytemuck::cast_slice(&self.vertex_data));
+        self.indices
+            .upload(gpu, bytemuck::cast_slice(&self.index_data));
         self.placed = placed;
         if animating {
             map.keep_drawing();
@@ -517,8 +538,63 @@ impl LabelRenderer {
         self.textures.get(index)
     }
 
-    pub fn mesh(&self, index: usize) -> Option<&GpuMesh> {
-        self.meshes.get(index).and_then(Option::as_ref)
+    /// Draws mesh `index` of this frame.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, index: usize) {
+        let (Some(range), Some(vertices), Some(indices)) = (
+            self.ranges.get(index),
+            &self.vertices.buffer,
+            &self.indices.buffer,
+        ) else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(range.clone(), 0, 0..1);
+    }
+}
+
+/// A GPU buffer rewritten each frame, replaced only when its contents outgrow it.
+struct Stream {
+    label: &'static str,
+    usage: wgpu::BufferUsages,
+    buffer: Option<wgpu::Buffer>,
+}
+
+impl Stream {
+    fn new(label: &'static str, usage: wgpu::BufferUsages) -> Stream {
+        Stream {
+            label,
+            usage,
+            buffer: None,
+        }
+    }
+
+    fn upload(&mut self, gpu: &Gpu, contents: &[u8]) {
+        if contents.is_empty() {
+            return;
+        }
+        let size = (contents.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < size)
+        {
+            // Grown with headroom so a few more labels next frame need no new buffer.
+            self.buffer = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: size.next_power_of_two().max(1 << 14),
+                usage: self.usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.buffer.as_ref().expect("buffer");
+        if contents.len() as u64 == size {
+            gpu.queue.write_buffer(buffer, 0, contents);
+        } else {
+            let mut padded = contents.to_vec();
+            padded.resize(size as usize, 0);
+            gpu.queue.write_buffer(buffer, 0, &padded);
+        }
     }
 }
 

@@ -2041,11 +2041,7 @@ impl MapRenderer {
                                 draw_mesh(pass, mesh);
                             }
                         }
-                        MeshRef::Labels(i) => {
-                            if let Some(mesh) = self.labels.mesh(*i) {
-                                draw_mesh(pass, mesh);
-                            }
-                        }
+                        MeshRef::Labels(i) => self.labels.draw(pass, *i),
                     }
                     if texture.is_some() {
                         pass.set_bind_group(2, &shared.empty_texture, &[]);
