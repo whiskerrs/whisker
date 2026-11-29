@@ -16,7 +16,8 @@ use crate::geo::LatLng;
 use crate::query::{Keep, MapFeature, MapTap, ScreenArea};
 use crate::render::{PlacedLabel, TileSet};
 use crate::sprite::SpriteStore;
-use crate::style::{GeoJsonOptions, Layer, Light, MapProjection, MapStyle, SourceKind, Style};
+use crate::style::{GeoJsonOptions, Layer, Light, MapProjection, MapStyle, Sky, SourceKind, Style};
+use crate::terrain::Relief;
 use crate::text::GlyphStore;
 use crate::tiles::pmtiles::Archive;
 use crate::tiles::{TileSource, log};
@@ -30,6 +31,8 @@ pub(crate) struct StyleState {
     pub sprite: Vec<(String, String)>,
     pub sprites: Rc<SpriteStore>,
     pub projection: MapProjection,
+    pub relief: Option<Rc<Relief>>,
+    pub sky: Option<Sky>,
     /// Asks the map for another frame once something it waits on has arrived.
     pub on_change: Rc<dyn Fn()>,
 }
@@ -38,6 +41,7 @@ pub(crate) struct StyleState {
 pub(crate) struct LayerSlot {
     pub layer: LayerHandle,
     pub anchor: Cell<LatLng>,
+    pub altitude: Cell<f64>,
     pub before: RefCell<Option<String>>,
     pub target: Cell<Option<LayerTarget>>,
 }
@@ -79,6 +83,9 @@ pub(crate) struct MapInner {
     touching: Cell<bool>,
     /// Each source's `data_version` as of the last frame.
     seen_data: RefCell<HashMap<String, u64>>,
+    terrain_revision: Cell<Option<RwSignal<u64>>>,
+    /// The terrain and its source's `data_version` as of the last frame.
+    seen_terrain: Cell<(usize, u64)>,
 }
 
 impl MapInner {
@@ -111,6 +118,8 @@ impl MapInner {
             idle: Cell::new(false),
             touching: Cell::new(false),
             seen_data: RefCell::new(HashMap::new()),
+            terrain_revision: Cell::new(None),
+            seen_terrain: Cell::new((0, 0)),
         })
     }
 
@@ -257,7 +266,33 @@ impl MapInner {
 
     pub fn view(&self) -> View {
         let (width, height) = self.logical_size();
-        View::projected(self.camera.get(), width, height, self.projection())
+        View::projected(self.camera.get(), width, height, self.projection()).grounded(self.relief())
+    }
+
+    pub fn relief(&self) -> Option<Rc<Relief>> {
+        self.style()?.relief.clone()
+    }
+
+    pub fn bind_terrain_revision(&self, signal: RwSignal<u64>) {
+        self.terrain_revision.set(Some(signal));
+    }
+
+    /// Bumps the terrain revision when the terrain or its loaded heights changed.
+    fn report_terrain(&self) {
+        let relief = self.relief();
+        let seen = relief.as_ref().map_or((0, 0), |relief| {
+            (
+                Rc::as_ptr(relief) as usize,
+                relief.source.data_version.get(),
+            )
+        });
+        if self.seen_terrain.replace(seen) != seen
+            && let Some(signal) = self.terrain_revision.get()
+        {
+            whisker::spawn_local(async move {
+                signal.set(signal.get_untracked().wrapping_add(1));
+            });
+        }
     }
 
     pub fn projection(&self) -> MapProjection {
@@ -358,8 +393,12 @@ impl MapInner {
 
     /// Offers a tap to the layers from the top down; returns whether one took it.
     pub fn tap_layers(&self, point: DVec2) -> bool {
+        let to_ground = self.view().perspective_to_ground(point);
         self.layers().iter().rev().any(|slot| {
-            slot.target.get().is_some_and(|target| {
+            slot.target.get().is_some_and(|mut target| {
+                if let Some(perspective) = to_ground {
+                    target.projection = crate::render::mat(perspective);
+                }
                 slot.layer
                     .borrow_mut()
                     .tap([point.x as f32, point.y as f32], &target)
@@ -370,6 +409,9 @@ impl MapInner {
     /// Advances any motion and resolves the camera for the frame about to draw.
     pub fn begin_frame(&self, frame: &FrameInfo, size: SurfaceSize) -> View {
         self.size.set(size);
+        if let Some(relief) = self.relief() {
+            relief.begin_frame();
+        }
         let sampled = {
             let view = self.view();
             self.animation
@@ -416,6 +458,7 @@ impl MapInner {
         let animating = self.animation.borrow().is_some();
         let moved = self.drawn_camera.replace(self.camera.get()) != self.camera.get();
         self.report(moved, animating);
+        self.report_terrain();
         if animating || moved || self.busy.get() {
             self.request_frame();
         }
@@ -592,7 +635,22 @@ impl MapInner {
             .into_iter()
             .map(|(id, url)| (id, resolve_url(base, &url)))
             .collect();
+        let relief = style.terrain.as_ref().and_then(|terrain| {
+            let source = sources.get(&terrain.source)?;
+            if !matches!(source.source.borrow().kind, SourceKind::RasterDem { .. }) {
+                return None;
+            }
+            previous
+                .as_ref()
+                .and_then(|p| p.relief.clone())
+                .filter(|kept| {
+                    Rc::ptr_eq(&kept.source, source) && kept.exaggeration == terrain.exaggeration
+                })
+                .or_else(|| Some(Relief::new(source.clone(), terrain.exaggeration)))
+        });
         let state = StyleState {
+            relief,
+            sky: style.sky,
             sources,
             layers,
             light: style.light,
@@ -621,6 +679,7 @@ impl MapInner {
 pub(crate) enum StyleEdit {
     AddSource(String, serde_json::Value),
     AddLayer(serde_json::Value, Option<String>),
+    SetTerrain(Option<serde_json::Value>),
 }
 
 impl StyleEdit {
@@ -653,6 +712,15 @@ impl StyleEdit {
                     })
                     .unwrap_or(layers.len());
                 layers.insert(index, layer);
+            }
+            StyleEdit::SetTerrain(terrain) => {
+                let Some(document) = document.as_object_mut() else {
+                    return;
+                };
+                match terrain {
+                    Some(terrain) => document.insert("terrain".to_string(), terrain),
+                    None => document.remove("terrain"),
+                };
             }
         }
     }

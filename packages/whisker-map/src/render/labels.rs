@@ -1,5 +1,6 @@
 //! Symbol layers: text and icons placed in screen space each frame.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -505,6 +506,7 @@ impl LabelRenderer {
                 stencil: 0,
                 mesh: MeshRef::Labels(mesh),
                 texture: Some(TextureRef::Labels(texture)),
+                heights: None,
             });
         }
     }
@@ -654,6 +656,11 @@ impl Placer<'_> {
         } else {
             symbol.anchors.clone()
         };
+        let line_screen = symbol
+            .line
+            .as_deref()
+            .filter(|_| symbol.along_line)
+            .map(|points| ScreenLine::new(self.view, tile, points));
         for anchor in &anchors {
             let Some(screen) =
                 self.view
@@ -673,20 +680,14 @@ impl Placer<'_> {
                 continue;
             }
             let key = label_key(symbol);
-            let line_screen = if symbol.along_line {
-                symbol.line.as_ref().and_then(|line| {
-                    line.iter()
-                        .map(|p| self.view.tile_point_to_screen(tile, *p, f64::from(EXTENT)))
-                        .collect::<Option<Vec<DVec2>>>()
+            let line_angle = line_screen
+                .as_ref()
+                .and_then(|line| {
+                    let a = line.at(anchor.segment)?;
+                    let b = line.at((anchor.segment + 1).min(line.len() - 1))?;
+                    Some((b - a).y.atan2((b - a).x))
                 })
-            } else {
-                None
-            };
-            let line_angle = line_screen.as_ref().map_or(0.0, |line| {
-                let a = line[anchor.segment];
-                let b = line[(anchor.segment + 1).min(line.len() - 1)];
-                (b - a).y.atan2((b - a).x)
-            });
+                .unwrap_or(0.0);
 
             // Text quads and collision boxes.
             let mut text_quads: Vec<([DVec2; 4], [f32; 4])> = Vec::new();
@@ -819,6 +820,13 @@ impl Placer<'_> {
             if !place_text && !place_icon {
                 continue;
             }
+            // Last, since the ground's march toward the camera costs more than the checks above.
+            if self
+                .view
+                .tile_point_hidden(tile, anchor.point, f64::from(EXTENT))
+            {
+                continue;
+            }
             if place_text && !props.text_ignore {
                 for b in &text_boxes {
                     self.grid.insert(*b);
@@ -881,13 +889,13 @@ impl Placer<'_> {
         &mut self,
         shaping: &Shaping,
         font_scale: f32,
-        line: &[DVec2],
+        line: &ScreenLine,
         segment: usize,
         anchor: DVec2,
         max_angle: f64,
     ) -> Option<(Vec<([DVec2; 4], [f32; 4])>, Vec<[f32; 4]>)> {
-        let a = line[segment];
-        let b = line[(segment + 1).min(line.len() - 1)];
+        let a = line.at(segment)?;
+        let b = line.at((segment + 1).min(line.len() - 1))?;
         let flip = (b - a).x < 0.0;
         let scale = f64::from(font_scale);
         let mut quads = Vec::new();
@@ -948,19 +956,72 @@ impl Placer<'_> {
     }
 }
 
+/// A line's points, each `None` where it does not reach the screen.
+trait Line {
+    fn len(&self) -> usize;
+    fn at(&self, index: usize) -> Option<DVec2>;
+}
+
+impl Line for [DVec2] {
+    fn len(&self) -> usize {
+        <[DVec2]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> Option<DVec2> {
+        Some(self[index])
+    }
+}
+
+/// A tile's line on screen, each point projected the first time a label reads it.
+struct ScreenLine<'a> {
+    view: &'a View,
+    tile: PlacedTile,
+    points: &'a [[f32; 2]],
+    screen: RefCell<Vec<Option<Option<DVec2>>>>,
+}
+
+impl<'a> ScreenLine<'a> {
+    fn new(view: &'a View, tile: PlacedTile, points: &'a [[f32; 2]]) -> Self {
+        ScreenLine {
+            view,
+            tile,
+            points,
+            screen: RefCell::new(vec![None; points.len()]),
+        }
+    }
+}
+
+impl Line for ScreenLine<'_> {
+    fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    fn at(&self, index: usize) -> Option<DVec2> {
+        *self.screen.borrow_mut()[index].get_or_insert_with(|| {
+            self.view
+                .tile_point_to_screen(self.tile, self.points[index], f64::from(EXTENT))
+        })
+    }
+}
+
 /// The point `distance` along `line` from `anchor`, which lies on `line[segment]..line[segment + 1]`,
 /// and the direction of the segment it lands on.
-fn walk(line: &[DVec2], segment: usize, anchor: DVec2, distance: f64) -> Option<(DVec2, f64)> {
+fn walk<L: Line + ?Sized>(
+    line: &L,
+    segment: usize,
+    anchor: DVec2,
+    distance: f64,
+) -> Option<(DVec2, f64)> {
     let direction = |a: DVec2, b: DVec2| (b - a).y.atan2((b - a).x);
     let mut remaining = distance.abs();
     let mut current = anchor;
     if distance >= 0.0 {
         let mut next = segment + 1;
         while next < line.len() {
-            let to = line[next];
+            let to = line.at(next)?;
             let length = (to - current).length();
             if remaining <= length {
-                let from = line[next - 1];
+                let from = line.at(next - 1)?;
                 let k = if length > 0.0 {
                     remaining / length
                 } else {
@@ -976,10 +1037,10 @@ fn walk(line: &[DVec2], segment: usize, anchor: DVec2, distance: f64) -> Option<
     } else {
         let mut previous = segment as isize;
         while previous >= 0 {
-            let to = line[previous as usize];
+            let to = line.at(previous as usize)?;
             let length = (to - current).length();
             if remaining <= length {
-                let after = line[(previous as usize + 1).min(line.len() - 1)];
+                let after = line.at((previous as usize + 1).min(line.len() - 1))?;
                 let k = if length > 0.0 {
                     remaining / length
                 } else {
@@ -1053,14 +1114,14 @@ mod tests {
             DVec2::new(10.0, 10.0),
         ];
         let anchor = DVec2::new(5.0, 0.0);
-        let (p, angle) = walk(&line, 0, anchor, 8.0).unwrap();
+        let (p, angle) = walk(&line[..], 0, anchor, 8.0).unwrap();
         assert!((p - DVec2::new(10.0, 3.0)).length() < 1e-9);
         assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
-        let (p, angle) = walk(&line, 0, anchor, -4.0).unwrap();
+        let (p, angle) = walk(&line[..], 0, anchor, -4.0).unwrap();
         assert!((p - DVec2::new(1.0, 0.0)).length() < 1e-9);
         assert!(angle.abs() < 1e-9);
-        assert!(walk(&line, 0, anchor, 30.0).is_none());
-        assert!(walk(&line, 0, anchor, -6.0).is_none());
+        assert!(walk(&line[..], 0, anchor, 30.0).is_none());
+        assert!(walk(&line[..], 0, anchor, -6.0).is_none());
     }
 
     #[test]

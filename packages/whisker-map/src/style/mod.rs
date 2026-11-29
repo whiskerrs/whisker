@@ -29,6 +29,7 @@ pub(crate) enum LayerKind {
     Symbol,
     Raster,
     Hillshade,
+    ColorRelief,
     FillExtrusion,
     Heatmap,
 }
@@ -43,6 +44,7 @@ impl LayerKind {
             "symbol" => LayerKind::Symbol,
             "raster" => LayerKind::Raster,
             "hillshade" => LayerKind::Hillshade,
+            "color-relief" => LayerKind::ColorRelief,
             "fill-extrusion" => LayerKind::FillExtrusion,
             "heatmap" => LayerKind::Heatmap,
             _ => return None,
@@ -248,6 +250,57 @@ pub(crate) struct Style {
     pub sprite: Vec<(String, String)>,
     pub projection: MapProjection,
     pub light: Light,
+    pub terrain: Option<Terrain>,
+    pub sky: Option<Sky>,
+}
+
+/// The style's root `terrain`: the `raster-dem` source that raises the ground, and how much.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Terrain {
+    pub source: String,
+    pub exaggeration: f64,
+}
+
+impl Terrain {
+    pub fn parse(json: &Json) -> Option<Terrain> {
+        Some(Terrain {
+            source: json.get("source")?.as_str()?.to_string(),
+            exaggeration: json
+                .get("exaggeration")
+                .and_then(Json::as_f64)
+                .unwrap_or(1.0),
+        })
+    }
+}
+
+/// The style's root `sky`, drawn above the horizon and as fog over distant ground.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Sky {
+    properties: HashMap<String, Property>,
+}
+
+impl Sky {
+    fn parse(json: &Json) -> Sky {
+        let properties = json
+            .as_object()
+            .map(|object| {
+                object
+                    .iter()
+                    .map(|(name, value)| {
+                        (name.clone(), Property::parse(value, property_kind(name)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Sky { properties }
+    }
+
+    pub fn get(&self, name: &str) -> Property {
+        self.properties
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| default_property(name))
+    }
 }
 
 /// The style's root `light`, which shades extruded buildings.
@@ -332,6 +385,11 @@ impl Style {
             sources,
             layers,
             layers_json,
+            terrain: json.get("terrain").and_then(Terrain::parse),
+            sky: json
+                .get("sky")
+                .filter(|sky| sky.is_object())
+                .map(Sky::parse),
             glyphs: json
                 .get("glyphs")
                 .and_then(Json::as_str)
@@ -422,6 +480,7 @@ pub(crate) fn property_kind(name: &str) -> Kind {
         | "icon-text-fit"
         | "raster-resampling"
         | "hillshade-illumination-anchor"
+        | "hillshade-method"
         | "symbol-z-order"
         | "fill-pattern"
         | "line-pattern"
@@ -470,7 +529,13 @@ fn default_value(name: &str) -> Value {
         | "icon-color"
         | "fill-extrusion-color"
         | "hillshade-shadow-color" => black,
-        "circle-stroke-color" | "text-halo-color" | "icon-halo-color" => transparent,
+        "circle-stroke-color" | "text-halo-color" | "icon-halo-color" | "color-relief-color" => {
+            transparent
+        }
+        "sky-color" => Value::Color(color::Rgba([0.533, 0.776, 0.988, 1.0])),
+        "horizon-color" | "fog-color" => Value::Color(color::Rgba([1.0, 1.0, 1.0, 1.0])),
+        "sky-horizon-blend" | "horizon-fog-blend" | "atmosphere-blend" => n(0.8),
+        "fog-ground-blend" => n(0.5),
         "hillshade-highlight-color" => Value::Color(color::Rgba([1.0, 1.0, 1.0, 1.0])),
         "hillshade-accent-color" => black,
         "background-opacity"
@@ -483,6 +548,7 @@ fn default_value(name: &str) -> Value {
         | "raster-opacity"
         | "fill-extrusion-opacity"
         | "heatmap-opacity"
+        | "color-relief-opacity"
         | "icon-size"
         | "raster-contrast-unused"
         | "raster-brightness-max"
@@ -500,6 +566,7 @@ fn default_value(name: &str) -> Value {
         "heatmap-radius" => n(30.0),
         "hillshade-exaggeration" => n(0.5),
         "hillshade-illumination-direction" => n(335.0),
+        "hillshade-illumination-altitude" => n(45.0),
         "raster-fade-duration" => n(300.0),
         "line-miter-limit" => n(2.0),
         "line-round-limit" => n(1.05),
@@ -520,6 +587,7 @@ fn default_value(name: &str) -> Value {
         | "text-pitch-alignment"
         | "icon-pitch-alignment" => s("auto"),
         "fill-translate-anchor" | "line-translate-anchor" | "circle-translate-anchor" => s("map"),
+        "hillshade-illumination-anchor" => s("viewport"),
         "circle-pitch-alignment" | "circle-pitch-scale" => s("viewport"),
         "text-offset" | "icon-offset" | "fill-translate" | "line-translate"
         | "circle-translate" | "text-translate" | "icon-translate" => {

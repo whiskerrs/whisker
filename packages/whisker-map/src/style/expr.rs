@@ -282,6 +282,47 @@ impl Property {
         coerce(eval(&self.expr, ctx, &mut scope), self.kind)
     }
 
+    /// The stops of the `interpolate` and `step` expressions that read the input, such as
+    /// `["elevation"]`, in ascending order.
+    pub fn input_stops(&self) -> Vec<f64> {
+        fn walk(expr: &Expr, out: &mut Vec<f64>) {
+            match expr {
+                Expr::Interpolate { input, stops, .. } | Expr::Step { input, stops, .. }
+                    if matches!(**input, Expr::Input) =>
+                {
+                    out.extend(stops.iter().map(|(stop, _)| *stop));
+                }
+                _ => {}
+            }
+            match expr {
+                Expr::Interpolate { stops, .. } => {
+                    stops.iter().for_each(|(_, e)| walk(e, out));
+                }
+                Expr::Step { first, stops, .. } => {
+                    walk(first, out);
+                    stops.iter().for_each(|(_, e)| walk(e, out));
+                }
+                Expr::Case { arms, otherwise } => {
+                    arms.iter().for_each(|(_, e)| walk(e, out));
+                    walk(otherwise, out);
+                }
+                Expr::Match {
+                    arms, otherwise, ..
+                } => {
+                    arms.iter().for_each(|(_, e)| walk(e, out));
+                    walk(otherwise, out);
+                }
+                Expr::Let(_, body) => walk(body, out),
+                _ => {}
+            }
+        }
+        let mut stops = Vec::new();
+        walk(&self.expr, &mut stops);
+        stops.sort_by(f64::total_cmp);
+        stops.dedup();
+        stops
+    }
+
     pub fn number(&self, ctx: &Context, fallback: f64) -> f64 {
         self.eval(ctx).as_f64().unwrap_or(fallback)
     }

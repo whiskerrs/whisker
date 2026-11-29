@@ -1,5 +1,7 @@
 //! Where the map looks from, and the matrices and tiles that follow from it.
 
+use std::rc::Rc;
+
 use glam::{DMat4, DVec2, DVec3, DVec4};
 
 use crate::geo::{
@@ -7,6 +9,7 @@ use crate::geo::{
     unmercator,
 };
 use crate::style::MapProjection;
+use crate::terrain::Relief;
 
 const EARTH_CIRCUMFERENCE: f64 = 40_075_016.686;
 
@@ -87,7 +90,46 @@ pub(crate) struct View {
     pub camera_dir: DVec3,
     /// The dot product with `camera_dir` below which the globe is past the horizon.
     pub horizon: f64,
+    pub near: f64,
+    pub far: f64,
+    /// The raised ground, on flat Mercator only.
+    pub ground: Option<Ground>,
 }
+
+/// The terrain as one view draws it: heights become world pixels above the ground at `base`.
+#[derive(Clone)]
+pub(crate) struct Ground {
+    pub relief: Rc<Relief>,
+    /// The exaggerated height in meters drawn at z 0: the ground under the center, lowered so
+    /// that no hill reaches the camera.
+    pub base: f64,
+    /// World pixels per meter of height.
+    pub per_meter: f64,
+    /// The lowest and highest ground under the last frame, as world z.
+    pub low: f64,
+    pub high: f64,
+}
+
+impl std::fmt::Debug for Ground {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ground")
+            .field("base", &self.base)
+            .field("per_meter", &self.per_meter)
+            .finish()
+    }
+}
+
+impl Ground {
+    /// The exaggerated height in meters at a Mercator point, sea level where no heights loaded.
+    pub fn height(&self, x: f64, y: f64) -> f64 {
+        self.relief
+            .elevation(x, y)
+            .map_or(0.0, |h| h * self.relief.exaggeration)
+    }
+}
+
+/// The ground stays at least this many meters below the camera.
+const CLEARANCE: f64 = 50.0;
 
 impl View {
     /// A flat Mercator view; `width` and `height` are logical pixels.
@@ -99,6 +141,7 @@ impl View {
     /// The same viewport and projection looking from `camera`.
     pub fn at(&self, camera: MapCamera) -> View {
         View::projected(camera, self.width, self.height, self.projection)
+            .grounded(self.ground.as_ref().map(|g| g.relief.clone()))
     }
 
     pub fn projected(
@@ -187,7 +230,75 @@ impl View {
             globe_world: to_world,
             camera_dir: eye_unit / distance,
             horizon: 1.0 / distance,
+            near,
+            far,
+            ground: None,
         }
+    }
+
+    /// This view over `relief`'s raised ground, which only flat Mercator draws.
+    pub fn grounded(mut self, relief: Option<Rc<Relief>>) -> View {
+        let Some(relief) = relief.filter(|_| self.globe <= 0.0) else {
+            return self;
+        };
+        let (cx, cy) = (
+            self.center.x / self.world_size,
+            self.center.y / self.world_size,
+        );
+        let exaggeration = relief.exaggeration;
+        let per_meter = self.pixels_per_meter();
+        let mut base = relief.elevation(cx, cy).map_or(0.0, |h| h * exaggeration);
+        let eye = self.eye.inverse().transform_point3(DVec3::ZERO);
+        if let Some(under) = relief.elevation(eye.x / self.world_size, eye.y / self.world_size) {
+            let clearance = (CLEARANCE * per_meter).max(self.near * 2.0);
+            let top = (under * exaggeration - base) * per_meter + clearance;
+            if top > eye.z {
+                base += (top - eye.z) / per_meter;
+            }
+        }
+        let (lowest, highest) = relief.range.get();
+        // Ground whose heights have not loaded stands at sea level.
+        let low = ((lowest.min(0.0) * exaggeration - base) * per_meter).min(0.0);
+        let high = ((highest * exaggeration - base) * per_meter).max(0.0);
+        // Ground below the center's reaches past the flat far plane, and hills stand above it.
+        let camera_height = eye.z.max(1.0);
+        self.far *= 1.0 + ((-low) / camera_height).min(8.0) + 0.5;
+        self.perspective =
+            DMat4::perspective_rh(FOV_Y, self.width / self.height, self.near, self.far);
+        self.proj = self.perspective * self.eye;
+        self.inverse = self.proj.inverse();
+        self.ground = Some(Ground {
+            relief,
+            base,
+            per_meter,
+            low,
+            high,
+        });
+        self
+    }
+
+    /// The world z of the ground at a world point, 0 without terrain.
+    pub fn ground_z(&self, world: DVec2) -> f64 {
+        self.ground.as_ref().map_or(0.0, |g| {
+            (g.height(world.x / self.world_size, world.y / self.world_size) - g.base) * g.per_meter
+        })
+    }
+
+    /// Whether the ground stands between the camera and `world`.
+    pub fn hidden(&self, world: DVec3) -> bool {
+        let Some(ground) = &self.ground else {
+            return false;
+        };
+        let eye = self.eye.inverse().transform_point3(DVec3::ZERO);
+        let steps = 16;
+        (1..steps).any(|i| {
+            let t = f64::from(i) / f64::from(steps);
+            let p = world.lerp(eye, t * t);
+            if p.z > ground.high {
+                return false;
+            }
+            self.ground_z(p.truncate()) > p.z + 1.0
+        })
     }
 
     pub fn zoom(&self) -> f64 {
@@ -212,25 +323,63 @@ impl View {
         point: [f32; 2],
         extent: f64,
     ) -> Option<DVec2> {
-        let n = f64::from(1u32 << tile.id.z);
-        let scale = self.world_size / n;
-        let x = (f64::from(tile.id.x) + f64::from(tile.wrap) * n + f64::from(point[0]) / extent)
-            * scale;
-        let y = (f64::from(tile.id.y) + f64::from(point[1]) / extent) * scale;
-        self.world_to_screen(DVec3::new(x, y, 0.0))
+        let world = self.tile_world(tile, point, extent);
+        self.world_to_screen(world.extend(self.ground_z(world)))
     }
 
-    /// Takes a layer's local space, meters with +X east, +Y up and -Z north on the ground at
-    /// `anchor`, to the camera's view space; `None` while `anchor` is past the globe's horizon.
-    pub fn layer_view(&self, anchor: LatLng) -> Option<DMat4> {
+    /// The perspective with its far plane moved in to the raised ground under a screen point, so
+    /// that what stands behind that ground lies past it.
+    pub fn perspective_to_ground(&self, point: DVec2) -> Option<DMat4> {
+        self.ground.as_ref()?;
+        let world = self.screen_to_world(point)?;
+        let depth = -self
+            .eye
+            .transform_point3(world.extend(self.ground_z(world)))
+            .z;
+        let far = (depth * 1.001).max(self.near * 2.0);
+        Some(DMat4::perspective_rh(
+            FOV_Y,
+            self.width / self.height,
+            self.near,
+            far,
+        ))
+    }
+
+    /// Whether the ground hides a point in a tile's own units, 0 to `extent` across.
+    pub fn tile_point_hidden(&self, tile: PlacedTile, point: [f32; 2], extent: f64) -> bool {
+        if self.ground.is_none() {
+            return false;
+        }
+        let world = self.tile_world(tile, point, extent);
+        self.hidden(world.extend(self.ground_z(world)))
+    }
+
+    fn tile_world(&self, tile: PlacedTile, point: [f32; 2], extent: f64) -> DVec2 {
+        let n = f64::from(1u32 << tile.id.z);
+        let scale = self.world_size / n;
+        DVec2::new(
+            (f64::from(tile.id.x) + f64::from(tile.wrap) * n + f64::from(point[0]) / extent)
+                * scale,
+            (f64::from(tile.id.y) + f64::from(point[1]) / extent) * scale,
+        )
+    }
+
+    /// Takes a layer's local space, meters with +X east, +Y up and -Z north from `anchor` at
+    /// `altitude` meters, to the camera's view space; `None` while `anchor` is past the globe's
+    /// horizon.
+    pub fn layer_view(&self, anchor: LatLng, altitude: f64) -> Option<DMat4> {
         let (mx, my) = mercator(anchor);
         let up = globe_unit(mx, my);
         if self.globe > 0.0 && up.dot(self.camera_dir) < self.horizon {
             return None;
         }
         let meters = self.world_size / (EARTH_CIRCUMFERENCE * anchor.lat.to_radians().cos());
+        let z = match &self.ground {
+            Some(ground) => (altitude - ground.base) * ground.per_meter,
+            None => altitude * meters,
+        };
         let flat =
-            DMat4::from_translation(DVec3::new(mx * self.world_size, my * self.world_size, 0.0))
+            DMat4::from_translation(DVec3::new(mx * self.world_size, my * self.world_size, z))
                 * DMat4::from_cols(
                     DVec4::new(meters, 0.0, 0.0, 0.0),
                     DVec4::new(0.0, 0.0, meters, 0.0),
@@ -248,7 +397,7 @@ impl View {
                 (east * unit).extend(0.0),
                 (up * unit).extend(0.0),
                 (-north * unit).extend(0.0),
-                up.extend(1.0),
+                (up * (1.0 + altitude * unit)).extend(1.0),
             );
         let blend = |a: DMat4, b: DMat4| a * (1.0 - self.globe) + b * self.globe;
         Some(self.eye * blend(flat, round))
@@ -283,7 +432,8 @@ impl View {
     }
 
     pub fn project(&self, place: LatLng) -> Option<DVec2> {
-        self.world_to_screen(self.world_point(place).extend(0.0))
+        let world = self.world_point(place);
+        self.world_to_screen(world.extend(self.ground_z(world)))
     }
 
     /// The place a screen point lands on, or `None` above the horizon.
@@ -303,7 +453,54 @@ impl View {
             let x = x + ((self.center.x / self.world_size) - x + 0.5).floor();
             return Some(DVec2::new(x * self.world_size, y * self.world_size));
         }
-        self.screen_to_plane(point)
+        match &self.ground {
+            Some(ground) => self.screen_to_ground(point, ground),
+            None => self.screen_to_plane(point, 0.0),
+        }
+    }
+
+    /// The ray through a screen point, from the near plane to the far plane, in world pixels.
+    fn ray(&self, point: DVec2) -> (DVec3, DVec3) {
+        let ndc_x = point.x / self.width * 2.0 - 1.0;
+        let ndc_y = 1.0 - point.y / self.height * 2.0;
+        let a = self.inverse * DVec4::new(ndc_x, ndc_y, 0.0, 1.0);
+        let b = self.inverse * DVec4::new(ndc_x, ndc_y, 1.0, 1.0);
+        (a.truncate() / a.w, b.truncate() / b.w)
+    }
+
+    /// Where the ray through a screen point first meets the raised ground, stepping down it
+    /// between the highest and lowest ground and then halving the step that crosses it.
+    fn screen_to_ground(&self, point: DVec2, ground: &Ground) -> Option<DVec2> {
+        let (a, b) = self.ray(point);
+        let dz = b.z - a.z;
+        if dz >= -1e-12 {
+            return None;
+        }
+        let t_at = |z: f64| ((z - a.z) / dz).clamp(0.0, 1.0);
+        let (start, end) = (t_at(ground.high + 1.0), t_at(ground.low - 1.0));
+        let above = |t: f64| {
+            let p = a.lerp(b, t);
+            p.z > self.ground_z(p.truncate())
+        };
+        let steps = 64;
+        let mut previous = start;
+        for i in 1..=steps {
+            let t = start + (end - start) * f64::from(i) / f64::from(steps);
+            if !above(t) {
+                let (mut lo, mut hi) = (previous, t);
+                for _ in 0..16 {
+                    let mid = (lo + hi) / 2.0;
+                    if above(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                return Some(a.lerp(b, hi).truncate());
+            }
+            previous = t;
+        }
+        None
     }
 
     /// Where the ray through a screen point first meets the globe, as an Earth-fixed unit vector.
@@ -323,18 +520,14 @@ impl View {
         (t >= 0.0).then(|| (origin + dir * t).normalize())
     }
 
-    fn screen_to_plane(&self, point: DVec2) -> Option<DVec2> {
-        let ndc_x = point.x / self.width * 2.0 - 1.0;
-        let ndc_y = 1.0 - point.y / self.height * 2.0;
-        let a = self.inverse * DVec4::new(ndc_x, ndc_y, 0.0, 1.0);
-        let b = self.inverse * DVec4::new(ndc_x, ndc_y, 1.0, 1.0);
-        let a = a.truncate() / a.w;
-        let b = b.truncate() / b.w;
+    /// Where the ray through a screen point meets the plane at world height `z`.
+    fn screen_to_plane(&self, point: DVec2, z: f64) -> Option<DVec2> {
+        let (a, b) = self.ray(point);
         let dz = b.z - a.z;
         if dz.abs() < 1e-12 {
             return None;
         }
-        let t = -a.z / dz;
+        let t = (z - a.z) / dz;
         if t < 0.0 {
             return None;
         }
@@ -366,13 +559,22 @@ impl View {
             2 => DVec2::new(w * (1.0 - t), h),
             _ => DVec2::new(0.0, h * (1.0 - t)),
         };
-        for side in 0..4 {
-            for step in 0..steps {
-                let point = edge(f64::from(step) / f64::from(steps), side);
-                if let Some(world) = self.screen_to_plane(point) {
-                    points.push(world);
-                } else if let Some(world) = self.horizon_point(point) {
-                    points.push(world);
+        // Raised ground shows nearer than the plane through the center, and lowered ground farther.
+        // A plane at or above the eye would meet the screen's rays behind it.
+        let eye = self.eye.inverse().transform_point3(DVec3::ZERO).z;
+        let planes = match &self.ground {
+            Some(ground) => vec![ground.low, ground.high.min(eye * 0.9)],
+            None => vec![0.0],
+        };
+        for z in planes {
+            for side in 0..4 {
+                for step in 0..steps {
+                    let point = edge(f64::from(step) / f64::from(steps), side);
+                    if let Some(world) = self.screen_to_plane(point, z) {
+                        points.push(world);
+                    } else if let Some(world) = self.horizon_point(point, z) {
+                        points.push(world);
+                    }
                 }
             }
         }
@@ -380,19 +582,19 @@ impl View {
     }
 
     /// For a point above the horizon, the farthest ground point straight below it on screen.
-    fn horizon_point(&self, point: DVec2) -> Option<DVec2> {
+    fn horizon_point(&self, point: DVec2, z: f64) -> Option<DVec2> {
         let mut low = point.y;
         let mut high = self.height;
-        self.screen_to_plane(DVec2::new(point.x, high))?;
+        self.screen_to_plane(DVec2::new(point.x, high), z)?;
         for _ in 0..24 {
             let mid = (low + high) / 2.0;
-            if self.screen_to_plane(DVec2::new(point.x, mid)).is_some() {
+            if self.screen_to_plane(DVec2::new(point.x, mid), z).is_some() {
                 high = mid;
             } else {
                 low = mid;
             }
         }
-        self.screen_to_plane(DVec2::new(point.x, high))
+        self.screen_to_plane(DVec2::new(point.x, high), z)
     }
 
     /// The tiles at `z` that cover the screen, nearest the center first.
@@ -404,54 +606,47 @@ impl View {
         if outline.len() < 3 {
             return Vec::new();
         }
-        let tiles_at = |z: u8| f64::from(1u32 << z);
-        let scale = tiles_at(z) / self.world_size;
-        let (mut min, mut max) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
-        for point in &outline {
-            min = min.min(*point * scale);
-            max = max.max(*point * scale);
-        }
-        let center_tile = self.center * scale;
-        let count = tiles_at(z) as i64;
-        let y0 = min.y.floor().max(0.0) as i64;
-        let y1 = (max.y.floor() as i64).min(count - 1);
-        let x0 = min.x.floor() as i64;
-        let x1 = max.x.floor() as i64;
-        let polygon: Vec<DVec2> = convex_hull(outline.iter().map(|p| *p * scale).collect());
+        let count = 1i64 << z;
+        let scale = count as f64 / self.world_size;
+        let polygon = ConvexPolygon::new(convex_hull(outline.iter().map(|p| *p * scale).collect()));
+        let (min_x, max_x) = polygon
+            .points
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                (lo.min(p.x), hi.max(p.x))
+            });
+        let center = self.center * scale;
         let lod = self.camera.pitch > LOD_PITCH;
 
         let mut tiles = Vec::new();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let lo = DVec2::new(x as f64, y as f64);
-                if !square_meets_polygon(lo, 1.0, &polygon) {
+        let mut stack = Vec::new();
+        let copies = (min_x / count as f64).floor() as i64..=(max_x / count as f64).floor() as i64;
+        for wrap in copies {
+            stack.push((0u8, 0i64, 0i64));
+            while let Some((level, x, y)) = stack.pop() {
+                let span = (1i64 << (z - level)) as f64;
+                let lo = DVec2::new((wrap * count) as f64 + x as f64 * span, y as f64 * span);
+                if !polygon.meets_square(lo, span) {
                     continue;
                 }
-                let middle = lo + DVec2::splat(0.5);
-                let tile_z = if lod {
-                    lod_zoom(x, y, z, min_z, center_tile)
-                } else {
-                    z
-                };
-                let wrap = x.div_euclid(count);
-                let wx = x.rem_euclid(count) as u32;
-                let id = TileId::new(z, wx, y as u32).ancestor(tile_z);
-                let distance = (middle - center_tile).length_squared();
-                tiles.push((
-                    distance,
-                    PlacedTile {
-                        id,
-                        wrap: wrap as i32,
-                    },
-                ));
+                if level == z || (lod && level >= min_z && lod_stops(lo, span, center)) {
+                    let nearest = center.clamp(lo + 0.5, lo + DVec2::splat(span - 0.5));
+                    tiles.push((
+                        (nearest - center).length_squared(),
+                        PlacedTile {
+                            id: TileId::new(level, x as u32, y as u32),
+                            wrap: wrap as i32,
+                        },
+                    ));
+                    continue;
+                }
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    stack.push((level + 1, x * 2 + dx, y * 2 + dy));
+                }
             }
         }
         tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut seen = std::collections::HashSet::new();
-        let mut out: Vec<PlacedTile> = tiles
-            .into_iter()
-            .filter_map(|(_, tile)| seen.insert(tile).then_some(tile))
-            .collect();
+        let mut out: Vec<PlacedTile> = tiles.into_iter().map(|(_, tile)| tile).collect();
         out.truncate(max_tiles);
         out
     }
@@ -559,18 +754,13 @@ impl View {
 
 /// MapLibre's quadtree split: the zoom the tile at `x`, `y` of `z` is drawn from, where each level
 /// up is used once its tile lies farther from `center` (in tiles of `z`) than the level below needs.
-fn lod_zoom(x: i64, y: i64, z: u8, min_z: u8, center: DVec2) -> u8 {
-    for level in 0..z {
-        let span = 1i64 << (z - level);
-        let lo = DVec2::new(x.div_euclid(span) as f64, y.div_euclid(span) as f64) * span as f64;
-        let hi = lo + DVec2::splat(span as f64);
-        let longest = (center.clamp(lo, hi) - center).abs().max_element();
-        let split_within = LOD_RADIUS + span as f64 - 2.0;
-        if level >= min_z && longest > split_within {
-            return level;
-        }
-    }
-    z
+/// Whether the tiles inside a square `span` tiles across, at `lo`, all take its zoom, being far
+/// enough from `center`.
+fn lod_stops(lo: DVec2, span: f64, center: DVec2) -> bool {
+    let longest = (center.clamp(lo, lo + DVec2::splat(span)) - center)
+        .abs()
+        .max_element();
+    longest > LOD_RADIUS + span - 2.0
 }
 
 fn convex_hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
@@ -600,33 +790,46 @@ fn convex_hull(mut points: Vec<DVec2>) -> Vec<DVec2> {
     lower
 }
 
-/// Whether an axis-aligned square meets a convex polygon, by separating axes.
-fn square_meets_polygon(lo: DVec2, size: f64, polygon: &[DVec2]) -> bool {
-    if polygon.len() < 3 {
-        return true;
-    }
-    let square = [
-        lo,
-        lo + DVec2::new(size, 0.0),
-        lo + DVec2::new(size, size),
-        lo + DVec2::new(0.0, size),
-    ];
-    let mut axes = vec![DVec2::X, DVec2::Y];
-    for i in 0..polygon.len() {
-        let edge = polygon[(i + 1) % polygon.len()] - polygon[i];
-        axes.push(edge.perp());
-    }
-    axes.iter().all(|axis| {
-        let range = |points: &[DVec2]| {
-            points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-                let d = p.dot(*axis);
-                (lo.min(d), hi.max(d))
+/// A convex polygon, with its extent along each axis that could separate a square from it.
+struct ConvexPolygon {
+    points: Vec<DVec2>,
+    axes: Vec<(DVec2, f64, f64)>,
+}
+
+impl ConvexPolygon {
+    fn new(points: Vec<DVec2>) -> Self {
+        let mut axes = vec![DVec2::X, DVec2::Y];
+        if points.len() >= 3 {
+            for i in 0..points.len() {
+                axes.push((points[(i + 1) % points.len()] - points[i]).perp());
+            }
+        }
+        let axes = axes
+            .into_iter()
+            .map(|axis| {
+                let (lo, hi) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                    let d = p.dot(axis);
+                    (lo.min(d), hi.max(d))
+                });
+                (axis, lo, hi)
             })
-        };
-        let (a0, a1) = range(&square);
-        let (b0, b1) = range(polygon);
-        a1 >= b0 && b1 >= a0
-    })
+            .collect();
+        ConvexPolygon { points, axes }
+    }
+
+    /// Whether an axis-aligned square meets the polygon, by separating axes.
+    fn meets_square(&self, lo: DVec2, size: f64) -> bool {
+        if self.points.len() < 3 {
+            return true;
+        }
+        self.axes.iter().all(|&(axis, b0, b1)| {
+            let d = lo.dot(axis);
+            let (dx, dy) = (axis.x * size, axis.y * size);
+            let a0 = d + dx.min(0.0) + dy.min(0.0);
+            let a1 = d + dx.max(0.0) + dy.max(0.0);
+            a1 >= b0 && b1 >= a0
+        })
+    }
 }
 
 #[cfg(test)]
@@ -740,6 +943,18 @@ mod tests {
         );
     }
 
+    /// The zoom a tile at `z` takes from `lod_stops`, from the top down.
+    fn lod_zoom(x: i64, y: i64, z: u8, min_z: u8, center: DVec2) -> u8 {
+        (min_z..z)
+            .find(|&level| {
+                let span = 1i64 << (z - level);
+                let lo =
+                    DVec2::new(x.div_euclid(span) as f64, y.div_euclid(span) as f64) * span as f64;
+                lod_stops(lo, span as f64, center)
+            })
+            .unwrap_or(z)
+    }
+
     #[test]
     fn tilted_past_60_degrees_lower_zooms_start_three_tiles_from_the_center() {
         let center = DVec2::new(100.5, 100.5);
@@ -787,7 +1002,7 @@ mod tests {
 
     /// Where `local`, in the layer space around `anchor`, lands on screen.
     fn layer_point(view: &View, anchor: LatLng, local: DVec3) -> DVec2 {
-        let clip = view.perspective * view.layer_view(anchor).unwrap() * local.extend(1.0);
+        let clip = view.perspective * view.layer_view(anchor, 0.0).unwrap() * local.extend(1.0);
         let ndc = clip.truncate() / clip.w;
         DVec2::new(
             (ndc.x + 1.0) / 2.0 * view.width,
@@ -826,7 +1041,7 @@ mod tests {
     #[test]
     fn layer_space_winds_like_a_scene_and_scales_evenly() {
         let view = View::new(camera(17.0, -40.0, 60.0), 800.0, 600.0);
-        let local = view.layer_view(view.camera.center).unwrap();
+        let local = view.layer_view(view.camera.center, 0.0).unwrap();
         assert!(local.determinant() > 0.0);
         let lengths =
             [local.x_axis, local.y_axis, local.z_axis].map(|axis| axis.truncate().length());
@@ -858,6 +1073,6 @@ mod tests {
             );
         }
         let far_side = LatLng::new(-view.camera.center.lat, view.camera.center.lng - 180.0);
-        assert!(view.layer_view(far_side).is_none());
+        assert!(view.layer_view(far_side, 0.0).is_none());
     }
 }

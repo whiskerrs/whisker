@@ -15,6 +15,7 @@ use whisker_safe_area::safe_area_insets;
 const TOKYO_STATION: LatLng = LatLng::new(35.6812, 139.7671);
 const OSAKA_STATION: LatLng = LatLng::new(34.7025, 135.4959);
 const FLORENCE: LatLng = LatLng::new(43.7696, 11.2558);
+const MOUNT_FUJI: LatLng = LatLng::new(35.3606, 138.7274);
 
 /// Scatters `count` points around Tokyo Station, the same ones on every run.
 fn sample_points(count: u32) -> serde_json::Value {
@@ -160,6 +161,20 @@ fn add_relief(map_ref: MapRef) {
     );
 }
 
+/// Raises the ground from the same elevation tiles and looks at Mount Fuji from the side.
+fn add_terrain(map_ref: MapRef) {
+    add_relief(map_ref);
+    map_ref.set_terrain(Some(
+        serde_json::json!({"source": "dem", "exaggeration": 1.5}),
+    ));
+    map_ref.fly_to(MapCamera {
+        center: MOUNT_FUJI,
+        zoom: 11.5,
+        pitch: 70.0,
+        bearing: -20.0,
+    });
+}
+
 /// Outlines Florence's roads and buildings, read by byte range from a single PMTiles archive.
 fn add_florence(map_ref: MapRef) {
     map_ref.add_source(
@@ -237,6 +252,7 @@ pub fn app() -> Element {
     add_route(map_ref);
     let tapped = signal(String::new());
     let globe = signal(false);
+    let terrain = signal(false);
     let insets = safe_area_insets();
     let on_tap = move |tap: MapTap| {
         let layers: Vec<&str> = tap
@@ -250,7 +266,11 @@ pub fn app() -> Element {
             .iter()
             .find_map(|f| f.properties.get("name").and_then(|n| n.as_str()))
             .unwrap_or("");
-        let text = format!("{} {name}", layers.join(", "));
+        let at = tap
+            .position
+            .map(|p| format!("{:.4}, {:.4}", p.lat, p.lng))
+            .unwrap_or_default();
+        let text = format!("{at} {} {name}", layers.join(", "));
         tapped.set(text);
         let cluster = tap.features.iter().find_map(|f| {
             let id = f.properties.get("cluster_id")?.as_u64()?;
@@ -344,6 +364,18 @@ pub fn app() -> Element {
                     },
                 )
                 Text(style: button(), value: "Relief", on_tap: move |_| add_relief(map_ref))
+                Text(
+                    style: button(),
+                    value: "Terrain",
+                    on_tap: move |_| {
+                        if terrain.get_untracked() {
+                            map_ref.set_terrain(None);
+                        } else {
+                            add_terrain(map_ref);
+                        }
+                        terrain.set(!terrain.get_untracked());
+                    },
+                )
                 Text(style: button(), value: "PMTiles", on_tap: move |_| add_florence(map_ref))
                 Text(
                     style: button(),

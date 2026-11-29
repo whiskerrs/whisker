@@ -63,3 +63,11 @@ fn a_tile_leaves_circles_in_its_buffer_to_the_tile_they_belong_to() {
     };
     assert_eq!(mesh.vertices.len(), 4);
 }
+
+#[test]
+fn a_dem_sample_past_any_ground_takes_its_neighbor_height() {
+    let mut image = image::RgbaImage::from_pixel(2, 2, image::Rgba([128, 100, 0, 255]));
+    image.put_pixel(1, 1, image::Rgba([255, 255, 0, 255]));
+    let dem = decode_dem(&image, true);
+    assert!(dem.heights.iter().all(|&h| h == 100.0));
+}
