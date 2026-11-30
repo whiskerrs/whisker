@@ -86,11 +86,11 @@
 //! | `user_agent`        | `Signal<String>`           | `""`                          | Custom User-Agent string. |
 //! | `javascript_enabled`| `bool`                     | `true`                        | Allow JavaScript execution. |
 //! | `scroll_enabled`    | `bool`                     | `true`                        | Allow the web content to scroll. |
-//! | `origin_whitelist`  | `Vec<String>`              | `["https://*", "http://*"]`   | Navigation origins the native side permits (parsed origin patterns). |
+//! | `origin_whitelist`  | `Vec<String>`              | `["https://*", "http://*"]`   | HTTP(S) origins the native side permits: `scheme://host[:port]` or `scheme://*.host`. Path or query patterns never match. |
 //! | `on_message`        | `Fn(String)`               | —                             | JS → Rust message (`window.whisker.postMessage`). |
 //! | `on_load_start`     | `Fn(String)`               | —                             | A navigation started; carries the URL. |
 //! | `on_load`           | `Fn(String)`               | —                             | A navigation finished; carries the URL. |
-//! | `on_navigation`     | `Fn(String)`               | —                             | An internal navigation was requested; carries the URL. Fires for BOTH allowed and denied (off-whitelist / non-http(s), e.g. a custom-scheme OAuth redirect) attempts — filter by URL/scheme if you only care about one. |
+//! | `on_navigation`     | `Fn(String)`               | —                             | An internal navigation was requested; carries the URL. Fires for BOTH allowed and denied (off-whitelist / non-http(s), e.g. a custom-scheme OAuth redirect) attempts, and for a `url` prop rejected by `origin_whitelist` — filter by URL/scheme if you only care about one. |
 //! | `on_progress`       | `Fn(f32)`                  | —                             | Load progress `0.0..=1.0`. |
 //! | `on_error`          | `Fn(WebViewError)`         | —                             | Navigation failed (url / code / description). |
 //! | `style`             | `Style`                    | empty                         | Structured Whisker CSS declarations. |
@@ -424,7 +424,7 @@ pub fn web_view(
     /// Allow the web content to scroll.
     #[prop(default = true)]
     scroll_enabled: bool,
-    /// Navigation origins the native side permits (parsed origin patterns).
+    /// HTTP(S) origins the native side permits: `scheme://host[:port]` or `scheme://*.host`.
     #[prop(default = default_origin_whitelist())]
     origin_whitelist: Vec<String>,
     /// JS → Rust message (`window.whisker.postMessage`).
