@@ -512,10 +512,19 @@ Local-store is plaintext storage; use secure-store for secrets.
 
 ## Android deep links and authentication
 
-The generated Activity forwards only ACTION_VIEW intents whose URI scheme was
-registered by the application. Both initial launch and onNewIntent use the same
-Host check. OAuth redirect interception compares scheme, host, effective port and
-encoded path, and preserves any fixed callback query parameters. It does not infer
-authenticity from URL matching: the authentication caller must validate a fresh
-state value and complete PKCE verification before accepting an authorization code.
-Custom schemes may be invoked by any app, even when correctly registered.
+The generated Activity forwards an intent only when its action is ACTION_VIEW and
+its data resolves, through this package's declared intent filters, to that same
+Activity. This covers the `url_schemes` filter and any ACTION_VIEW filter a project
+plugin adds to the Activity, such as App Links or an `https` OAuth redirect.
+Explicit intents carrying other actions or undeclared data are dropped. Both
+initial launch and onNewIntent use the same Host check.
+
+OAuth redirect interception splits URLs into RFC 3986 components and compares
+scheme, authority host, effective port and encoded path, and preserves any fixed
+callback query parameters. Scheme-only (`myapp://`), opaque (`myapp:callback`) and
+non-hostname authorities (`myapp://auth_cb/x`) are supported. A redirect URL that
+cannot match, for example one with a fragment or user info, fails the session
+immediately with an error. It does not infer authenticity from URL matching: the
+authentication caller must validate a fresh state value and complete PKCE
+verification before accepting an authorization code. Custom schemes may be
+invoked by any app, even when correctly registered.

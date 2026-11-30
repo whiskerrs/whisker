@@ -208,15 +208,6 @@ pub(crate) fn template_vars(inputs: &AndroidInputs) -> HashMap<&'static str, Str
     v.insert("version", inputs.version.clone());
     v.insert("build_number", inputs.build_number.to_string());
     v.insert("android_application_id", inputs.application_id.clone());
-    v.insert(
-        "deep_link_schemes",
-        inputs
-            .main_activity_url_schemes
-            .iter()
-            .map(|scheme| project_render::quote(&scheme.to_ascii_lowercase()))
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
 
     v.insert(
         "android_application_class",
@@ -798,11 +789,7 @@ mod tests {
         );
         assert!(MAIN_ACTIVITY_KT.contains("setContentView(WhiskerView(this))"));
         assert!(MAIN_ACTIVITY_KT.contains("override fun onNewIntent(intent: Intent)"));
-        assert!(
-            MAIN_ACTIVITY_KT.contains(
-                "WhiskerAppContext.dispatchDeepLink(intent, setOf({{deep_link_schemes}}))"
-            )
-        );
+        assert!(MAIN_ACTIVITY_KT.contains("WhiskerAppContext.dispatchDeepLink(this, intent)"));
         assert!(
             !MAIN_ACTIVITY_KT
                 .contains("intent.dataString?.let(WhiskerAppContext::dispatchDeepLink)")
@@ -813,23 +800,23 @@ mod tests {
     }
 
     #[test]
-    fn generated_activity_passes_only_registered_schemes_to_the_sdk_gate() {
+    fn generated_activity_routes_every_deep_link_through_the_sdk_gate() {
         let mut inputs = sample_inputs();
-        inputs.main_activity_url_schemes = vec!["EXAMPLE".into()];
+        inputs.main_activity_url_schemes = vec!["example".into()];
         let root = unique_tempdir();
         let output = root.join("gen/android");
         sync(&output, &inputs).unwrap();
         let path =
             output.join("app/src/main/kotlin/rs/whisker/examples/helloworld/MainActivity.kt");
-        let activity = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            activity.contains("WhiskerAppContext.dispatchDeepLink(intent, setOf(\"example\"))")
-        );
-        assert!(!activity.contains("intent.dataString"));
-        inputs.main_activity_url_schemes.clear();
-        sync(&output, &inputs).unwrap();
         let activity = std::fs::read_to_string(path).unwrap();
-        assert!(activity.contains("WhiskerAppContext.dispatchDeepLink(intent, setOf())"));
+        assert_eq!(
+            activity
+                .matches("WhiskerAppContext.dispatchDeepLink(this, intent)")
+                .count(),
+            1
+        );
+        assert_eq!(activity.matches("dispatchDeepLink(intent)").count(), 2);
+        assert!(!activity.contains("intent.dataString"));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -1,16 +1,30 @@
 package rs.whisker.runtime
 
-import org.junit.Assert.*
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DeepLinkPolicyTest {
-    @Test fun acceptsOnlyViewIntentsForRegisteredSchemes() {
-        val registered = setOf("myapp")
-        assertTrue(DeepLinkPolicy.accepts("android.intent.action.VIEW", "MYAPP", registered))
-        assertFalse(DeepLinkPolicy.accepts("android.intent.action.SEND", "myapp", registered))
-        assertFalse(DeepLinkPolicy.accepts(null, "myapp", registered))
-        assertFalse(DeepLinkPolicy.accepts("android.intent.action.VIEW", "https", registered))
-        assertFalse(DeepLinkPolicy.accepts("android.intent.action.VIEW", null, registered))
-        assertFalse(DeepLinkPolicy.accepts("android.intent.action.VIEW", "myapp", emptySet()))
+    private val view = DeepLinkPolicy.ACTION_VIEW
+    private val activity = "com.example.MainActivity"
+
+    @Test fun acceptsViewIntentsTheActivityDeclared() {
+        assertTrue(DeepLinkPolicy.accepts(view, "myapp://auth", activity, listOf(activity)))
+        assertTrue(DeepLinkPolicy.accepts(view, "https://example.com/x", activity, listOf("com.example.Other", activity)))
+    }
+
+    @Test fun rejectsOtherActions() {
+        assertFalse(DeepLinkPolicy.accepts("android.intent.action.SEND", "myapp://auth", activity, listOf(activity)))
+        assertFalse(DeepLinkPolicy.accepts(null, "myapp://auth", activity, listOf(activity)))
+    }
+
+    @Test fun rejectsMissingData() {
+        assertFalse(DeepLinkPolicy.accepts(view, null, activity, listOf(activity)))
+        assertFalse(DeepLinkPolicy.accepts(view, "", activity, listOf(activity)))
+    }
+
+    @Test fun rejectsDataNoFilterOfTheReceiverDeclares() {
+        assertFalse(DeepLinkPolicy.accepts(view, "other://auth", activity, emptyList()))
+        assertFalse(DeepLinkPolicy.accepts(view, "myapp://auth", activity, listOf("com.example.Other")))
     }
 }

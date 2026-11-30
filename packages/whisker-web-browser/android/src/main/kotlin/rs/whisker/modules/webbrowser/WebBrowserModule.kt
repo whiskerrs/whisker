@@ -115,6 +115,20 @@ class WebBrowserModule : Module() {
 
     private fun startAuthSession(activity: Activity, url: String, redirectUrl: String) {
         clearPending()
+        // A redirect that can never match would leave the session pending
+        // until the user closes the tab; fail fast instead.
+        if (!AuthRedirectPolicy.isValidRedirect(redirectUrl)) {
+            sendEvent(
+                "authSessionCompleted",
+                WhiskerValue.Map(
+                    mapOf(
+                        "type" to WhiskerValue.Str("error"),
+                        "message" to WhiskerValue.Str("invalid redirect URL: $redirectUrl"),
+                    )
+                ),
+            )
+            return
+        }
         pendingRedirectPrefix = redirectUrl
         launchingActivity = activity
 

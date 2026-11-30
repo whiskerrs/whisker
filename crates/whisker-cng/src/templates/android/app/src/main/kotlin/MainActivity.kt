@@ -35,6 +35,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchDeepLink(intent: Intent) {
-        WhiskerAppContext.dispatchDeepLink(intent, setOf({{deep_link_schemes}}))
+        WhiskerAppContext.dispatchDeepLink(this, intent)
     }
 }

@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 
 use anyhow::{Context, Result, bail};
 
+mod android_unit_test;
 mod mobile_abi;
 mod mobile_link_test;
 mod packaged_check;
@@ -27,6 +28,7 @@ fn main() -> Result<()> {
         (Some("release"), Some(mode)) => {
             release::run(&workspace_root()?, mode, arguments.collect())
         }
+        (Some("android-unit-test"), None) => android_unit_test::run(&workspace_root()?),
         (Some("host-conformance"), Some(host)) if arguments.next().is_none() => {
             host_conformance(host)
         }
@@ -46,7 +48,7 @@ fn main() -> Result<()> {
             windows_host_pack(&workspace_root()?, version, arguments.collect())
         }
         _ => bail!(
-            "usage: cargo xtask host-conformance <web|android|ios|macos|linux|windows>\n       cargo xtask mobile-abi <generate|check>\n       cargo xtask mobile-link-test <android|ios|macos>\n       cargo xtask packaged-check <android|ios>\n       cargo xtask rust-host-link-test <linux|web>\n       cargo xtask windows-host-pack <version> [x64] [ARM64]\n       cargo xtask release <prepare|plan|publish|native-check|native-stamp|native-tag>"
+            "usage: cargo xtask android-unit-test\n       cargo xtask host-conformance <web|android|ios|macos|linux|windows>\n       cargo xtask mobile-abi <generate|check>\n       cargo xtask mobile-link-test <android|ios|macos>\n       cargo xtask packaged-check <android|ios>\n       cargo xtask rust-host-link-test <linux|web>\n       cargo xtask windows-host-pack <version> [x64] [ARM64]\n       cargo xtask release <prepare|plan|publish|native-check|native-stamp|native-tag>"
         ),
     }
 }
