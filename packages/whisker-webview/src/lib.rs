@@ -130,13 +130,13 @@
 //! ## Permissions
 //!
 //! The app must declare any network access its content needs. The
-//! Whisker-generated app already ships the Android `INTERNET` permission
-//! and Android cleartext (`usesCleartextTraffic`) plus an iOS ATS
-//! exception for HTTP — sufficient for the default
-//! `["https://*", "http://*"]` whitelist. For anything beyond that
-//! (camera / microphone / geolocation prompts, custom ATS domain rules,
-//! file access) the app must add the matching Android `<uses-permission>`
-//! / iOS `Info.plist` entries itself.
+//! Whisker-generated app already ships the Android `INTERNET` permission.
+//! Plain `http://` pages load only in Android debug builds: release builds
+//! deny Android cleartext traffic, and iOS keeps App Transport Security's
+//! HTTPS-only default. For anything beyond that (HTTP in release builds,
+//! camera / microphone / geolocation prompts, custom ATS domain rules,
+//! file access) the app must add the matching Android manifest /
+//! `<uses-permission>` and iOS `Info.plist` entries itself.
 //!
 //! ## Native source
 //!

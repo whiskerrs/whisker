@@ -3,8 +3,10 @@ import UIKit
 import WhiskerModule
 
 /** The single iOS View that owns a Whisker runtime and its native scene. */
-public final class WhiskerView: UIView {
+public final class WhiskerView: UIView, WhiskerFrameHost {
     private var displayLink: CADisplayLink?
+    private var viewFrames: [WhiskerFrameClient] = []
+    private var runningViewFrames = false
     private var hostToken: UnsafeMutableRawPointer?
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
@@ -19,6 +21,12 @@ public final class WhiskerView: UIView {
         return recognizer
     }()
     private var touchIdentities = HostTouchIdentityMap()
+    private var nativeScrollArbiter = HostNativeScrollArbiter()
+    private var wheelTranslation = CGPoint.zero
+    private var pinchScale: CGFloat = 1
+    private var heldScrollers = [UIScrollView]()
+    private var pendingScrollerRelease: DispatchWorkItem?
+    private let wheelRecognizerDelegate = SimultaneousGestureDelegate()
     private var dirtyScrollOffsets: [UInt64: CGPoint] = [:]
     private let modules = HostModuleDispatcher()
     let preparedParagraphs = PreparedParagraphs()
@@ -39,6 +47,9 @@ public final class WhiskerView: UIView {
         },
         removeScrollOffset: { [weak self] node in
             self?.dirtyScrollOffsets.removeValue(forKey: node)
+        },
+        capturePointer: { [weak self] pointer in
+            self?.nativeScrollArbiter.capture(pointer: pointer)
         }
     )
 
@@ -52,6 +63,7 @@ public final class WhiskerView: UIView {
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         isMultipleTouchEnabled = true
         addGestureRecognizer(pointerInputRecognizer)
+        if #available(iOS 13.4, *) { installWheelRecognizers() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applicationDidBecomeActive),
@@ -215,6 +227,7 @@ public final class WhiskerView: UIView {
             let pointerID: UInt64
             if event == .down {
                 pointerID = touchIdentities.begin(key)
+                nativeScrollArbiter.begin(pointer: pointerID, touched: touch.view, root: self)
             } else if let existing = touchIdentities.existing(key) {
                 pointerID = existing
             } else { continue }
@@ -229,7 +242,10 @@ public final class WhiskerView: UIView {
                 x: Float(logicalPosition.x),
                 y: Float(logicalPosition.y)
             )
-            if event == .up || event == .cancel { touchIdentities.end(key) }
+            if event == .up || event == .cancel {
+                touchIdentities.end(key)
+                nativeScrollArbiter.end(pointer: pointerID)
+            }
         }
     }
 
@@ -263,6 +279,118 @@ public final class WhiskerView: UIView {
         return result
     }
 
+    /// Trackpad and mouse scrolling arrive as pan and pinch gestures that carry no touches.
+    @available(iOS 13.4, *)
+    private func installWheelRecognizers() {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(wheelPanned))
+        pan.allowedScrollTypesMask = .all
+        pan.allowedTouchTypes = []
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(trackpadPinched))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        for recognizer in [pan, pinch] as [UIGestureRecognizer] {
+            recognizer.cancelsTouchesInView = false
+            recognizer.delegate = wheelRecognizerDelegate
+            addGestureRecognizer(recognizer)
+        }
+    }
+
+    @available(iOS 13.4, *)
+    @objc private func wheelPanned(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            wheelTranslation = .zero
+        case .changed, .ended:
+            break
+        default:
+            releaseScrollersAfterLatch()
+            return
+        }
+        let translation = recognizer.translation(in: self)
+        let delta = CGPoint(x: wheelTranslation.x - translation.x, y: wheelTranslation.y - translation.y)
+        wheelTranslation = translation
+        let location = recognizer.location(in: self)
+        if delta != .zero {
+            let caught = dispatchWheel(
+                at: location,
+                delta: delta,
+                ctrlKey: recognizer.modifierFlags.contains(.control)
+            )
+            if caught { holdScrollers(at: location) } else { releaseScrollers() }
+        }
+        if recognizer.state == .ended { releaseScrollersAfterLatch() }
+    }
+
+    /// A trackpad pinch arrives as a wheel with Control held, as browsers report it.
+    @objc private func trackpadPinched(_ recognizer: UIPinchGestureRecognizer) {
+        if recognizer.state == .began { pinchScale = 1 }
+        guard [.began, .changed, .ended].contains(recognizer.state), recognizer.scale > 0 else { return }
+        let magnification = recognizer.scale / pinchScale - 1
+        pinchScale = recognizer.scale
+        guard magnification != 0 else { return }
+        _ = dispatchWheel(
+            at: recognizer.location(in: self),
+            delta: CGPoint(x: 0, y: -magnification * 100),
+            ctrlKey: true
+        )
+    }
+
+    /// Returns whether a catching listener took the wheel.
+    private func dispatchWheel(at location: CGPoint, delta: CGPoint, ctrlKey: Bool) -> Bool {
+        guard let handle = runtimeHandle else { return false }
+        let position = logicalPointerPosition(location, viewport: logicalBounds)
+        guard position.x.isFinite, position.y.isFinite else { return false }
+        return dispatchWhiskerWheel(
+            handle: handle,
+            timestampMs: ProcessInfo.processInfo.systemUptime * 1_000,
+            position: position,
+            delta: delta,
+            ctrlKey: ctrlKey,
+            scroller: ctrlKey ? 0 : wheelScroller(at: location, delta: delta) ?? 0,
+            scrollOffsets: takeScrollOffsets()
+        )
+    }
+
+    private func wheelScroller(at location: CGPoint, delta: CGPoint) -> UInt64? {
+        var current = hitTest(location, with: nil)
+        while let view = current, view !== self {
+            if let scroll = view as? WhiskerScrollContainerView, scroll.canScroll(byWheelDelta: delta) {
+                return scene.nodeID(containing: scroll)
+            }
+            current = view.superview
+        }
+        return nil
+    }
+
+    /// Keeps the scroll views under a caught wheel from panning by it.
+    private func holdScrollers(at location: CGPoint) {
+        pendingScrollerRelease?.cancel()
+        pendingScrollerRelease = nil
+        var current = hitTest(location, with: nil)
+        while let view = current, view !== self {
+            if let scroll = view as? UIScrollView, scroll.panGestureRecognizer.isEnabled {
+                scroll.panGestureRecognizer.isEnabled = false
+                heldScrollers.append(scroll)
+            }
+            current = view.superview
+        }
+    }
+
+    /// A mouse wheel arrives as one short pan per notch, so the hold outlasts each pan by the runtime's wheel latch.
+    private func releaseScrollersAfterLatch() {
+        guard !heldScrollers.isEmpty else { return }
+        pendingScrollerRelease?.cancel()
+        let release = DispatchWorkItem { [weak self] in self?.releaseScrollers() }
+        pendingScrollerRelease = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: release)
+    }
+
+    private func releaseScrollers() {
+        pendingScrollerRelease?.cancel()
+        pendingScrollerRelease = nil
+        for scroll in heldScrollers { scroll.panGestureRecognizer.isEnabled = true }
+        heldScrollers.removeAll()
+    }
+
     private func unmount() {
         moduleEventSinkEpoch &+= 1
         WhiskerModuleEventCenter.installEventSink(owner: self, nil)
@@ -277,8 +405,11 @@ public final class WhiskerView: UIView {
         // never mounted. Its initializer captures `weak self`, which UIKit
         // correctly rejects once object deallocation has begun.
         if ownedRuntime { scene.clear() }
+        viewFrames.removeAll()
         pendingModuleEvents.clear()
         touchIdentities.clear()
+        nativeScrollArbiter.clear()
+        releaseScrollers()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
             Unmanaged<WhiskerView>.fromOpaque(token).release()
@@ -288,6 +419,8 @@ public final class WhiskerView: UIView {
 
     func requestFrame() {
         guard runtimeHandle != nil, !runtimePaused, isApplicationActive, window != nil else { return }
+        // The tick that follows the View frames picks up anything they wake.
+        guard !runningViewFrames else { return }
         if displayLink == nil {
             displayLink = CADisplayLink(target: self, selector: #selector(driveFrame(_:)))
             displayLink?.add(to: .main, forMode: .common)
@@ -300,8 +433,23 @@ public final class WhiskerView: UIView {
             link.isPaused = true
             return
         }
+        runViewFrames(link.timestamp)
         let idle = driveRuntimeFrame(timestampMs: link.timestamp * 1_000)
-        link.isPaused = idle
+        link.isPaused = idle && viewFrames.isEmpty
+    }
+
+    public func requestViewFrame(_ view: WhiskerFrameClient) {
+        if !viewFrames.contains(where: { $0 === view }) { viewFrames.append(view) }
+        requestFrame()
+    }
+
+    private func runViewFrames(_ timestamp: CFTimeInterval) {
+        guard !viewFrames.isEmpty else { return }
+        let due = viewFrames
+        viewFrames = []
+        runningViewFrames = true
+        defer { runningViewFrames = false }
+        for view in due { view.runWhiskerFrame(timestamp) }
     }
 
     @discardableResult
@@ -422,6 +570,15 @@ public final class WhiskerView: UIView {
             }
             if dispatched { requestFrame() }
         }
+    }
+}
+
+private final class SimultaneousGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 #endif

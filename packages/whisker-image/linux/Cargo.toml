@@ -1,13 +1,14 @@
 [package]
 name = "whisker-image-linux"
-version = "0.14.6"
+version = "0.14.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Linux Host implementation for whisker-image."
+readme = "../../../README.md"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-whisker = { path = "../../../crates/whisker", version = "0.18.0" }
-whisker-linux = { path = "../../../platforms/linux", version = "0.18.0" }
-whisker-image = { path = "..", version = "0.14.6", features = ["loader"] }
+whisker = { path = "../../../crates/whisker", version = "0.19.3" }
+whisker-linux = { path = "../../../platforms/linux", version = "0.19.3" }
+whisker-image = { path = "..", version = "0.14.9", features = ["loader"] }

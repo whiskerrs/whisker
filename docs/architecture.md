@@ -63,6 +63,12 @@ The Runtime uses that answer to decide where the text and its siblings belong.
 The Host then draws those boxes. Measuring a leaf is a Host responsibility;
 laying out the application tree is a Runtime responsibility.
 
+On Android, queued module events are delivered before each frame is laid out,
+so initial safe-area notifications are applied before presentation. The
+safe-area module also reads the current window insets synchronously on its
+first Rust access; screens mounted during a frame do not have to wait for an
+event-loop turn to reserve space for system bars and display cutouts.
+
 ### What crosses the boundary
 
 | Initiator → receiver | Request | Result or later notification |
@@ -241,6 +247,16 @@ travels in the opposite direction as a command. The Runtime uses reported
 offsets for input routing and List reconciliation. This transient presentation
 state is why a scroll is not a new flex-layout pass for every finger movement.
 
+Pull-to-refresh follows the same split. `on_refresh` sets the ScrollView's
+`enable-refresh` property, and a vertical ScrollView on iOS (`UIRefreshControl`)
+or Android (`SwipeRefreshLayout`) then shows the native control and reports a
+`refresh` event when the user pulls. The `refreshing` property drives the
+indicator. Because the Host starts the indicator itself, the Runtime records
+`refreshing = true` before calling the handler and then writes the bound value
+(or `false` without a binding), so a value that never changed in the
+application still reaches the Host. Web and desktop Hosts accept both
+properties and never emit the event.
+
 `List` builds on that `ScrollView` in Rust. It chooses the keyed item subtrees
 to mount, keeps track of item extents, and uses spacers for unmounted ranges.
 The Host receives ordinary elements; there is no separate native List protocol.
@@ -306,6 +322,7 @@ The tooling has a different lifetime from the shipped UI runtime:
 | [`whisker-cng`](../crates/whisker-cng/) and [`whisker-plugin`](../crates/whisker-plugin/) | Discover modules, build and apply plugins, and generate platform projects |
 | [`whisker-build`](../crates/whisker-build/) | Compiles and packages application artifacts with the target toolchain |
 | [`whisker-dev-server`](../crates/whisker-dev-server/) | Coordinates the native development session, watching, patch delivery, and reload commands |
+| [`whisker-dev-protocol`](../crates/whisker-dev-protocol/) | Authenticates the development channel between `whisker-dev-server` and the app's `whisker-dev-runtime` |
 
 `whisker run` generates the target project, builds and launches it, then watches
 for changes. Hot Reload compiles eligible Rust edits into patches and applies
@@ -346,3 +363,20 @@ For focused explanations, continue with [reactivity](reactivity-design.md),
 [lists](list-design.md), [routing](router-design.md), or
 [animation](animation-design.md). These documents describe the current design;
 issues, PRs, and Git history preserve the discussions behind it.
+
+## Gradle wrapper integrity
+
+The generated wrapper pins `distributionSha256Sum` to Gradle's official checksum
+for the selected binary ZIP. Update the URL and checksum together when deliberately
+changing Gradle versions. The wrapper verifies downloaded distributions before use.
+
+## Android cleartext policy
+
+The generated main manifest denies cleartext traffic by default. A debug-only
+manifest overlay enables development connections; release variants do not include
+that overlay. Applications that require production HTTP must set
+`android:usesCleartextTraffic` or `android:networkSecurityConfig` on the main
+manifest's `application` element themselves, for example from a project plugin;
+`whisker.rs` has no setting for it. Verify the final merged manifest when using
+plugins that supply network security configuration or application-attribute
+overrides.
