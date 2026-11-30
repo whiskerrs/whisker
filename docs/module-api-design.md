@@ -512,7 +512,11 @@ Local-store is plaintext storage; use secure-store for secrets.
 
 ## System-browser URL policy
 
-Web and desktop system-browser handoff and Android Custom Tabs accept only
-absolute HTTP(S) URLs. The Android ACTION_VIEW fallback applies the same policy.
-Authentication start URLs follow this policy; application callback schemes are
-validated separately and are not system-browser launch URLs.
+`open_browser_async` and `open_auth_session_async` accept only absolute
+HTTP(S) URLs with a non-empty host. The check runs in the shared Rust API before
+the native module is invoked, so every platform applies the same policy and a
+refused URL resolves immediately with `BrowserResult::Error` /
+`AuthSessionResult::Error` instead of waiting for a completion event. Host name
+characters are not restricted, so internationalized and underscore host names
+are accepted. Application callback schemes are not system-browser launch URLs
+and are not subject to this policy.
