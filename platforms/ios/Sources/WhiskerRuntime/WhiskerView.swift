@@ -11,10 +11,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
     private var isApplicationActive = true
-    private let runsInBackground = {
-        let value = Bundle.main.object(forInfoDictionaryKey: "WhiskerRunsInBackground")
-        return value as? Bool == true || value as? String == "true"
-    }()
     private var backgroundDriveScheduled = false
     private var moduleEventSinkEpoch: UInt64 = 0
     private let pendingModuleEvents = PendingModuleEvents()
@@ -438,7 +434,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     }
 
     private func scheduleBackgroundDrive() {
-        guard runsInBackground, !backgroundDriveScheduled else { return }
+        guard !backgroundDriveScheduled else { return }
         backgroundDriveScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -494,7 +490,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
 
     @objc private func applicationWillResignActive() {
         isApplicationActive = false
-        if runsInBackground, window != nil {
+        if window != nil {
             displayLink?.invalidate()
             displayLink = nil
             requestFrame()

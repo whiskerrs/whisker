@@ -1,7 +1,6 @@
 package rs.whisker.runtime
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -72,13 +71,6 @@ class WhiskerView(context: Context) :
     private var viewFrames = LinkedHashSet<WhiskerUI<*>>()
     private var runningViewFrames = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val runsInBackground by lazy {
-        val application = context.packageManager.getApplicationInfo(
-            context.packageName,
-            PackageManager.GET_META_DATA,
-        )
-        application.metaData?.getBoolean("rs.whisker.runsInBackground") == true
-    }
     private var backgroundDriveScheduled = false
     private val backgroundDrive = Runnable {
         backgroundDriveScheduled = false
@@ -455,7 +447,7 @@ class WhiskerView(context: Context) :
         }
         if (!isAttachedToWindow || runtimePaused || nativeHandle == 0L) return
         if (!windowVisible) {
-            if (runsInBackground && !backgroundDriveScheduled) {
+            if (!backgroundDriveScheduled) {
                 backgroundDriveScheduled = true
                 mainHandler.post(backgroundDrive)
             }
