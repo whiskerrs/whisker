@@ -87,7 +87,7 @@ pub trait Transition {
     /// is presented (cf. Flutter's `ModalRoute.barrierColor`). It fades with
     /// the transition progress instead of moving with the screen. Default
     /// `None`.
-    fn barrier(&self) -> Option<Color> {
+    fn barrier_color(&self) -> Option<Color> {
         None
     }
 }
@@ -135,7 +135,7 @@ impl RouteTransition {
     }
 
     /// This transition, translucent and with a `color` scrim that fades in
-    /// over the screen beneath (see [`Transition::barrier`]).
+    /// over the screen beneath (see [`Transition::barrier_color`]).
     pub fn barrier(self, color: Color) -> Self {
         RouteTransition::custom(Configured {
             opaque: false,
@@ -171,11 +171,11 @@ impl RouteTransition {
 
     /// The scrim color between this screen and the one beneath it, if any.
     pub fn barrier_color(&self) -> Option<Color> {
-        self.0.barrier()
+        self.0.barrier_color()
     }
 }
 
-/// A transition with overridden [`Transition::opaque`] / [`Transition::barrier`].
+/// A transition with overridden [`Transition::opaque`] / [`Transition::barrier_color`].
 struct Configured {
     inner: RouteTransition,
     opaque: bool,
@@ -198,7 +198,7 @@ impl Transition for Configured {
     fn opaque(&self) -> bool {
         self.opaque
     }
-    fn barrier(&self) -> Option<Color> {
+    fn barrier_color(&self) -> Option<Color> {
         self.barrier
     }
 }
@@ -421,7 +421,7 @@ pub fn pose_for(mode: &PoseMode, role: Role, progress: f32) -> Pose {
     }
 }
 
-/// Opacity of a wrapper's [`Transition::barrier`] for `role` at `progress`
+/// Opacity of a wrapper's [`Transition::barrier_color`] for `role` at `progress`
 /// under `mode`.
 ///
 /// The barrier follows the presence of its own screen and stays fully shown
