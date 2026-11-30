@@ -1,5 +1,6 @@
 //! Runtime ownership of one retained semantic surface.
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
@@ -20,9 +21,10 @@ use crate::value::WhiskerValue;
 use crate::view::{BindType, DynRenderer, Element, LayoutObservation, with_installed_renderer};
 use whisker_engine::whisker_layout::LayoutSize;
 use whisker_engine::whisker_protocol::{
-    Accessibility, BoxPaint, ElementRegistration, ElementSchema, ElementValueKind, HitTestBehavior,
-    HostPresentationUpdate, InputEvent, InputEventError, MeasurementReady, NodeId, PaintColor,
-    PointerInput, ResourceCommand, ResourceEvent, ResourceId, ResourceMessageError, SurfaceId,
+    Accessibility, BoxPaint, ElementRegistration, ElementSchema, ElementTypeId, ElementValueKind,
+    HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError, InputPoint, LayoutRect,
+    MeasurementReady, NodeId, PaintColor, PointerInput, ResourceCommand, ResourceEvent, ResourceId,
+    ResourceMessageError, SurfaceId,
 };
 #[cfg(test)]
 use whisker_engine::whisker_style::ComputedTransformFunction;
@@ -229,6 +231,9 @@ pub struct InputDispatch {
     pub listener_count: usize,
     /// Whether a re-entrant Host callback was queued for the event boundary.
     pub queued: bool,
+    /// Whether a catching listener stopped the event, which tells the Host to skip its default
+    /// handling, such as scrolling the page for a wheel.
+    pub caught: bool,
 }
 
 /// Resource-channel command or completion rejected before Host/runtime state
@@ -412,26 +417,29 @@ impl SurfaceRuntime {
                 environment,
                 registry,
                 next_element: 0,
-                elements: HashMap::new(),
-                node_elements: HashMap::new(),
-                text_layout_observed: HashSet::new(),
-                frame_applied_callbacks: HashMap::new(),
-                module_measurements: HashMap::new(),
+                elements: FxHashMap::default(),
+                node_elements: FxHashMap::default(),
+                text_layout_observed: FxHashSet::default(),
+                frame_applied_callbacks: FxHashMap::default(),
+                module_measurements: FxHashMap::default(),
                 #[cfg(debug_assertions)]
                 text_style_diagnostics: RefCell::new(HashSet::new()),
-                presented_paragraphs: HashMap::new(),
+                presented_paragraphs: FxHashMap::default(),
                 text_queries: Rc::new(RefCell::new(crate::text_query::Queries::default())),
                 root: None,
                 error: None,
                 resource_commands: VecDeque::new(),
-                resource_generations: HashMap::new(),
-                known_resource_generations: HashSet::new(),
-                released_resource_generations: HashSet::new(),
-                resource_events: HashMap::new(),
+                resource_generations: FxHashMap::default(),
+                known_resource_generations: FxHashSet::default(),
+                released_resource_generations: FxHashSet::default(),
+                resource_events: FxHashMap::default(),
                 background_resources: BackgroundResourceManager::default(),
                 mutation_batch: None,
                 list_layout_requested: false,
                 active_pointers: Vec::new(),
+                wheel_latch: None,
+                base_resolutions: FxHashMap::default(),
+                initial_inherited: RefCell::new(None),
                 #[cfg(test)]
                 surface_snapshot_count: 0,
                 #[cfg(test)]
@@ -534,6 +542,50 @@ impl SurfaceRuntime {
             .is_some_and(|entry| entry.kind.is_rich_text() && entry.text_selectable == Some(true))
     }
 
+    /// The nodes of `node`'s element ancestors, nearest first.
+    pub(crate) fn node_ancestors(&self, node: NodeId) -> Vec<NodeId> {
+        let state = self.state.borrow();
+        let mut ancestors = Vec::new();
+        let mut current = state
+            .node_elements
+            .get(&node)
+            .and_then(|element| state.elements.get(element))
+            .and_then(|entry| entry.parent);
+        while let Some(entry) = current.and_then(|element| state.elements.get(&element)) {
+            ancestors.extend(entry.node);
+            current = entry.parent;
+        }
+        ancestors
+    }
+
+    /// Whether `node` is still in the tree under the root.
+    pub(crate) fn is_attached(&self, node: NodeId) -> bool {
+        let state = self.state.borrow();
+        let Some(root) = state.root.and_then(|root| state.node_elements.get(&root)) else {
+            return false;
+        };
+        let mut current = state.node_elements.get(&node);
+        while let Some(element) = current {
+            if element == root {
+                return true;
+            }
+            current = state
+                .elements
+                .get(element)
+                .and_then(|entry| entry.parent.as_ref());
+        }
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn node_of(&self, element: Element) -> Option<NodeId> {
+        self.state
+            .borrow()
+            .elements
+            .get(&element)
+            .and_then(|entry| entry.node)
+    }
+
     pub(crate) fn has_input_listener(&self, target: NodeId, event: &str) -> bool {
         let state = self.state.borrow();
         state.root.is_some_and(|root| {
@@ -550,7 +602,75 @@ impl SurfaceRuntime {
     /// Forgets every pointer that is down. Hosts end no pointer stream when
     /// the surface stops receiving input, so the owner calls this instead.
     pub(crate) fn clear_active_pointers(&self) {
-        self.state.borrow_mut().active_pointers.clear();
+        let mut state = self.state.borrow_mut();
+        state.active_pointers.clear();
+        let result = state
+            .surface
+            .release_pointer_captures()
+            .map_err(RuntimeBindingError::from);
+        state.record(result);
+    }
+
+    /// The node holding `pointer`'s capture, if any.
+    pub(crate) fn pointer_capture_target(
+        &self,
+        pointer: whisker_protocol::PointerId,
+    ) -> Option<NodeId> {
+        self.state.borrow().surface.pointer_capture_target(pointer)
+    }
+
+    /// Fires `event` on `target`'s listeners below the element that captured its pointer.
+    pub(crate) fn dispatch_below_capture(
+        &self,
+        event: &InputEvent,
+        target: NodeId,
+    ) -> Result<(), RuntimeInputError> {
+        let (firings, body) = {
+            let state = self.state.borrow();
+            let (Some(root), Some(pointer)) = (state.root, event.pointer) else {
+                return Ok(());
+            };
+            let Some(physical) = state.node_elements.get(&target).copied() else {
+                return Ok(());
+            };
+            let mut above = Vec::new();
+            let mut current = state
+                .surface
+                .pointer_capture_target(pointer.id)
+                .and_then(|node| state.node_elements.get(&node).copied());
+            while let Some(element) = current {
+                above.push(element);
+                current = state.elements.get(&element).and_then(|entry| entry.parent);
+            }
+            let Ok(planned) = state.plan_element_event(
+                root,
+                target,
+                physical,
+                event.kind.name(Some(pointer.kind)),
+            ) else {
+                return Ok(());
+            };
+            let firings = planned
+                .into_iter()
+                .filter(|(current_target, _)| !above.contains(current_target))
+                .map(|(current_target, callback)| {
+                    let local = state.element_local_point(current_target, pointer.position);
+                    (callback, state.element_target_value(current_target), local)
+                })
+                .collect::<Vec<_>>();
+            (
+                firings,
+                input_body(
+                    event,
+                    &state.active_pointers,
+                    state.element_target_value(physical),
+                ),
+            )
+        };
+        for (callback, current_target, local) in firings {
+            callback(with_current_target(&body, current_target, local));
+        }
+        Ok(())
     }
 
     /// Hit-tests and routes one Host-normalized event through Rust listeners.
@@ -564,7 +684,7 @@ impl SurfaceRuntime {
         event: &InputEvent,
         presentation: &[HostPresentationUpdate],
     ) -> Result<InputDispatch, RuntimeInputError> {
-        let (target, firings, body) = {
+        let (target, firings, body, caught) = {
             let mut state = self.state.borrow_mut();
             state
                 .take_binding_error()
@@ -601,121 +721,152 @@ impl SurfaceRuntime {
                 }
             }
             let root = state.root.ok_or(RuntimeInputError::MissingRoot)?;
-            let captured = event
-                .pointer
-                .and_then(|pointer| state.surface.pointer_capture_target(pointer.id));
-            let target = if let Some(captured) = captured {
-                Some(captured)
-            } else if let Some(target) = event.target {
-                if state.surface.node(target).is_none() {
-                    // A Host may have queued this event while the preceding
-                    // frame removed its target. Treat that normal race as an
-                    // unhandled event rather than poisoning the surface.
-                    return Ok(InputDispatch::default());
+            if event.kind == whisker_protocol::InputEventKind::Wheel {
+                match state.plan_wheel(root, event)? {
+                    Some(planned) => planned,
+                    None => return Ok(InputDispatch::default()),
                 }
-                Some(target)
-            } else if let Some(pointer) = event.pointer {
-                state
-                    .surface
-                    .hit_test(root, pointer.position)
-                    .map_err(RuntimeBindingError::from)
-                    .map_err(RuntimeInputError::Binding)?
             } else {
-                None
-            };
-            let Some(target) = target else {
-                return Ok(InputDispatch::default());
-            };
-            if matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "textqueryresult")
-            {
-                let consumed = state.text_queries.borrow_mut().complete(
-                    target,
-                    state.surface.node(target),
-                    &event.detail,
-                );
-                return Ok(InputDispatch {
-                    target: Some(target),
-                    consumed,
-                    ..InputDispatch::default()
-                });
-            }
-            if matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "selectionchange")
-            {
-                if let Some(text) = state
-                    .surface
-                    .node(target)
-                    .and_then(|node| node.text())
-                    .filter(|text| text.paragraph.is_some())
+                let captured = event
+                    .pointer
+                    .and_then(|pointer| state.surface.pointer_capture_target(pointer.id));
+                // A Host that ended the previous sequence without an up or a cancel must not have
+                // its capture claim the next contact with the same id.
+                let captured = match (&event.kind, captured, event.pointer) {
+                    (whisker_protocol::InputEventKind::PointerDown, Some(stale), Some(pointer)) => {
+                        state
+                            .surface
+                            .release_pointer_capture(stale, pointer.id)
+                            .map_err(RuntimeBindingError::from)
+                            .map_err(RuntimeInputError::Binding)?;
+                        None
+                    }
+                    _ => captured,
+                };
+                let target = if let Some(captured) = captured {
+                    if let (
+                        whisker_protocol::InputEventKind::PointerUp
+                        | whisker_protocol::InputEventKind::PointerCancel,
+                        Some(pointer),
+                    ) = (&event.kind, event.pointer)
+                    {
+                        state
+                            .surface
+                            .release_pointer_capture(captured, pointer.id)
+                            .map_err(RuntimeBindingError::from)
+                            .map_err(RuntimeInputError::Binding)?;
+                    }
+                    Some(captured)
+                } else if let Some(target) = event.target {
+                    if state.surface.node(target).is_none() {
+                        // A Host may have queued this event while the preceding
+                        // frame removed its target. Treat that normal race as an
+                        // unhandled event rather than poisoning the surface.
+                        return Ok(InputDispatch::default());
+                    }
+                    Some(target)
+                } else if let Some(pointer) = event.pointer {
+                    state
+                        .surface
+                        .hit_test(root, pointer.position)
+                        .map_err(RuntimeBindingError::from)
+                        .map_err(RuntimeInputError::Binding)?
+                } else {
+                    None
+                };
+                let Some(target) = target else {
+                    return Ok(InputDispatch::default());
+                };
+                if matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "textqueryresult")
                 {
-                    let revision_matches = match &event.detail {
+                    let consumed = state.text_queries.borrow_mut().complete(
+                        target,
+                        state.surface.node(target),
+                        &event.detail,
+                    );
+                    return Ok(InputDispatch {
+                        target: Some(target),
+                        consumed,
+                        ..InputDispatch::default()
+                    });
+                }
+                if matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "selectionchange")
+                {
+                    if let Some(text) = state
+                        .surface
+                        .node(target)
+                        .and_then(|node| node.text())
+                        .filter(|text| text.paragraph.is_some())
+                    {
+                        let revision_matches = match &event.detail {
                         WhiskerValue::Map(fields) => fields.get("revision").is_none_or(|revision| matches!(revision, WhiskerValue::Int(id) if u64::try_from(*id).ok() == text.prepared_content.map(|id| id.get()))),
                         _ => false,
                     };
-                    if !revision_matches || !state.paragraph_input_is_current(target) {
-                        return Ok(InputDispatch::default());
+                        if !revision_matches || !state.paragraph_input_is_current(target) {
+                            return Ok(InputDispatch::default());
+                        }
                     }
                 }
+                if event.pointer.is_some()
+                    && !state.paragraph_input_is_current_at(target, event.presentation_revision)
+                {
+                    return Ok(InputDispatch::default());
+                }
+                let activation = matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "textactivate");
+                let action = if activation {
+                    state.paragraph_action(target, &event.detail)
+                } else {
+                    None
+                };
+                if activation && action.is_none() {
+                    return Ok(InputDispatch::default());
+                }
+                let event_name = if activation {
+                    "tap"
+                } else {
+                    event.kind.name(event.pointer.map(|pointer| pointer.kind))
+                };
+                let physical = state
+                    .node_elements
+                    .get(&target)
+                    .copied()
+                    .ok_or(RuntimeInputError::UnknownTarget { node: target })?;
+                let inline = event
+                    .pointer
+                    .and_then(|pointer| {
+                        state.surface.scene().text_span_at(target, pointer.position)
+                    })
+                    .and_then(|span| u32::try_from(span.get() - 1).ok())
+                    .map(Element::from_raw);
+                let logical = action.or(inline).unwrap_or(physical);
+                if !state.elements.contains_key(&logical) {
+                    return Ok(InputDispatch::default());
+                }
+                let (planned, caught) =
+                    state.plan_element_event_within(root, target, logical, event_name, None)?;
+                (
+                    target,
+                    state.firings(planned, event.pointer.map(|pointer| pointer.position)),
+                    input_body(
+                        event,
+                        &state.active_pointers,
+                        state.element_target_value(logical),
+                    ),
+                    caught,
+                )
             }
-            if event.pointer.is_some()
-                && !state.paragraph_input_is_current_at(target, event.presentation_revision)
-            {
-                return Ok(InputDispatch::default());
-            }
-            let activation = matches!(&event.kind, whisker_protocol::InputEventKind::Named(name) if name == "textactivate");
-            let action = if activation {
-                state.paragraph_action(target, &event.detail)
-            } else {
-                None
-            };
-            if activation && action.is_none() {
-                return Ok(InputDispatch::default());
-            }
-            let event_name = if activation {
-                "tap"
-            } else {
-                event.kind.name(event.pointer.map(|pointer| pointer.kind))
-            };
-            let physical = state
-                .node_elements
-                .get(&target)
-                .copied()
-                .ok_or(RuntimeInputError::UnknownTarget { node: target })?;
-            let inline = event
-                .pointer
-                .and_then(|pointer| state.surface.scene().text_span_at(target, pointer.position))
-                .and_then(|span| u32::try_from(span.get() - 1).ok())
-                .map(Element::from_raw);
-            let logical = action.or(inline).unwrap_or(physical);
-            if !state.elements.contains_key(&logical) {
-                return Ok(InputDispatch::default());
-            }
-            let firings = state
-                .plan_element_event(root, target, logical, event_name)?
-                .into_iter()
-                .map(|(current_target, callback)| {
-                    (callback, state.element_target_value(current_target))
-                })
-                .collect::<Vec<_>>();
-            (
-                target,
-                firings,
-                input_body(
-                    event,
-                    &state.active_pointers,
-                    state.element_target_value(logical),
-                ),
-            )
         };
 
         let listener_count = firings.len();
-        for (callback, current_target) in firings {
-            callback(with_current_target(&body, current_target));
+        for (callback, current_target, local) in firings {
+            callback(with_current_target(&body, current_target, local));
         }
         Ok(InputDispatch {
             target: Some(target),
             consumed: listener_count > 0,
             listener_count,
             queued: false,
+            caught,
         })
     }
 
@@ -1194,6 +1345,29 @@ struct RuntimeListener {
 }
 
 type PlannedListener = (Element, Rc<dyn Fn(WhiskerValue) + 'static>);
+type Firing = (
+    Rc<dyn Fn(WhiskerValue) + 'static>,
+    WhiskerValue,
+    Option<(InputPoint, LayoutRect)>,
+);
+type PlannedInput = (NodeId, Vec<Firing>, WhiskerValue, bool);
+
+/// How long, in milliseconds, a pause between wheel events may last within one gesture.
+const WHEEL_LATCH_MS: f64 = 150.0;
+
+/// Where the wheel gesture going on is delivered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Latched {
+    Node(NodeId),
+    /// A native scroll container took it, so the rest of the gesture reaches no listener.
+    Native,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WheelLatch {
+    to: Latched,
+    at_ms: f64,
+}
 type FrameAppliedCallback = Box<dyn FnOnce(u64)>;
 
 struct BindingState {
@@ -1201,12 +1375,12 @@ struct BindingState {
     environment: StyleEnvironment,
     registry: ElementRegistry,
     next_element: u32,
-    elements: HashMap<Element, BoundElement>,
-    node_elements: HashMap<NodeId, Element>,
+    elements: FxHashMap<Element, BoundElement>,
+    node_elements: FxHashMap<NodeId, Element>,
     text_queries: Rc<RefCell<crate::text_query::Queries>>,
-    text_layout_observed: HashSet<Element>,
-    frame_applied_callbacks: HashMap<Element, Vec<FrameAppliedCallback>>,
-    module_measurements: HashMap<Element, module_measurement::Binding>,
+    text_layout_observed: FxHashSet<Element>,
+    frame_applied_callbacks: FxHashMap<Element, Vec<FrameAppliedCallback>>,
+    module_measurements: FxHashMap<Element, module_measurement::Binding>,
     #[cfg(debug_assertions)]
     text_style_diagnostics: RefCell<
         HashSet<(
@@ -1214,20 +1388,23 @@ struct BindingState {
             Option<whisker_engine::whisker_style::StyleProperty>,
         )>,
     >,
-    presented_paragraphs: HashMap<NodeId, paragraph_presentation::PresentedParagraph>,
+    presented_paragraphs: FxHashMap<NodeId, paragraph_presentation::PresentedParagraph>,
     root: Option<NodeId>,
     error: Option<RuntimeBindingError>,
     resource_commands: VecDeque<ResourceCommand>,
-    resource_generations: HashMap<ResourceId, u64>,
-    known_resource_generations: HashSet<(ResourceId, u64)>,
-    released_resource_generations: HashSet<(ResourceId, u64)>,
-    resource_events: HashMap<(ResourceId, u64), ResourceEvent>,
+    resource_generations: FxHashMap<ResourceId, u64>,
+    known_resource_generations: FxHashSet<(ResourceId, u64)>,
+    released_resource_generations: FxHashSet<(ResourceId, u64)>,
+    resource_events: FxHashMap<(ResourceId, u64), ResourceEvent>,
     background_resources: BackgroundResourceManager,
     mutation_batch: Option<MutationBatch>,
     list_layout_requested: bool,
     // Down order is what `touches` exposes, so a hash map would reshuffle
     // fingers between the events of one gesture.
     active_pointers: Vec<PointerInput>,
+    wheel_latch: Option<WheelLatch>,
+    base_resolutions: FxHashMap<ElementTypeId, (StyleEnvironment, ResolvedNodeStyle)>,
+    initial_inherited: RefCell<Option<(StyleEnvironment, InheritedStyle)>>,
     #[cfg(test)]
     surface_snapshot_count: usize,
     #[cfg(test)]
@@ -1266,6 +1443,18 @@ impl BindingState {
         element.map_or(WhiskerValue::Null, |element| {
             self.element_target_value(element)
         })
+    }
+
+    /// Maps a surface-space pointer into one element's border-box space.
+    ///
+    /// Inline spans have no retained node, so they report no local geometry.
+    fn element_local_point(
+        &self,
+        element: Element,
+        point: InputPoint,
+    ) -> Option<(InputPoint, LayoutRect)> {
+        let node = self.elements.get(&element)?.node?;
+        self.surface.local_point(node, point)
     }
 
     fn element_target_value(&self, element: Element) -> WhiskerValue {
@@ -1342,7 +1531,7 @@ impl BindingState {
     }
 
     fn restore_style_changes(
-        elements: &mut HashMap<Element, BoundElement>,
+        elements: &mut FxHashMap<Element, BoundElement>,
         changes: Vec<(Element, PendingStyleChange)>,
     ) {
         for (element, change) in changes {
@@ -1462,7 +1651,7 @@ impl BindingState {
         }
     }
 
-    fn externally_used_resource_ids(&self) -> HashSet<ResourceId> {
+    fn externally_used_resource_ids(&self) -> FxHashSet<ResourceId> {
         self.resource_generations.keys().copied().collect()
     }
 
@@ -1607,6 +1796,24 @@ impl BindingState {
         self.allocate_registration(Some(registration))
     }
 
+    fn base_resolution(
+        &mut self,
+        registration: &ElementRegistration,
+        base_specified: &SpecifiedStyle,
+    ) -> Result<ResolvedNodeStyle, RuntimeBindingError> {
+        if let Some((environment, resolved)) = self.base_resolutions.get(&registration.element_type)
+            && *environment == self.environment
+        {
+            return Ok(resolved.clone());
+        }
+        let resolved = resolve_style(base_specified, None, self.environment)?;
+        self.base_resolutions.insert(
+            registration.element_type,
+            (self.environment, resolved.clone()),
+        );
+        Ok(resolved)
+    }
+
     fn allocate_registration(
         &mut self,
         registration: Option<ElementRegistration>,
@@ -1619,7 +1826,7 @@ impl BindingState {
         let (kind, node, base_specified, resolved, text) = if let Some(registration) = registration
         {
             let base_specified = self.registry.base_style(&registration).clone();
-            let resolved = resolve_style(&base_specified, None, self.environment)?;
+            let resolved = self.base_resolution(&registration, &base_specified)?;
             let node = if registration.child_policy
                 == whisker_engine::whisker_protocol::ChildPolicy::RichText
             {
@@ -1715,6 +1922,20 @@ impl BindingState {
         element: Element,
         event_name: &str,
     ) -> Result<Vec<PlannedListener>, RuntimeInputError> {
+        self.plan_element_event_within(root, target, element, event_name, None)
+            .map(|(firings, _)| firings)
+    }
+
+    /// Plans the capture and bubble listeners for `event_name` from `element` up to `boundary`, or
+    /// to the root, and whether a catching listener stopped it.
+    fn plan_element_event_within(
+        &self,
+        root: NodeId,
+        target: NodeId,
+        element: Element,
+        event_name: &str,
+        boundary: Option<Element>,
+    ) -> Result<(Vec<PlannedListener>, bool), RuntimeInputError> {
         let mut chain = Vec::new();
         let mut current = Some(element);
         while let Some(element) = current {
@@ -1728,6 +1949,9 @@ impl BindingState {
         if chain.last() != self.node_elements.get(&root) {
             return Err(RuntimeInputError::TargetOutsideRoot { target, root });
         }
+        if let Some(index) = boundary.and_then(|b| chain.iter().position(|e| *e == b)) {
+            chain.truncate(index + 1);
+        }
         let listeners_for = |element: Element| {
             self.elements
                 .get(&element)
@@ -1737,6 +1961,7 @@ impl BindingState {
         };
         let mut firings = Vec::new();
         let mut capture_caught = false;
+        let mut caught = false;
         for node in chain.iter().rev().copied() {
             let mut stop = false;
             for listener in listeners_for(node) {
@@ -1756,7 +1981,9 @@ impl BindingState {
                 break;
             }
         }
-        if !capture_caught {
+        if capture_caught {
+            caught = true;
+        } else {
             for node in chain {
                 let mut stop = false;
                 for listener in listeners_for(node) {
@@ -1764,6 +1991,7 @@ impl BindingState {
                         BindType::Catch => {
                             firings.push((node, Rc::clone(&listener.callback)));
                             stop = true;
+                            caught = true;
                         }
                         BindType::Bind => {
                             firings.push((node, Rc::clone(&listener.callback)));
@@ -1776,7 +2004,83 @@ impl BindingState {
                 }
             }
         }
-        Ok(firings)
+        Ok((firings, caught))
+    }
+
+    fn firings(&self, planned: Vec<PlannedListener>, position: Option<InputPoint>) -> Vec<Firing> {
+        planned
+            .into_iter()
+            .map(|(current_target, callback)| {
+                let local = position.and_then(|p| self.element_local_point(current_target, p));
+                (callback, self.element_target_value(current_target), local)
+            })
+            .collect()
+    }
+
+    /// Routes a wheel to the element it is latched to while one gesture goes on, or else to the
+    /// element under the pointer, stopping below the native scroll container that takes it.
+    fn plan_wheel(
+        &mut self,
+        root: NodeId,
+        event: &InputEvent,
+    ) -> Result<Option<PlannedInput>, RuntimeInputError> {
+        let Some(pointer) = event.pointer else {
+            return Ok(None);
+        };
+        let latched = self
+            .wheel_latch
+            .filter(|latch| (0.0..=WHEEL_LATCH_MS).contains(&(event.timestamp_ms - latch.at_ms)));
+        let scroller = match &event.detail {
+            WhiskerValue::Map(fields) => match fields.get("scroller") {
+                Some(WhiskerValue::Int(id)) => u64::try_from(*id).ok().and_then(NodeId::new),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (target, boundary) = match latched.map(|latch| latch.to) {
+            Some(Latched::Native) => {
+                self.wheel_latch = Some(WheelLatch {
+                    to: Latched::Native,
+                    at_ms: event.timestamp_ms,
+                });
+                return Ok(None);
+            }
+            Some(Latched::Node(node)) if self.surface.node(node).is_some() => (node, None),
+            _ => {
+                let Some(target) = self
+                    .surface
+                    .hit_test(root, pointer.position)
+                    .map_err(RuntimeBindingError::from)
+                    .map_err(RuntimeInputError::Binding)?
+                else {
+                    self.wheel_latch = None;
+                    return Ok(None);
+                };
+                (
+                    target,
+                    scroller.and_then(|node| self.node_elements.get(&node).copied()),
+                )
+            }
+        };
+        let element = self
+            .node_elements
+            .get(&target)
+            .copied()
+            .ok_or(RuntimeInputError::UnknownTarget { node: target })?;
+        let (planned, caught) =
+            self.plan_element_event_within(root, target, element, "wheel", boundary)?;
+        let to = match latched.map(|latch| latch.to) {
+            Some(to) => to,
+            None if !caught && boundary.is_some() => Latched::Native,
+            None => Latched::Node(target),
+        };
+        self.wheel_latch = Some(WheelLatch {
+            to,
+            at_ms: event.timestamp_ms,
+        });
+        let firings = self.firings(planned, Some(pointer.position));
+        let body = input_body(event, &[], self.element_target_value(element));
+        Ok(Some((target, firings, body, caught)))
     }
 
     fn element(&self, element: Element) -> Result<&BoundElement, RuntimeBindingError> {
@@ -1808,7 +2112,7 @@ impl BindingState {
         }
         // Keep paths to explicitly changed descendants even when an ancestor
         // is also dirty but its inherited style is unchanged.
-        let mut dirty_paths = HashSet::new();
+        let mut dirty_paths = FxHashSet::default();
         for element in elements {
             let mut current = Some(*element);
             while let Some(element) = current {
@@ -1865,10 +2169,10 @@ impl BindingState {
         parent_style: Option<&InheritedStyle>,
         surface: &mut SurfaceEngine,
         background_resources: &mut BackgroundResourceManager,
-        externally_used: &HashSet<ResourceId>,
+        externally_used: &FxHashSet<ResourceId>,
         updates: &mut Vec<(Element, ResolvedNodeStyle)>,
         resource_commands: &mut Vec<ResourceCommand>,
-        dirty_paths: &HashSet<Element>,
+        dirty_paths: &FxHashSet<Element>,
     ) -> Result<(), RuntimeBindingError> {
         let entry = self.element(element)?;
         if entry.kind.is_raw_text() {
@@ -1968,6 +2272,11 @@ impl BindingState {
         environment: StyleEnvironment,
     ) -> Result<ResolvedNodeStyle, RuntimeBindingError> {
         let entry = self.element(element)?;
+        // `resolve_style` reads a missing parent as the initial inherited style, so both share one cache entry.
+        let parent = match parent {
+            Some(parent) if self.is_initial_inherited(parent, environment)? => None,
+            parent => parent,
+        };
         if let Some(cached) = entry.resolution.borrow().as_ref()
             && cached.specified == *specified
             && cached.parent.as_ref() == parent
@@ -1990,6 +2299,21 @@ impl BindingState {
             resolved: resolved.clone(),
         });
         Ok(resolved)
+    }
+
+    fn is_initial_inherited(
+        &self,
+        inherited: &InheritedStyle,
+        environment: StyleEnvironment,
+    ) -> Result<bool, RuntimeBindingError> {
+        let mut initial = self.initial_inherited.borrow_mut();
+        if !matches!(&*initial, Some((cached, _)) if *cached == environment) {
+            let resolved = resolve_style(&SpecifiedStyle::new(), None, environment)?;
+            *initial = Some((environment, resolved.inherited_for_children().clone()));
+        }
+        Ok(initial
+            .as_ref()
+            .is_some_and(|(_, initial)| initial == inherited))
     }
 
     fn style_changes_inheritance(
@@ -2036,6 +2360,24 @@ impl BindingState {
                     .as_ref()
                     .ok_or(RuntimeBindingError::UnknownElement { element })?;
                 let computed = resolved.computed();
+                if !entry.style_initialized {
+                    // Nothing transitions from an element that was never styled, so only `resolved` is read.
+                    return Ok(MotionSnapshot {
+                        element,
+                        resolved: resolved.clone(),
+                        initialized: false,
+                        layout_targets: FxHashMap::default(),
+                        layout_current: FxHashMap::default(),
+                        opacity_target: 0.0,
+                        opacity_current: 0.0,
+                        box_paint: BoxPaint::default(),
+                        current_colors: FxHashMap::default(),
+                        transform_target: computed.paint().transform.clone(),
+                        transform_current: computed.paint().transform.clone(),
+                        text_color_target: None,
+                        text_color_current: None,
+                    });
+                }
                 let opacity_target = computed.paint().opacity.get();
                 let opacity_current = entry
                     .opacity_transition
@@ -2763,6 +3105,122 @@ mod layout_observer_tests {
             set_specified_style(parent, &color("blue"));
         });
         verify();
+    }
+
+    #[test]
+    fn a_missing_parent_resolves_like_the_initial_inherited_style() {
+        let environment = StyleEnvironment::new(320.0, 480.0, 1.0, 14.0);
+        let initial = resolve_style(&SpecifiedStyle::new(), None, environment)
+            .unwrap()
+            .inherited_for_children()
+            .clone();
+        let em = |value| {
+            StyleValue::Size(SizeValue::LengthPercentage(LengthPercentageValue::Length(
+                LengthValue::Dimension {
+                    value: StyleNumber::new(value),
+                    unit: LengthUnit::Em,
+                },
+            )))
+        };
+        for style in [
+            SpecifiedStyle::new(),
+            absolute_box(40.0, 60.0),
+            SpecifiedStyle::new().push(StyleProperty::Width, em(2.0)),
+            SpecifiedStyle::new().push(
+                StyleProperty::Color,
+                StyleValue::Color(whisker_style::ColorValue::Named("red".into())),
+            ),
+        ] {
+            assert_eq!(
+                resolve_style(&style, None, environment).unwrap(),
+                resolve_style(&style, Some(&initial), environment).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_fresh_subtree_resolves_each_style_once() {
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(96).unwrap(),
+            StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
+        );
+        let mut runtime =
+            crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
+        let handles = Rc::new(RefCell::new(Vec::new()));
+        runtime
+            .mount({
+                let handles = Rc::clone(&handles);
+                move || {
+                    let root = create_element(ElementTag::View);
+                    for _ in 0..8 {
+                        let plain = create_element(ElementTag::View);
+                        let styled = create_element(ElementTag::View);
+                        set_specified_style(styled, &absolute_box(40.0, 60.0));
+                        append_child(plain, styled);
+                        append_child(root, plain);
+                        handles.borrow_mut().push(styled);
+                    }
+                    root
+                }
+            })
+            .unwrap();
+        let state = surface.state.borrow();
+        assert_eq!(state.style_resolution_count.get(), 8);
+        assert_eq!(state.motion_snapshot_count.get(), 8);
+        for styled in handles.borrow().iter() {
+            let entry = state.element(*styled).unwrap();
+            assert!(entry.style_initialized);
+            let expected =
+                resolve_style(&entry.effective_specified(), None, state.environment).unwrap();
+            assert_eq!(entry.resolved.as_ref(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn a_fresh_child_of_a_styled_text_context_resolves_against_it() {
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(97).unwrap(),
+            StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
+        );
+        let mut runtime =
+            crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
+        let handles = Rc::new(RefCell::new(Vec::new()));
+        runtime
+            .mount({
+                let handles = Rc::clone(&handles);
+                move || {
+                    let root = create_element(ElementTag::View);
+                    set_specified_style(
+                        root,
+                        &SpecifiedStyle::new().push(
+                            StyleProperty::Color,
+                            StyleValue::Color(whisker_style::ColorValue::Named("red".into())),
+                        ),
+                    );
+                    let child = create_element(ElementTag::View);
+                    set_specified_style(child, &absolute_box(40.0, 60.0));
+                    append_child(root, child);
+                    handles.borrow_mut().extend([root, child]);
+                    root
+                }
+            })
+            .unwrap();
+        let state = surface.state.borrow();
+        let root = state.element(handles.borrow()[0]).unwrap();
+        let child = state.element(handles.borrow()[1]).unwrap();
+        let expected = resolve_style(
+            &child.effective_specified(),
+            Some(root.resolved.as_ref().unwrap().inherited_for_children()),
+            state.environment,
+        )
+        .unwrap();
+        assert_eq!(child.resolved.as_ref(), Some(&expected));
+        assert_ne!(
+            Some(&expected),
+            resolve_style(&child.effective_specified(), None, state.environment)
+                .ok()
+                .as_ref()
+        );
     }
 
     #[test]
