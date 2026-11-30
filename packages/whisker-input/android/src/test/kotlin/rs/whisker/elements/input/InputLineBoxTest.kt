@@ -2,6 +2,7 @@ package rs.whisker.elements.input
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +22,25 @@ class InputLineBoxTest {
         val last = box.descent - box.ascent
         // Three lines: two inner lines, one last line, plus the padding.
         assertEquals(3 * 63, 2 * inner + last + box.paddingTop + box.paddingBottom)
+    }
+
+    @Test
+    fun keepsRequestedPitchBelowNaturalHeight() {
+        // 16px Roboto at density 2.625 is 50px tall; `line-height: 40px` must
+        // not be raised to it, matching iOS and the old negative line spacing.
+        val box = InputLineBox.of(ascent = -39, descent = 11, lineHeightPixels = 40f)!!
+        assertEquals(40, box.lineHeight)
+        assertEquals(0, box.paddingTop)
+        assertEquals(0, box.paddingBottom)
+        // Three lines: two inner lines at the requested pitch, one natural last line.
+        val last = box.descent - box.ascent
+        assertEquals(2 * 40 + 50, 2 * box.lineHeight + last + box.paddingTop + box.paddingBottom)
+    }
+
+    @Test
+    fun treatsNonPositiveLineHeightAsNormal() {
+        assertNull(InputLineBox.of(ascent = -39, descent = 11, lineHeightPixels = null))
+        assertNull(InputLineBox.of(ascent = -39, descent = 11, lineHeightPixels = 0f))
     }
 
     @Test

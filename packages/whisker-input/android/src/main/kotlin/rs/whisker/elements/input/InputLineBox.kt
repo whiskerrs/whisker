@@ -16,32 +16,31 @@ internal data class InputLineBox(
 ) {
     private val leading: Int get() = lineHeight - (descent - ascent)
 
-    /** Half-leading above the first line. */
-    val paddingTop: Int get() = leading / 2
+    /** Half-leading above the first line, or 0 when the leading is negative. */
+    val paddingTop: Int get() = (leading / 2).coerceAtLeast(0)
 
-    /** Half-leading below the last line. */
-    val paddingBottom: Int get() = leading - paddingTop
+    /** Half-leading below the last line, or 0 when the leading is negative. */
+    val paddingBottom: Int get() = (leading - leading / 2).coerceAtLeast(0)
 
     companion object {
         /** Returns null for `line-height: normal`. */
         fun of(paint: TextPaint, lineHeightPixels: Float?): InputLineBox? {
-            if (lineHeightPixels == null || lineHeightPixels <= 0f) return null
+            if (lineHeightPixels == null) return null
             val metrics = paint.fontMetricsInt
-            val natural = metrics.descent - metrics.ascent
-            // Android view padding cannot represent negative half-leading.
-            val lineHeight = lineHeightPixels.roundToInt().coerceAtLeast(natural)
-            return InputLineBox(lineHeight, metrics.ascent, metrics.descent)
+            return of(metrics.ascent, metrics.descent, lineHeightPixels)
+        }
+
+        /** Returns null for `line-height: normal`. */
+        fun of(ascent: Int, descent: Int, lineHeightPixels: Float?): InputLineBox? {
+            if (lineHeightPixels == null || lineHeightPixels <= 0f) return null
+            return InputLineBox(lineHeightPixels.roundToInt(), ascent, descent)
         }
     }
 }
 
 /**
- * Pins each line to [InputLineBox.lineHeight], except the last line, which
- * keeps the primary font's height to match the span-less empty line Android
- * appends after a trailing newline.
- *
- * Implements [UpdateLayout] so the EditText's DynamicLayout reflows when the
- * span is attached or moved.
+ * Pins inner lines to the line box and keeps the last line at the font's
+ * height, like the span-less line after a trailing newline.
  */
 internal class InputLineHeightSpan(val box: InputLineBox) : LineHeightSpan, UpdateLayout {
     override fun chooseHeight(

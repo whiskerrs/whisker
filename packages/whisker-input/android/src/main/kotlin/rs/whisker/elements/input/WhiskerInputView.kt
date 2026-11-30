@@ -104,8 +104,7 @@ open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.
     private var noSuggestionsFlag: Int = 0
     private var multilineEnabled: Boolean = false
 
-    /// Line box of the current CSS `line-height`, or null for `normal`.
-    /// Applied to the text, the hint, and the padding (see [InputLineBox]).
+    /** Line box of the current CSS `line-height`, or null for `normal`. */
     private var lineBox: InputLineBox? = null
     private var placeholderText: String = ""
 
@@ -252,11 +251,8 @@ open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            // An auto-sized field grows only after the Rust side re-measures
-            // the new text, by which time the EditText has already scrolled
-            // the caret into view inside its old, shorter bounds. Drop the
-            // offset the new bounds no longer need, or the top of the first
-            // line stays scrolled out of view.
+            // The field grows only after re-measuring, so drop the scroll offset
+            // the EditText applied inside its old, shorter bounds.
             val layout = layout ?: return
             val maxScroll = (layout.height + totalPaddingTop + totalPaddingBottom - h).coerceAtLeast(0)
             if (scrollY > maxScroll) scrollTo(scrollX, maxScroll)

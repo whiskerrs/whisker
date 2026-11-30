@@ -38,10 +38,8 @@ internal object InputTypography {
         view.setLineSpacing(0f, 1f)
         // Pin the API 28+ default the measurer mirrors in configureFallback.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) view.isFallbackLineSpacing = true
-        // API 35 raises each line to the locale's preferred minimum height
-        // (a CJK font's for `ja`). The measurer has no such minimum, and the
-        // span-less empty line after a trailing newline would outgrow the
-        // measured height by the difference.
+        // The measurer has no locale minimum line height, so a trailing
+        // newline's empty line would outgrow the measured height.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             view.setLocalePreferredLineHeightForMinimumUsed(false)
         }
