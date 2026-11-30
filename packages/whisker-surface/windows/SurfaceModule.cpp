@@ -103,6 +103,7 @@ class SurfaceModule final : public whisker::Module {
           view.Prop("surface", [](SurfaceView& surface, const whisker::Value& value) {
             surface.SetSurface(value.AsString().value_or(""));
           });
+          view.Prop("android-view", [](SurfaceView&, const whisker::Value&) {});
         });
   }
 };

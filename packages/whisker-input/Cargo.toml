@@ -1,6 +1,6 @@
 [package]
 name = "whisker-input"
-version = "0.14.8"
+version = "0.14.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Cross-platform text-input element for Whisker with two-way binding, native IME integration, and an imperative focus / blur / clear / value handle."
+readme = "../../README.md"
 
 # Explicit `include` list — mirrors `whisker-image`. A `cargo publish`
 # ships the Kotlin, Swift, and Rust Host sources alongside `src/lib.rs`,
@@ -43,5 +44,5 @@ linux = { manifest = "linux/Cargo.toml" }
 windows = { sources = "windows" }
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.0" }
+whisker = { path = "../../crates/whisker", version = "0.19.3" }
 serde = { workspace = true }

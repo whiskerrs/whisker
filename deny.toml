@@ -36,6 +36,8 @@ ignore = [
     # Unmaintained `basic-toml` only parses age's bundled i18n.toml inside its
     # proc-macro; the latest age and i18n-config still require it.
     "RUSTSEC-2026-0374",
+    # curve25519-dalek 4.1.3 <- x25519-dalek <- age: only the nightly AVX-512 backend is affected, and x25519's x-only multiplication never was.
+    "RUSTSEC-2026-0620",
 ]
 
 [bans]

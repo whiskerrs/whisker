@@ -709,7 +709,7 @@ pub fn inputs_from_with_engine(
         extra_gradle_plugins,
         extra_gradle_dependencies,
         extra_files,
-        template_version: 46,
+        template_version: 47,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -771,7 +771,7 @@ mod tests {
             extra_gradle_plugins: Vec::new(),
             extra_gradle_dependencies: Vec::new(),
             extra_files: BTreeMap::new(),
-            template_version: 46,
+            template_version: 47,
             cargo_selection: crate::CargoSelection::default(),
         }
     }
@@ -911,6 +911,20 @@ mod tests {
     }
 
     #[test]
+    fn cleartext_is_disabled_in_main_and_enabled_only_in_debug() {
+        let tmp = unique_tempdir();
+        let out = tmp.join("gen/android");
+        sync(&out, &sample_inputs()).unwrap();
+        let main = std::fs::read_to_string(out.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(main.contains("android:usesCleartextTraffic=\"false\""));
+        let debug = std::fs::read_to_string(out.join("app/src/debug/AndroidManifest.xml")).unwrap();
+        assert!(debug.contains("android:usesCleartextTraffic=\"true\""));
+        assert!(debug.contains("tools:replace=\"android:usesCleartextTraffic\""));
+        assert!(!out.join("app/src/release/AndroidManifest.xml").exists());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn sync_writes_known_files_to_out_dir() {
         let tmp = unique_tempdir();
         let out = tmp.join("gen/android");
@@ -1000,7 +1014,7 @@ mod tests {
         assert!(!settings.contains("lynx"));
         assert_eq!(
             settings
-                .matches("maven { url = uri(\"https://whiskerrs.github.io/whisker/maven\") }")
+                .matches(r#"maven { url = uri("https://whiskerrs.github.io/whisker/maven"); content { includeGroupByRegex("""rs\.whisker(\..+)?""") } }"#)
                 .count(),
             2,
             "the published SDK repository must resolve plugins and AARs",

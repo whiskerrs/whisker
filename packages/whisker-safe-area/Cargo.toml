@@ -1,6 +1,6 @@
 [package]
 name = "whisker-safe-area"
-version = "0.14.8"
+version = "0.14.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Whisker module exposing the host view's safe-area insets as a reactive ReadSignal<SafeAreaInsets>. iOS reads UIView.safeAreaInsets; Android reads WindowInsetsCompat (systemBars + displayCutout). Android edge-to-edge off → all-zero insets (graceful degrade)."
+readme = "../../README.md"
 
 # Explicit `include` list — mirrors `whisker-image` / `whisker-video`.
 # `cargo publish` ships the Kotlin + Swift platform sources alongside
@@ -38,4 +39,4 @@ windows = { kind = "common" }
 linux = { kind = "common" }
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.0" }
+whisker = { path = "../../crates/whisker", version = "0.19.3" }

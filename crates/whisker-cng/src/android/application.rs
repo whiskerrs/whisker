@@ -75,8 +75,10 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
     let repositories = |portal: bool| {
         let mut repos = vec![GradleRepository {
             id: "whisker".into(),
+            // A 503 from GitHub Pages disables the repository and fails the build, so it must
+            // never be asked for anything it does not host.
             expression: format!(
-                "maven {{ url = uri({}) }}",
+                r#"maven {{ url = uri({}); content {{ includeGroupByRegex("""rs\.whisker(\..+)?""") }} }}"#,
                 super::project_render::quote(&inputs.whisker_maven_url)
             ),
         }];
@@ -134,6 +136,30 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         );
     }
     build.statements.push("buildTypes {\n    getByName(\"release\") {\n        if (whiskerKeystore != null) { signingConfig = signingConfigs.getByName(\"whiskerRelease\") }\n    }\n}".into());
+    build.source_sets.insert(
+        "debug".into(),
+        AndroidSourceSet {
+            manifest: Some(element(
+                "manifest",
+                &[
+                    (
+                        "xmlns:android",
+                        "http://schemas.android.com/apk/res/android",
+                    ),
+                    ("xmlns:tools", "http://schemas.android.com/tools"),
+                ],
+                vec![element(
+                    "application",
+                    &[
+                        ("android:usesCleartextTraffic", "true"),
+                        ("tools:replace", "android:usesCleartextTraffic"),
+                    ],
+                    vec![],
+                )],
+            )),
+            ..Default::default()
+        },
+    );
     build.source_sets.insert(
         "main".into(),
         AndroidSourceSet {
@@ -362,7 +388,7 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
         "application",
         &[
             ("android:label", &i.app_name),
-            ("android:usesCleartextTraffic", "true"),
+            ("android:usesCleartextTraffic", "false"),
             (
                 "android:theme",
                 i.android_theme.as_deref().unwrap_or("@style/Theme.Whisker"),
