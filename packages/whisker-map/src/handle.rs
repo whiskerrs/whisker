@@ -119,6 +119,13 @@ impl MapRef {
         self.change(move |map| map.edit_style(edit));
     }
 
+    /// Sets the paint property `name` of the style layer `layer` to `value`, given as style JSON;
+    /// `null` returns it to its default.
+    pub fn set_paint_property(&self, layer: &str, name: &str, value: serde_json::Value) {
+        let edit = StyleEdit::SetPaint(layer.to_string(), name.to_string(), value);
+        self.change(move |map| map.edit_style(edit));
+    }
+
     /// Lays the map out as `projection`, whatever the style asks for.
     pub fn set_projection(&self, projection: MapProjection) {
         self.change(move |map| map.set_projection(projection));

@@ -416,7 +416,7 @@ pub(crate) fn parse_layers(json: &Json) -> Vec<Arc<Layer>> {
         .unwrap_or_default()
 }
 
-fn parse_layer(json: &Json) -> Option<Layer> {
+pub(crate) fn parse_layer(json: &Json) -> Option<Layer> {
     let kind = LayerKind::parse(json.get("type")?.as_str()?)?;
     let properties = |section: &str| -> HashMap<String, Property> {
         json.get(section)

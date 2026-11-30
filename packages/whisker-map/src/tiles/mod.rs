@@ -118,12 +118,19 @@ impl LoadedTile {
             .as_ref()
             .is_some_and(|(to, _)| Arc::ptr_eq(to, layers))
         {
+            let built: HashMap<&str, usize> = self
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(i, layer)| (layer.id.as_str(), i))
+                .collect();
             let table = layers
                 .iter()
                 .map(|layer| {
-                    self.layers
-                        .iter()
-                        .position(|built| built.id == layer.id && built.kind == layer.kind)
+                    built
+                        .get(layer.id.as_str())
+                        .copied()
+                        .filter(|&i| self.layers[i].kind == layer.kind)
                 })
                 .collect();
             *remap = Some((layers.clone(), table));
