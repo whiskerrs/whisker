@@ -23,6 +23,7 @@ use crate::tiles::pmtiles::Archive;
 use crate::tiles::{TileSource, log};
 
 /// A loaded style and the tile sources it reads.
+#[derive(Clone)]
 pub(crate) struct StyleState {
     pub sources: HashMap<String, Rc<TileSource>>,
     pub layers: Arc<Vec<Arc<Layer>>>,
@@ -141,11 +142,56 @@ impl MapInner {
             self.pending_edits.borrow_mut().push(edit);
             return;
         };
+        let painted = match &edit {
+            StyleEdit::SetPaint(layer, ..) => Some(layer.clone()),
+            _ => None,
+        };
         edit.apply(json);
+        if let Some(layer) = painted
+            && self.replace_layer(json, &layer)
+        {
+            return;
+        }
         let style = Style::from_json(json);
         let base = base.clone();
         drop(document);
         self.install_style(style, base.as_deref());
+    }
+
+    /// Swaps in the layer `id` as `document` now defines it, without reloading the rest of the
+    /// style; false when it cannot.
+    fn replace_layer(&self, document: &serde_json::Value, id: &str) -> bool {
+        let Some(state) = self.style() else {
+            return false;
+        };
+        let layers_json = document.get("layers").cloned().unwrap_or_default();
+        let Some(layer) = layers_json
+            .as_array()
+            .and_then(|layers| {
+                layers
+                    .iter()
+                    .find(|l| l.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            })
+            .and_then(crate::style::parse_layer)
+        else {
+            return false;
+        };
+        let mut layers = (*state.layers).clone();
+        let Some(slot) = layers.iter_mut().find(|l| l.id == id) else {
+            return false;
+        };
+        *slot = Arc::new(layer);
+        let layers = Arc::new(layers);
+        crate::work::register_layers(&layers, &layers_json);
+        for source in state.sources.values() {
+            source.restyle(layers.clone());
+        }
+        *self.style.borrow_mut() = Some(Rc::new(StyleState {
+            layers,
+            ..(*state).clone()
+        }));
+        self.request_frame();
+        true
     }
 
     /// Replaces a GeoJSON source's data; other sources are left alone.
@@ -593,7 +639,7 @@ impl MapInner {
                 .and_then(|p| p.sources.get(&id))
                 .filter(|kept| kept.definition == source)
             {
-                kept.reset(layers.clone());
+                kept.restyle(layers.clone());
                 sources.insert(id, kept.clone());
                 continue;
             }
@@ -680,6 +726,8 @@ pub(crate) enum StyleEdit {
     AddSource(String, serde_json::Value),
     AddLayer(serde_json::Value, Option<String>),
     SetTerrain(Option<serde_json::Value>),
+    /// Sets one paint property of a layer, or removes it for `null`.
+    SetPaint(String, String, serde_json::Value),
 }
 
 impl StyleEdit {
@@ -712,6 +760,30 @@ impl StyleEdit {
                     })
                     .unwrap_or(layers.len());
                 layers.insert(index, layer);
+            }
+            StyleEdit::SetPaint(id, name, value) => {
+                let Some(layer) = document
+                    .get_mut("layers")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .and_then(|layers| {
+                        layers.iter_mut().find(|l| {
+                            l.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())
+                        })
+                    })
+                    .and_then(serde_json::Value::as_object_mut)
+                else {
+                    return;
+                };
+                let paint = layer
+                    .entry("paint")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(paint) = paint.as_object_mut() {
+                    if value.is_null() {
+                        paint.remove(&name);
+                    } else {
+                        paint.insert(name, value);
+                    }
+                }
             }
             StyleEdit::SetTerrain(terrain) => {
                 let Some(document) = document.as_object_mut() else {
@@ -886,6 +958,40 @@ mod tests {
         );
         assert_eq!(resolve_url(base, "https://other/x"), "https://other/x");
         assert_eq!(resolve_url(None, "x"), "x");
+    }
+
+    #[test]
+    fn a_paint_change_swaps_only_the_layer() {
+        let document = serde_json::json!({
+            "sources": {"v": {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}},
+            "layers": [
+                {"id": "fill", "type": "fill", "source": "v", "source-layer": "b",
+                    "paint": {"fill-color": "red", "fill-opacity": 0.5}},
+                {"id": "line", "type": "line", "source": "v", "source-layer": "b"},
+            ],
+        });
+        let map = MapInner::new(MapCamera::default());
+        *map.document.borrow_mut() = Some((document.clone(), None));
+        map.install_style(Style::from_json(&document), None);
+        let before = map.style().unwrap();
+
+        map.edit_style(StyleEdit::SetPaint(
+            "fill".into(),
+            "fill-color".into(),
+            serde_json::json!("blue"),
+        ));
+        map.edit_style(StyleEdit::SetPaint(
+            "fill".into(),
+            "fill-opacity".into(),
+            serde_json::Value::Null,
+        ));
+
+        let after = map.style().unwrap();
+        assert!(Rc::ptr_eq(&before.sources["v"], &after.sources["v"]));
+        assert!(Arc::ptr_eq(&before.layers[1], &after.layers[1]));
+        let paint = map.document.borrow().as_ref().unwrap().0["layers"][0]["paint"].clone();
+        assert_eq!(paint, serde_json::json!({"fill-color": "blue"}));
+        assert!(after.layers[0].has("fill-color") && !after.layers[0].has("fill-opacity"));
     }
 
     #[test]

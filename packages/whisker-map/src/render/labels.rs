@@ -256,6 +256,7 @@ struct LayerProps {
     icon_anchor: crate::text::Anchor,
     icon_offset: [f32; 2],
     icon_rotate: f64,
+    layer_key: u64,
 }
 
 impl LayerProps {
@@ -264,6 +265,11 @@ impl LayerProps {
         let follows_line =
             |name: &str| !matches!(layer.get(name).string(ctx).as_deref(), Some("viewport"));
         LayerProps {
+            layer_key: {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                layer.id.hash(&mut hasher);
+                hasher.finish()
+            },
             text_size: layer.get("text-size").number(ctx, 16.0) as f32,
             icon_size: layer.get("icon-size").number(ctx, 1.0) as f32,
             text_color: layer.get("text-color").color(ctx, Rgba::BLACK),
@@ -440,8 +446,11 @@ impl LabelRenderer {
                 let TileContent::Vector { symbols, .. } = &tile.content else {
                     continue;
                 };
+                let Some(built) = tile.built_index(&style.layers, index) else {
+                    continue;
+                };
                 for (symbol_index, symbol) in symbols.iter().enumerate() {
-                    if symbol.layer != index {
+                    if symbol.layer != built {
                         continue;
                     }
                     for bounds in placer.place(&props, *tile_placed, symbol, &mut batches) {
@@ -679,7 +688,7 @@ impl Placer<'_> {
             if self.claimed_by_another_zoom(tile.id.z, at) {
                 continue;
             }
-            let key = label_key(symbol);
+            let key = label_key(props.layer_key, symbol);
             let line_angle = line_screen
                 .as_ref()
                 .and_then(|line| {
@@ -1056,9 +1065,9 @@ fn walk<L: Line + ?Sized>(
     }
 }
 
-fn label_key(symbol: &SymbolFeature) -> u64 {
+fn label_key(layer_key: u64, symbol: &SymbolFeature) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    symbol.layer.hash(&mut hasher);
+    layer_key.hash(&mut hasher);
     symbol.text.hash(&mut hasher);
     symbol.icon.hash(&mut hasher);
     hasher.finish()

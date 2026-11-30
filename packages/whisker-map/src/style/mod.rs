@@ -64,6 +64,8 @@ pub(crate) struct Layer {
     pub visible: bool,
     pub paint: HashMap<String, Property>,
     pub layout: HashMap<String, Property>,
+    /// The parts of the definition that tile buckets and symbols are built from.
+    pub tile_inputs: Json,
 }
 
 impl Layer {
@@ -414,7 +416,7 @@ pub(crate) fn parse_layers(json: &Json) -> Vec<Arc<Layer>> {
         .unwrap_or_default()
 }
 
-fn parse_layer(json: &Json) -> Option<Layer> {
+pub(crate) fn parse_layer(json: &Json) -> Option<Layer> {
     let kind = LayerKind::parse(json.get("type")?.as_str()?)?;
     let properties = |section: &str| -> HashMap<String, Property> {
         json.get(section)
@@ -430,6 +432,8 @@ fn parse_layer(json: &Json) -> Option<Layer> {
             .unwrap_or_default()
     };
     let layout = properties("layout");
+    let paint = properties("paint");
+    let tile_inputs = tile_inputs(json, &paint);
     let visible = layout
         .get("visibility")
         .and_then(|p| p.string(&Context::zoom(0.0)))
@@ -449,9 +453,42 @@ fn parse_layer(json: &Json) -> Option<Layer> {
         max_zoom: json.get("maxzoom").and_then(Json::as_f64).unwrap_or(24.0),
         filter: json.get("filter").map(Property::filter),
         visible,
-        paint: properties("paint"),
+        paint,
         layout,
+        tile_inputs,
     })
+}
+
+/// Paint that buckets bake into vertices even when it is constant.
+const BAKED_PAINT: [&str; 3] = [
+    "fill-extrusion-color",
+    "fill-extrusion-height",
+    "fill-extrusion-base",
+];
+
+fn tile_inputs(json: &Json, paint: &HashMap<String, Property>) -> Json {
+    let mut inputs = serde_json::Map::new();
+    for key in ["type", "source", "source-layer", "filter", "layout"] {
+        if let Some(value) = json.get(key) {
+            inputs.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(layout) = inputs.get_mut("layout").and_then(Json::as_object_mut) {
+        layout.remove("visibility");
+    }
+    let baked_paint: serde_json::Map<String, Json> = json
+        .get("paint")
+        .and_then(Json::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| {
+            BAKED_PAINT.contains(&name.as_str())
+                || paint.get(*name).is_some_and(|p| p.feature_dependent)
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    inputs.insert("paint".to_string(), Json::Object(baked_paint));
+    Json::Object(inputs)
 }
 
 pub(crate) fn property_kind(name: &str) -> Kind {
