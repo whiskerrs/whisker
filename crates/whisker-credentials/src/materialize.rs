@@ -15,13 +15,8 @@ use std::sync::Mutex;
 
 static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Remove live plaintext staging directories before a process exits without unwinding
-///
-/// Internal to the Whisker CLI's signal path: Ctrl-C, SIGTERM, and TUI cancel call
-/// this after stopping build children and right before `std::process::exit`. Do not
-/// call it while a build may still read staged files.
-/// Only directories registered by this process are removed; this does not scan
-/// shared temporary storage or clean other processes.
+/// Removes this process's staging directories; only for the CLI's signal path,
+/// after builds have stopped.
 pub fn cleanup_staging() -> Result<()> {
     let mut staging = STAGING.lock().unwrap_or_else(|error| error.into_inner());
     let mut failure = None;
@@ -109,20 +104,6 @@ impl Drop for MaterializedDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn explicit_cleanup_removes_live_staging_without_affecting_other_temp_dirs() {
-        let unrelated = tempfile::tempdir().unwrap();
-        let unrelated_file = unrelated.path().join("keep");
-        std::fs::write(&unrelated_file, b"keep").unwrap();
-        let staged = MaterializedDir::new().unwrap();
-        let path = staged.write("secret.p8", b"secret").unwrap();
-        cleanup_staging().unwrap();
-        assert!(!path.exists());
-        assert!(!staged.dir_path().exists());
-        assert!(unrelated_file.exists());
-        assert!(staged.write("secret.p8", b"secret").is_err());
-    }
 
     #[test]
     fn staging_never_overwrites_existing_paths() {

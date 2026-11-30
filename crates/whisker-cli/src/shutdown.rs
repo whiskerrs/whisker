@@ -20,10 +20,8 @@ pub(crate) fn install() -> anyhow::Result<()> {
     INSTALLED
         .get_or_init(|| {
             ctrlc::set_handler(|| exit(130)).map_err(|error| error.to_string())?;
-            // Panics only restore the terminal. The hook also runs for panics the
-            // process survives, such as Tokio catching a panicking task, where
-            // stopping builds or deleting staging would break work in flight.
-            // Main-thread panics unwind, so `MaterializedDir` drops clean up.
+            // The hook only restores the terminal, because it also runs for panics
+            // the process survives.
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 crate::tui::reset_terminal();
