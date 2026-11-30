@@ -374,6 +374,9 @@ changing Gradle versions. The wrapper verifies downloaded distributions before u
 
 The generated main manifest denies cleartext traffic by default. A debug-only
 manifest overlay enables development connections; release variants do not include
-that overlay. Applications that require production HTTP must explicitly configure
-their Android network policy. Verify the final merged manifest when using plugins
-that supply network security configuration or application-attribute overrides.
+that overlay. Applications that require production HTTP must set
+`android:usesCleartextTraffic` or `android:networkSecurityConfig` on the main
+manifest's `application` element themselves, for example from a project plugin;
+`whisker.rs` has no setting for it. Verify the final merged manifest when using
+plugins that supply network security configuration or application-attribute
+overrides.
