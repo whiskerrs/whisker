@@ -3,8 +3,10 @@ import AppKit
 import WhiskerModule
 
 /** The single macOS View that owns a Whisker runtime and its native scene. */
-public final class WhiskerView: NSView {
+public final class WhiskerView: NSView, WhiskerFrameHost {
     private var displayLink: CADisplayLink?
+    private var viewFrames: [WhiskerFrameClient] = []
+    private var runningViewFrames = false
     private var hostToken: UnsafeMutableRawPointer?
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
@@ -12,6 +14,7 @@ public final class WhiskerView: NSView {
     private var moduleEventSinkEpoch: UInt64 = 0
     private let pendingModuleEvents = PendingModuleEvents()
     private var mouseMonitor: Any?
+    private var wheelMonitor: Any?
     private var mouseTrackingArea: NSTrackingArea?
     private var mouseCaptured = false
     private var dirtyScrollOffsets: [UInt64: CGPoint] = [:]
@@ -48,6 +51,8 @@ public final class WhiskerView: NSView {
     }
 
     public override var isFlipped: Bool { true }
+    // Lets the window start with the view itself focused rather than auto-focusing the first text field.
+    public override var acceptsFirstResponder: Bool { true }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -233,8 +238,8 @@ public final class WhiskerView: NSView {
         }
     }
 
-    /// Observes window mouse events without consuming them, so native controls
-    /// and scroll views below the root still receive and handle every event.
+    /// Observes window mouse events without consuming them, so native controls and scroll views
+    /// below the root still receive them; only a wheel a catching listener took is consumed.
     private func installMouseMonitor() {
         guard mouseMonitor == nil else { return }
         let mask: NSEvent.EventTypeMask = [
@@ -247,11 +252,17 @@ public final class WhiskerView: NSView {
             self?.observeMouse(event)
             return event
         }
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
+            [weak self] event in
+            self?.observeWheel(event) == true ? nil : event
+        }
     }
 
     private func removeMouseMonitor() {
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
+        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
+        wheelMonitor = nil
         mouseCaptured = false
     }
 
@@ -300,6 +311,47 @@ public final class WhiskerView: NSView {
         )
     }
 
+    /// Returns whether a catching listener took the wheel; a trackpad pinch arrives as a wheel with
+    /// Control held, as browsers report it.
+    private func observeWheel(_ event: NSEvent) -> Bool {
+        guard event.window === window, let handle = runtimeHandle else { return false }
+        let location = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(location) else { return false }
+        let pinch = event.type == .magnify
+        let delta: CGPoint
+        if pinch {
+            delta = CGPoint(x: 0, y: -event.magnification * 100)
+        } else {
+            let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 40
+            delta = CGPoint(x: -event.scrollingDeltaX * unit, y: -event.scrollingDeltaY * unit)
+        }
+        let ctrlKey = pinch || event.modifierFlags.contains(.control)
+        let position = logicalPointerPosition(location, viewport: logicalBounds)
+        guard position.x.isFinite, position.y.isFinite else { return false }
+        return dispatchWhiskerWheel(
+            handle: handle,
+            timestampMs: event.timestamp * 1_000,
+            position: position,
+            delta: delta,
+            ctrlKey: ctrlKey,
+            scroller: ctrlKey ? 0 : wheelScroller(at: event.locationInWindow, delta: delta) ?? 0,
+            scrollOffsets: takeScrollOffsets()
+        )
+    }
+
+    private func wheelScroller(at windowPoint: NSPoint, delta: CGPoint) -> UInt64? {
+        guard let superview else { return nil }
+        var current = hitTest(superview.convert(windowPoint, from: nil))
+        while let view = current, view !== self {
+            if let scroll = view as? WhiskerScrollContainerView,
+               scroll.canScroll(byWheelDelta: delta) {
+                return scene.nodeID(containing: scroll)
+            }
+            current = view.superview
+        }
+        return nil
+    }
+
     /// AppKit numbers buttons left, right, middle; the shared pointer model uses left, middle, right.
     private func whiskerButton(for buttonNumber: Int) -> Int16 {
         switch buttonNumber {
@@ -328,6 +380,7 @@ public final class WhiskerView: NSView {
         // Avoid initializing the lazy scene from `deinit` for a View that was
         // never mounted; its initializer captures `weak self`.
         if ownedRuntime { scene.clear() }
+        viewFrames.removeAll()
         pendingModuleEvents.clear()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
@@ -338,6 +391,8 @@ public final class WhiskerView: NSView {
 
     func requestFrame() {
         guard runtimeHandle != nil, !runtimePaused, isWindowVisible, window != nil else { return }
+        // The tick that follows the View frames picks up anything they wake.
+        guard !runningViewFrames else { return }
         if displayLink == nil {
             let link = displayLink(target: self, selector: #selector(driveFrame(_:)))
             link.add(to: .main, forMode: .common)
@@ -351,8 +406,23 @@ public final class WhiskerView: NSView {
             link.isPaused = true
             return
         }
+        runViewFrames(link.timestamp)
         let idle = driveRuntimeFrame(timestampMs: link.timestamp * 1_000)
-        link.isPaused = idle
+        link.isPaused = idle && viewFrames.isEmpty
+    }
+
+    public func requestViewFrame(_ view: WhiskerFrameClient) {
+        if !viewFrames.contains(where: { $0 === view }) { viewFrames.append(view) }
+        requestFrame()
+    }
+
+    private func runViewFrames(_ timestamp: CFTimeInterval) {
+        guard !viewFrames.isEmpty else { return }
+        let due = viewFrames
+        viewFrames = []
+        runningViewFrames = true
+        defer { runningViewFrames = false }
+        for view in due { view.runWhiskerFrame(timestamp) }
     }
 
     @discardableResult

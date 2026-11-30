@@ -128,7 +128,7 @@ pub mod event {
         AnimationEvent, BindType, CustomEvent, Event, LayoutCompleteDetail, LayoutCompleteEvent,
         Point, ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
         SelectionChangeEvent, SelectionDetail, Size, SnapDetail, SnapEvent, Target,
-        TextLayoutDetail, TextLayoutEvent, TextLineInfo, Touch, TouchEvent,
+        TextLayoutDetail, TextLayoutEvent, TextLineInfo, Touch, TouchEvent, WheelEvent,
     };
 }
 
@@ -178,6 +178,7 @@ pub mod error {
 }
 pub use whisker_runtime::tasks::{run_blocking, spawn_local};
 pub use whisker_runtime::{RuntimeDispatcher, runtime_dispatcher};
+pub use whisker_runtime::{Viewport, viewport};
 // Frame-driving internal used by the host tick loop, not app code.
 #[doc(hidden)]
 pub use whisker_runtime::tasks::run_until_stalled;
@@ -189,9 +190,10 @@ pub mod attrs;
 pub use style::{Style, apply_style};
 pub use whisker_runtime::{
     ElementAuthoringBinding, ElementModuleDefinition, ElementProviderMetadata, ElementRegistry,
-    ElementRegistryBuilder, ElementRegistryError, FrameTiming, InputDispatch, ResourceEventApply,
-    RuntimeBindingError, RuntimeDrive, RuntimeDriveError, RuntimeEventError, RuntimeFrame,
-    RuntimeFrameError, RuntimeInputError, RuntimeInstance, RuntimeLayoutError, RuntimeLifecycle,
+    ElementRegistryBuilder, ElementRegistryError, FrameTiming, InputDispatch,
+    REFRESH_ENABLED_PROPERTY, REFRESHING_PROPERTY, ResourceEventApply, RuntimeBindingError,
+    RuntimeDrive, RuntimeDriveError, RuntimeEventError, RuntimeFrame, RuntimeFrameError,
+    RuntimeInputError, RuntimeInstance, RuntimeLayoutError, RuntimeLifecycle,
     RuntimeLifecycleError, RuntimePresentError, RuntimeResourceError, SCROLL_BY_COMMAND,
     SCROLL_ENABLED_PROPERTY, SCROLL_TO_COMMAND, SCROLL_VIEW_ELEMENT_NAME, SurfaceRuntime,
     TEXT_ELEMENT_NAME, VIEW_ELEMENT_NAME, scroll_view_element_binding,
@@ -360,7 +362,7 @@ pub mod __main_runtime {
 pub mod __driver_runtime {
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
-        dispatch_resource_event, pause, resume, tick,
+        dispatch_resource_event, dispatch_wheel, pause, resume, tick,
     };
 }
 

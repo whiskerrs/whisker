@@ -1,13 +1,14 @@
 //! Surface-level orchestration of retained scene and layout state.
 
-use std::{collections::HashMap, error::Error, fmt, rc::Rc};
+use rustc_hash::FxHashMap;
+use std::{error::Error, fmt, rc::Rc};
 
 use whisker_layout::{IntrinsicMeasurer, LayoutError, LayoutSize, LayoutSnapshot, LayoutTree};
 use whisker_protocol::{
     Accessibility, ApplyResult, BackgroundLayer, BoxPaint, CommandId, Cursor, CursorKeyword,
-    ElementTypeId, FramePacket, HitTestBehavior, InputPoint, LayoutGeometry, MeasurementMetrics,
-    MeasurementReady, MeasurementResponse, MeasurementSpec, NodeId, PointerId, PropertyId,
-    SurfaceId, TextContent, WhiskerValue,
+    ElementTypeId, FramePacket, HitTestBehavior, InputPoint, LayoutGeometry, LayoutRect,
+    MeasurementMetrics, MeasurementReady, MeasurementResponse, MeasurementSpec, NodeId, PointerId,
+    PropertyId, SurfaceId, TextContent, WhiskerValue,
 };
 use whisker_style::{
     ComputedLayoutStyle, ComputedStyle, ComputedTransformStyle, CursorValue, PointerEventsValue,
@@ -210,8 +211,8 @@ pub struct SurfaceEngine {
     last_inputs: Option<LayoutInputs>,
     layout_dirty: bool,
     layout_provisional: bool,
-    transforms: Rc<HashMap<NodeId, ComputedTransformStyle>>,
-    radial_backgrounds: Rc<HashMap<NodeId, Vec<RadialBackgroundSource>>>,
+    transforms: Rc<FxHashMap<NodeId, ComputedTransformStyle>>,
+    radial_backgrounds: Rc<FxHashMap<NodeId, Vec<RadialBackgroundSource>>>,
     paragraph_visibility: Rc<crate::paragraph_visibility::ParagraphVisibility>,
     measurements: Rc<MeasurementCoordinator>,
 }
@@ -239,8 +240,8 @@ impl SurfaceEngine {
             last_inputs: None,
             layout_dirty: false,
             layout_provisional: false,
-            transforms: Rc::new(HashMap::new()),
-            radial_backgrounds: Rc::new(HashMap::new()),
+            transforms: Rc::new(FxHashMap::default()),
+            radial_backgrounds: Rc::new(FxHashMap::default()),
             paragraph_visibility: Rc::default(),
             measurements: Rc::new(MeasurementCoordinator::default()),
         }
@@ -292,6 +293,13 @@ impl SurfaceEngine {
             .map_err(SurfaceError::Scene)
     }
 
+    /// Maps a surface-space point into one retained node's border-box space.
+    ///
+    /// See [`Scene::local_point`].
+    pub fn local_point(&self, node: NodeId, point: InputPoint) -> Option<(InputPoint, LayoutRect)> {
+        self.scene.local_point(node, point)
+    }
+
     /// Synchronizes one native scroll container's transient logical offset.
     ///
     /// This state participates only in Rust hit testing. It does not dirty
@@ -303,6 +311,35 @@ impl SurfaceEngine {
     ) -> Result<(), SurfaceError> {
         self.scene
             .update_host_scroll_offset(node, offset)
+            .map_err(SurfaceError::Scene)
+    }
+
+    /// Captures a pointer stream for a node.
+    pub fn set_pointer_capture(
+        &mut self,
+        node: NodeId,
+        pointer: PointerId,
+    ) -> Result<(), SurfaceError> {
+        self.scene
+            .set_pointer_capture(node, pointer)
+            .map_err(SurfaceError::Scene)
+    }
+
+    /// Releases a pointer stream previously captured by a node.
+    pub fn release_pointer_capture(
+        &mut self,
+        node: NodeId,
+        pointer: PointerId,
+    ) -> Result<(), SurfaceError> {
+        self.scene
+            .release_pointer_capture(node, pointer)
+            .map_err(SurfaceError::Scene)
+    }
+
+    /// Releases every captured pointer.
+    pub fn release_pointer_captures(&mut self) -> Result<(), SurfaceError> {
+        self.scene
+            .release_pointer_captures()
             .map_err(SurfaceError::Scene)
     }
 
@@ -2002,6 +2039,18 @@ mod tests {
             .unwrap();
         assert_eq!(surface.hit_test(root, point), Ok(Some(root)));
         assert_eq!(
+            surface.local_point(root, point),
+            Some((
+                point,
+                LayoutRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+            ))
+        );
+        assert_eq!(
             surface.hit_test(missing, point),
             Err(SurfaceError::Scene(SceneError::UnknownNode {
                 node: missing
@@ -2096,8 +2145,26 @@ mod tests {
         );
         let pointer = PointerId::new(1).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), None);
-        surface.scene.set_pointer_capture(root, pointer).unwrap();
+        surface.set_pointer_capture(root, pointer).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), Some(root));
+        assert_eq!(
+            surface.set_pointer_capture(missing, pointer),
+            Err(SurfaceError::Scene(SceneError::UnknownNode {
+                node: missing
+            }))
+        );
+        assert_eq!(
+            surface.release_pointer_capture(missing, pointer),
+            Err(SurfaceError::Scene(SceneError::UnknownNode {
+                node: missing
+            }))
+        );
+        surface.release_pointer_capture(root, pointer).unwrap();
+        assert_eq!(surface.pointer_capture_target(pointer), None);
+        surface.set_pointer_capture(root, pointer).unwrap();
+        surface.release_pointer_captures().unwrap();
+        assert_eq!(surface.pointer_capture_target(pointer), None);
+        surface.set_pointer_capture(root, pointer).unwrap();
 
         let unsupported = resolve_style(
             &SpecifiedStyle::new().push(

@@ -1,6 +1,6 @@
 [package]
 name = "whisker-asset-macros"
-version = "0.13.8"
+version = "0.13.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Procedural macros for whisker-asset: asset!/asset_str!/asset_bytes! compile-time-validated asset references"
+readme = "../../README.md"
 
 [lib]
 proc-macro = true

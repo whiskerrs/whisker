@@ -1,6 +1,6 @@
 [package]
 name = "whisker-firebase-storage"
-version = "0.1.1"
+version = "0.1.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Cloud Storage for Firebase for Whisker"
+readme = "../../../README.md"
 include = ["Cargo.toml", "src/**", "Package.swift", "build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
 
 [lib]
@@ -20,5 +21,5 @@ android = { manifest = "build.gradle.kts" }
 ios = { manifest = "Package.swift" }
 
 [dependencies]
-whisker = { path = "../../../crates/whisker", version = "0.16.0" }
-whisker-firebase-core = { path = "../core", version = "0.1.1" }
+whisker = { path = "../../../crates/whisker", version = "0.19.3" }
+whisker-firebase-core = { path = "../core", version = "0.1.6" }

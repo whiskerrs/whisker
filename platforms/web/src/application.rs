@@ -13,7 +13,8 @@ use whisker_protocol::{
 use whisker_style::StyleEnvironment;
 
 use crate::input::{
-    WebPointerEvent, WebPointerPhase, dispatch_pointer, pointer_kind, stable_pointer_id,
+    WebPointerEvent, WebPointerPhase, WebWheelEvent, dispatch_pointer, dispatch_wheel,
+    pointer_kind, stable_pointer_id, wheel_scroller,
 };
 use crate::measure::text::DomMeasurementProvider;
 use crate::scene::frame_sink::DomFrameSink;
@@ -23,13 +24,18 @@ use crate::{
     BuiltInElementModule, WebAppConfig, WebError, WebModuleDefinition, js_error, set_style,
 };
 
+type ViewFrame = Box<dyn FnOnce(f64)>;
+
 thread_local! {
     static APPLICATION: RefCell<Option<WebApplication>> = const { RefCell::new(None) };
     static FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static RETRYING_FAILED_FRAME: Cell<bool> = const { Cell::new(false) };
     static URGENT_FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static VIEW_FRAMES: RefCell<Vec<ViewFrame>> = const { RefCell::new(Vec::new()) };
+    static RUNNING_VIEW_FRAMES: Cell<bool> = const { Cell::new(false) };
     static FRAME_CALLBACK: Closure<dyn FnMut(f64)> = Closure::new(|timestamp_ms| {
         FRAME_SCHEDULED.with(|scheduled| scheduled.set(false));
+        run_view_frames(timestamp_ms);
         let result = APPLICATION.with(|slot| {
             let mut slot = slot.borrow_mut();
             slot.as_mut()
@@ -37,6 +43,9 @@ thread_local! {
                 .drive_frame(timestamp_ms)
         });
         finish_frame(result);
+        if VIEW_FRAMES.with_borrow(|frames| !frames.is_empty()) {
+            request_frame();
+        }
     });
     #[cfg(feature = "hot-reload")]
     static MOUNTED_APPLICATION_HASH: Cell<u64> = const { Cell::new(0) };
@@ -87,7 +96,8 @@ pub fn run_with_application_hash(
         let application = slot
             .as_ref()
             .ok_or_else(|| WebError("Web application is not mounted".into()))?;
-        install_pointer_listeners(&application.root)
+        install_pointer_listeners(&application.root)?;
+        install_wheel_listener(&application.root)
     });
     if let Err(error) = pointer_listeners {
         APPLICATION.with(|slot| *slot.borrow_mut() = None);
@@ -464,7 +474,101 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
     Ok(())
 }
 
+fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
+    let event_root = root.clone();
+    let listener =
+        Closure::<dyn FnMut(web_sys::WheelEvent)>::new(move |event: web_sys::WheelEvent| {
+            let bounds = event_root.get_bounding_client_rect();
+            let scale = match event.delta_mode() {
+                web_sys::WheelEvent::DOM_DELTA_LINE => 40.0,
+                web_sys::WheelEvent::DOM_DELTA_PAGE => bounds.height(),
+                _ => 1.0,
+            };
+            let (delta_x, delta_y) = (event.delta_x() * scale, event.delta_y() * scale);
+            let target = event
+                .composed_path()
+                .get(0)
+                .dyn_into::<web_sys::Element>()
+                .ok();
+            let scroller = if event.ctrl_key() {
+                None
+            } else {
+                wheel_scroller(target, delta_x, delta_y)
+            };
+            let result = APPLICATION.with(|slot| {
+                let slot = slot.borrow();
+                let application = slot
+                    .as_ref()
+                    .ok_or_else(|| WebError("Web application is not mounted".into()))?;
+                let input = WebWheelEvent {
+                    timestamp_ms: event.time_stamp(),
+                    client_position: InputPoint {
+                        x: event.client_x() as f32,
+                        y: event.client_y() as f32,
+                    },
+                    delta_x,
+                    delta_y,
+                    ctrl_key: event.ctrl_key(),
+                    scroller: scroller
+                        .and_then(|element| application.frames.node_presenting(&element)),
+                };
+                application.modules.with_host(|| {
+                    let presentation = application.frames.take_presentation_updates();
+                    dispatch_wheel(
+                        &application.runtime,
+                        InputPoint {
+                            x: bounds.left() as f32,
+                            y: bounds.top() as f32,
+                        },
+                        input,
+                        &presentation,
+                    )
+                })
+            });
+            match result {
+                Ok(dispatch) if dispatch.caught => event.prevent_default(),
+                Ok(_) => {}
+                Err(error) => web_sys::console::error_1(&error.to_string().into()),
+            }
+        });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_passive(false);
+    root.add_event_listener_with_callback_and_add_event_listener_options(
+        "wheel",
+        listener.as_ref().unchecked_ref(),
+        &options,
+    )
+    .map_err(|error| js_error("register wheel listener", error))?;
+    listener.forget();
+    Ok(())
+}
+
+/// Calls `callback` with the `requestAnimationFrame` timestamp on the next frame, before Whisker
+/// applies that frame's updates, so what it publishes lands in the same frame.
+///
+/// It runs outside Whisker's commit, so it may update the runtime.
+pub fn request_view_frame(callback: impl FnOnce(f64) + 'static) {
+    VIEW_FRAMES.with_borrow_mut(|frames| frames.push(Box::new(callback)));
+    request_frame();
+}
+
+fn run_view_frames(timestamp_ms: f64) {
+    let due = VIEW_FRAMES.with_borrow_mut(std::mem::take);
+    if due.is_empty() {
+        return;
+    }
+    RUNNING_VIEW_FRAMES.set(true);
+    for callback in due {
+        callback(timestamp_ms);
+    }
+    RUNNING_VIEW_FRAMES.set(false);
+}
+
 pub(crate) fn request_frame() {
+    // The tick that follows the View frames picks up anything they wake.
+    if RUNNING_VIEW_FRAMES.get() {
+        return;
+    }
     FRAME_SCHEDULED.with(|scheduled| {
         if scheduled.replace(true) {
             return;
