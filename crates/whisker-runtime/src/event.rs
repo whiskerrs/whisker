@@ -7,6 +7,8 @@
 //!     `touchmove` / `touchend` / `touchcancel` / `click`. Adds the
 //!     primary-touch [`Point`] `detail` plus `touches` /
 //!     `changedTouches` arrays.
+//!   - [`WheelEvent`] — `wheel`. The pointer's [`Point`] `detail` plus
+//!     the scroll deltas.
 //!   - [`AnimationEvent`] — `animationstart` / `animationend` / … /
 //!     `transitionend`. Adds the animation `detail`.
 //!   - [`CustomEvent`] — component state-change events (`scroll`,
@@ -294,6 +296,16 @@ pub struct TouchEvent {
     /// Position of the current pointer in surface coordinates.
     #[serde(default)]
     pub detail: Point,
+    /// Position of the current pointer relative to the `currentTarget`
+    /// element's border box, after inverting ancestor transforms and scroll
+    /// offsets. `None` when the element has no laid-out box (for example an
+    /// inline text span) or the event carries no pointer.
+    #[serde(default)]
+    pub offset: Option<Point>,
+    /// Border-box size of the `currentTarget` element, reported alongside
+    /// [`Self::offset`].
+    #[serde(default)]
+    pub size: Option<Size>,
     /// Stable id for one pointer stream.
     #[serde(default)]
     pub pointer_id: i64,
@@ -312,6 +324,45 @@ pub struct TouchEvent {
     /// Touch points whose state changed in this event.
     #[serde(default)]
     pub changed_touches: Vec<Touch>,
+}
+
+/// Mouse wheel or trackpad scroll over an element.
+///
+/// Shaped like [`TouchEvent`]: `detail` is the pointer's surface-coordinate position and
+/// `offset` / `size` are relative to the `currentTarget`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WheelEvent {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub timestamp: f64,
+    #[serde(default)]
+    pub target: Target,
+    #[serde(default)]
+    pub current_target: Target,
+    /// Position of the pointer in surface coordinates.
+    #[serde(default)]
+    pub detail: Point,
+    /// Position of the pointer relative to the `currentTarget` element's border box.
+    #[serde(default)]
+    pub offset: Option<Point>,
+    /// Border-box size of the `currentTarget` element.
+    #[serde(default)]
+    pub size: Option<Size>,
+    /// `"mouse"`, `"touch"`, `"pen"`, or `"unknown"`.
+    #[serde(default)]
+    pub pointer_type: String,
+    /// Scroll distance in logical pixels, positive to the right.
+    #[serde(default)]
+    pub delta_x: f64,
+    /// Scroll distance in logical pixels, positive downward.
+    #[serde(default)]
+    pub delta_y: f64,
+    /// Set for a trackpad pinch, which hosts report as a wheel with Control held.
+    #[serde(default)]
+    pub ctrl_key: bool,
 }
 
 /// Keyframe / transition animation lifecycle event emitted by the Rust-owned
@@ -654,6 +705,35 @@ mod tests {
         assert_eq!(e.target.uid, 7);
         assert_eq!(e.touches.len(), 1);
         assert_eq!(e.touches[0].page_x, 10.5);
+        assert!(e.offset.is_none());
+        assert!(e.size.is_none());
+    }
+
+    #[test]
+    fn touch_event_reads_current_target_local_geometry() {
+        let e: TouchEvent = WhiskerValue::map([
+            ("type", WhiskerValue::String("touchstart".into())),
+            (
+                "offset",
+                WhiskerValue::map([
+                    ("x", WhiskerValue::Float(4.0)),
+                    ("y", WhiskerValue::Float(6.5)),
+                ]),
+            ),
+            (
+                "size",
+                WhiskerValue::map([
+                    ("width", WhiskerValue::Float(80.0)),
+                    ("height", WhiskerValue::Float(40.0)),
+                ]),
+            ),
+        ])
+        .deserialize_into()
+        .expect("deserialize local geometry");
+        let offset = e.offset.expect("offset");
+        let size = e.size.expect("size");
+        assert_eq!((offset.x, offset.y), (4.0, 6.5));
+        assert_eq!((size.width, size.height), (80.0, 40.0));
     }
 
     #[test]
