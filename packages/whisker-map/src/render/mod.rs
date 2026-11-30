@@ -1221,8 +1221,11 @@ impl MapRenderer {
                         });
                     }
                     _ => {
+                        let Some(built) = tile.built_index(&style.layers, index) else {
+                            continue;
+                        };
                         let gpu_tile = gpu_tile(gpu, &self.shared, tile);
-                        let Some((program, _)) = gpu_tile.meshes.get(&index) else {
+                        let Some((program, _)) = gpu_tile.meshes.get(&built) else {
                             continue;
                         };
                         let mut program = *program;
@@ -1283,7 +1286,7 @@ impl MapRenderer {
                             program,
                             uniform,
                             stencil,
-                            mesh: MeshRef::Tile(tile.clone(), index),
+                            mesh: MeshRef::Tile(tile.clone(), built),
                             texture,
                             heights,
                         });

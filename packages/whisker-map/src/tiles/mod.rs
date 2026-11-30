@@ -14,6 +14,10 @@ use crate::geo::{PlacedTile, TileId};
 use crate::style::{Layer, LayerKind, Source, SourceKind};
 use bucket::Bucket;
 
+type StyleLayers = Arc<Vec<Arc<Layer>>>;
+/// A style's layers and, for each, the index the tile built it at.
+type Remap = (StyleLayers, Rc<[Option<usize>]>);
+
 /// What a loaded tile holds.
 pub(crate) enum TileContent {
     Vector {
@@ -87,6 +91,50 @@ pub(crate) struct LoadedTile {
     pub content: TileContent,
     /// GPU objects, made by the renderer on first draw.
     pub gpu: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// The style layers the buckets' and symbols' layer indices point into.
+    layers: Arc<Vec<Arc<Layer>>>,
+    remap: RefCell<Option<Remap>>,
+}
+
+impl LoadedTile {
+    pub fn new(id: TileId, content: TileContent, layers: Arc<Vec<Arc<Layer>>>) -> LoadedTile {
+        LoadedTile {
+            id,
+            content,
+            gpu: RefCell::new(None),
+            layers,
+            remap: RefCell::new(None),
+        }
+    }
+
+    /// The index the tile's buckets and symbols use for layer `index` of `layers`, or `None` when
+    /// the tile was built without that layer.
+    pub fn built_index(&self, layers: &Arc<Vec<Arc<Layer>>>, index: usize) -> Option<usize> {
+        if Arc::ptr_eq(&self.layers, layers) {
+            return Some(index);
+        }
+        let mut remap = self.remap.borrow_mut();
+        if !remap
+            .as_ref()
+            .is_some_and(|(to, _)| Arc::ptr_eq(to, layers))
+        {
+            let table = layers
+                .iter()
+                .map(|layer| {
+                    self.layers
+                        .iter()
+                        .position(|built| built.id == layer.id && built.kind == layer.kind)
+                })
+                .collect();
+            *remap = Some((layers.clone(), table));
+        }
+        remap.as_ref()?.1.get(index).copied().flatten()
+    }
+
+    /// The layer the tile's buckets and symbols call `index`.
+    pub fn built_layer(&self, index: usize) -> Option<&Arc<Layer>> {
+        self.layers.get(index)
+    }
 }
 
 struct Entry {
@@ -237,23 +285,34 @@ impl TileSource {
         (self.on_change)();
     }
 
-    /// Throws away every tile, for a style change that alters their geometry.
-    pub fn reset(&self, layers: Arc<Vec<Arc<Layer>>>) {
-        let indices = layers
+    /// Takes the style's new layers, remaking tiles only when a layer reading this source changed
+    /// what they are built from; the old tiles are drawn until their remakes load.
+    pub fn restyle(&self, layers: Arc<Vec<Arc<Layer>>>) {
+        let indices: Vec<usize> = layers
             .iter()
             .enumerate()
             .filter(|(_, layer)| layer.source.as_deref() == Some(self.id.as_str()))
             .map(|(i, _)| i)
             .collect();
-        *self.layer_indices.borrow_mut() = indices;
-        *self.layers.borrow_mut() = layers;
         // Raster tiles do not depend on the style's layers.
         let raster = matches!(
             self.source.borrow().kind,
             SourceKind::Raster { .. } | SourceKind::RasterDem { .. }
         );
-        if !raster {
-            self.tiles.borrow_mut().clear();
+        let remake = !raster && {
+            let old = self.layers.borrow();
+            indices.iter().any(|&i| {
+                let layer = &layers[i];
+                !old.iter()
+                    .any(|built| built.id == layer.id && built.tile_inputs == layer.tile_inputs)
+            })
+        };
+        *self.layer_indices.borrow_mut() = indices;
+        *self.layers.borrow_mut() = layers;
+        if remake {
+            self.generation.set(self.generation.get() + 1);
+            self.data_version.set(self.data_version.get() + 1);
+            (self.on_change)();
         }
     }
 
@@ -450,10 +509,11 @@ impl TileSource {
         let generation = self.generation.get();
         self.in_flight.set(self.in_flight.get() + 1);
         let weak = Rc::downgrade(self);
+        let layers = self.layers.borrow().clone();
         let future = self.load(id);
         whisker::spawn_local(async move {
             let content = future.await;
-            finish(&weak, id, generation, content);
+            finish(&weak, id, generation, layers, content);
         });
     }
 
@@ -503,17 +563,19 @@ impl TileSource {
     }
 }
 
-fn finish(weak: &Weak<TileSource>, id: TileId, generation: u64, content: Option<TileContent>) {
+fn finish(
+    weak: &Weak<TileSource>,
+    id: TileId,
+    generation: u64,
+    layers: Arc<Vec<Arc<Layer>>>,
+    content: Option<TileContent>,
+) {
     let Some(source) = weak.upgrade() else { return };
     source
         .in_flight
         .set(source.in_flight.get().saturating_sub(1));
     let state = match content {
-        Some(content) => TileState::Loaded(Rc::new(LoadedTile {
-            id,
-            content,
-            gpu: RefCell::new(None),
-        })),
+        Some(content) => TileState::Loaded(Rc::new(LoadedTile::new(id, content, layers))),
         None => TileState::Empty,
     };
     if let Some(entry) = source.tiles.borrow_mut().get_mut(&id) {

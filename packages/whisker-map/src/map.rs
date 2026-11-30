@@ -593,7 +593,7 @@ impl MapInner {
                 .and_then(|p| p.sources.get(&id))
                 .filter(|kept| kept.definition == source)
             {
-                kept.reset(layers.clone());
+                kept.restyle(layers.clone());
                 sources.insert(id, kept.clone());
                 continue;
             }
