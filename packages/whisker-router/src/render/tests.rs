@@ -2790,6 +2790,86 @@ mod replace_repro {
         });
     }
 
+    /// Whether `el` is still a child of the stack `slot`.
+    fn in_stack(rec: &Rec, slot: Element, el: Element) -> bool {
+        rec.0.borrow().children[&slot].contains(&el)
+    }
+
+    /// Whether the stack explicitly removed `el` from `slot`. Releasing an
+    /// element does not detach it on every Host, so the record checks for
+    /// the explicit removal rather than the recorder's own bookkeeping.
+    fn removed_from_stack(rec: &Rec, slot: Element, el: Element) -> bool {
+        let op = format!("remove {}->{}", slot.id(), el.id());
+        rec.0.borrow().ops.contains(&op)
+    }
+
+    #[test]
+    fn popped_barrier_is_hidden_with_its_entry_and_removed_after_the_teardown_delay() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+
+                h.back().unwrap();
+                flush();
+                finish_slide_out();
+                assert!(
+                    in_stack(&rec, slot, barrier),
+                    "kept until the teardown delay"
+                );
+                assert!(!removed_from_stack(&rec, slot, barrier));
+                assert_eq!(concealment_of(&rec, barrier).1, Some("hidden"));
+
+                whisker_animation::__step_for_tests(5200.0);
+                flush();
+                assert!(!in_stack(&rec, slot, sheet));
+                assert!(
+                    removed_from_stack(&rec, slot, barrier),
+                    "the barrier is torn down with its retired entry"
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn replaced_barrier_is_removed_after_the_teardown_delay() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+
+                h.replace("/detail/1").unwrap();
+                flush();
+                finish_slide_out();
+                assert_eq!(concealment_of(&rec, barrier).1, Some("hidden"));
+
+                whisker_animation::__step_for_tests(5200.0);
+                flush();
+                assert!(!in_stack(&rec, slot, sheet));
+                assert!(
+                    removed_from_stack(&rec, slot, barrier),
+                    "the barrier is torn down with its retired entry"
+                );
+            });
+        });
+    }
+
     /// Two-tab `Switch`; the NON-first branch's leaf renders a
     /// `create_element_by_name` element (standing in for a
     /// `module_element` / `whisker-svg` `SvgRenderer`, i.e. what
