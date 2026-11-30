@@ -94,7 +94,10 @@ impl SceneRenderer {
                 .flags
                 .sample_count_supported(MSAA_SAMPLES)
         };
-        let samples = if multisample(format) && multisample(DEPTH_FORMAT) {
+        // Native GLES drivers such as the Android emulator's report 4x support but leave the multisampled framebuffer incomplete, dropping every draw.
+        let native_gl =
+            !cfg!(target_arch = "wasm32") && gpu.adapter.get_info().backend == wgpu::Backend::Gl;
+        let samples = if !native_gl && multisample(format) && multisample(DEPTH_FORMAT) {
             MSAA_SAMPLES
         } else {
             1

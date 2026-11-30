@@ -3,7 +3,11 @@ package rs.whisker.modules.surface
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
 import rs.whisker.runtime.Module
 import rs.whisker.runtime.ModuleDefinition
 import rs.whisker.runtime.WhiskerContext
@@ -11,17 +15,16 @@ import rs.whisker.runtime.WhiskerModule
 import rs.whisker.runtime.WhiskerUI
 
 /** Calls Rust only from [WhiskerSurface.onFrame], never from a prop setter that runs inside Whisker's commit. */
-class WhiskerSurfaceView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+class WhiskerSurfaceView(context: Context) :
+    FrameLayout(context), SurfaceHolder.Callback, TextureView.SurfaceTextureListener {
     private var surfaceId = 0L
     private var attachedId = 0L
     private var surface: Surface? = null
     private var reportedWidth = 0
     private var reportedHeight = 0
+    private var useTexture = false
+    private var target: View = createTarget()
     internal var requestFrame: () -> Unit = {}
-
-    init {
-        surfaceTextureListener = this
-    }
 
     fun setSurface(value: String) {
         val id = value.substringBefore(':').toLongOrNull() ?: 0L
@@ -30,6 +33,41 @@ class WhiskerSurfaceView(context: Context) : TextureView(context), TextureView.S
             surfaceId = id
         }
         requestFrame()
+    }
+
+    fun setAndroidView(value: String) {
+        val texture = value == "texture"
+        if (texture == useTexture) return
+        detach()
+        useTexture = texture
+        removeView(target)
+        target = createTarget()
+        requestFrame()
+    }
+
+    private fun createTarget(): View {
+        val view = if (useTexture) {
+            TextureView(context).also { it.surfaceTextureListener = this }
+        } else {
+            SurfaceView(context).also { it.holder.addCallback(this) }
+        }
+        addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        return view
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        surface = holder.surface
+        requestFrame()
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        requestFrame()
+    }
+
+    // The GPU surface must be gone before this returns, since the window is destroyed right after.
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        detach()
+        surface = null
     }
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -107,6 +145,9 @@ class SurfaceModule : Module() {
         View("whisker-surface:Surface", WhiskerSurface::class.java) {
             Prop("surface") { view: WhiskerSurface, value ->
                 view.view().setSurface(value.asString() ?: "")
+            }
+            Prop("android-view") { view: WhiskerSurface, value ->
+                view.view().setAndroidView(value.asString() ?: "")
             }
         }
     }

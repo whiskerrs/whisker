@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.iOS(.v15), .macOS(.v13)],
     products: [.library(name: "WhiskerFirebaseAuth", targets: ["WhiskerFirebaseAuth"])],
     dependencies: [
-        .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.23"),
+        .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.24"),
         .package(url: "https://github.com/firebase/firebase-ios-sdk.git", exact: "12.19.2"),
         // Any 8.x, so SwiftPM resolves one copy that also meets firebase-ios-sdk's range.
         .package(url: "https://github.com/google/GoogleUtilities.git", from: "8.0.0"),

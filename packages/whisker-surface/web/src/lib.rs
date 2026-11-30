@@ -141,7 +141,8 @@ impl WhiskerModule for SurfaceModule {
                         view.set_surface("");
                         Ok(())
                     },
-                ),
+                )
+                .prop("android-view", |_, _| Ok(()), |_| Ok(())),
             )
     }
 }
