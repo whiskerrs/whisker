@@ -1,9 +1,9 @@
 package rs.whisker.modules.surface
 
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import rs.whisker.runtime.Module
 import rs.whisker.runtime.ModuleDefinition
 import rs.whisker.runtime.WhiskerContext
@@ -11,7 +11,7 @@ import rs.whisker.runtime.WhiskerModule
 import rs.whisker.runtime.WhiskerUI
 
 /** Calls Rust only from [WhiskerSurface.onFrame], never from a prop setter that runs inside Whisker's commit. */
-class WhiskerSurfaceView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+class WhiskerSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var surfaceId = 0L
     private var attachedId = 0L
     private var surface: Surface? = null
@@ -20,7 +20,7 @@ class WhiskerSurfaceView(context: Context) : TextureView(context), TextureView.S
     internal var requestFrame: () -> Unit = {}
 
     init {
-        surfaceTextureListener = this
+        holder.addCallback(this)
     }
 
     fun setSurface(value: String) {
@@ -32,23 +32,20 @@ class WhiskerSurfaceView(context: Context) : TextureView(context), TextureView.S
         requestFrame()
     }
 
-    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-        surface = Surface(texture)
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        surface = holder.surface
         requestFrame()
     }
 
-    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         requestFrame()
     }
 
-    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+    // The GPU surface must be gone before this returns, since the window is destroyed right after.
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
         detach()
-        surface?.release()
         surface = null
-        return true
     }
-
-    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)

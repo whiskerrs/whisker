@@ -13,7 +13,7 @@
 //! | Host | [`NativeSurface`] |
 //! |---|---|
 //! | iOS, macOS | [`NativeSurface::CoreAnimationLayer`] (a `CAMetalLayer`) |
-//! | Android | [`NativeSurface::AndroidNativeWindow`] (an `ANativeWindow` backed by a `TextureView`) |
+//! | Android | [`NativeSurface::AndroidNativeWindow`] (an `ANativeWindow` backed by a `SurfaceView`) |
 //! | Web | `NativeSurface::WebCanvas` |
 //! | Windows | [`NativeSurface::DCompSurfaceHandle`] |
 //! | Linux | `NativeSurface::Dmabuf`, which takes finished frames instead of giving a window |
