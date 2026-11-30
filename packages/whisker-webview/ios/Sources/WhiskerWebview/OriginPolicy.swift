@@ -15,14 +15,26 @@ enum OriginPolicy {
         url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
     }
 
-    static func matches(_ pattern: String, _ value: String) -> Bool {
-        guard let candidate = parse(value) else { return false }
+    private static func parseRule(_ pattern: String) -> (url: URLComponents, wildcard: Bool)? {
         let wildcard = pattern.contains("://*")
         let expanded = pattern.replacingOccurrences(of: "://*.", with: "://whisker-wildcard.")
             .replacingOccurrences(of: "://*", with: "://whisker-any")
         guard !expanded.contains("*"), let rule = parse(expanded),
               ["", "/"].contains(rule.path), rule.query == nil, rule.fragment == nil,
-              candidate.scheme?.lowercased() == rule.scheme?.lowercased(),
+              let host = rule.host?.lowercased() else { return nil }
+        if wildcard && host != "whisker-any" && !host.hasPrefix("whisker-wildcard.") { return nil }
+        return (rule, wildcard)
+    }
+
+    /// Whether `pattern` can match anything; path, query or mid-host wildcards never do.
+    static func isUsable(_ pattern: String) -> Bool {
+        parseRule(pattern) != nil
+    }
+
+    static func matches(_ pattern: String, _ value: String) -> Bool {
+        guard let candidate = parse(value), let parsed = parseRule(pattern) else { return false }
+        let rule = parsed.url, wildcard = parsed.wildcard
+        guard candidate.scheme?.lowercased() == rule.scheme?.lowercased(),
               let host = candidate.host?.lowercased(), let allowed = rule.host?.lowercased() else { return false }
         if wildcard && allowed == "whisker-any" && rule.port == nil { return true }
         guard port(candidate) == port(rule) else { return false }

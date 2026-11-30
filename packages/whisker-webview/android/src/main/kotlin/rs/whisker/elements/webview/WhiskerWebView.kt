@@ -43,6 +43,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -55,6 +56,7 @@ import androidx.webkit.WebViewFeature
 import rs.whisker.runtime.WhiskerContext
 import rs.whisker.runtime.WhiskerCustomEvent
 import rs.whisker.runtime.WhiskerUI
+import java.util.Locale
 
 open class WhiskerWebView(context: WhiskerContext) :
     WhiskerUI<android.webkit.WebView>(context) {
@@ -64,6 +66,8 @@ open class WhiskerWebView(context: WhiskerContext) :
     // -------------------------------------------------------------------------
 
     companion object {
+        private const val TAG = "WhiskerWebView"
+
         /**
          * Injected into every document before any page script runs.
          *
@@ -97,6 +101,7 @@ open class WhiskerWebView(context: WhiskerContext) :
      *  would interrupt an in-flight navigation and reset the browser's own
      *  history, so a repeat of this value is skipped. */
     private var lastLoadedUrl: String? = null
+    private var lastRejectedUrl: String? = null
 
     /** The current `html` prop value. Only rendered when `url` is empty. */
     private var pendingHtml: String = ""
@@ -293,13 +298,23 @@ open class WhiskerWebView(context: WhiskerContext) :
     fun setUrl(incoming: String) {
         val wv = view()
         if (incoming.isEmpty()) {
+            lastRejectedUrl = null
             if (lastLoadedUrl != null) {
                 lastLoadedUrl = null
                 loadInlineContent(wv)
             }
             return
         }
-        if (incoming == lastLoadedUrl || !originWhitelist.any { OriginPolicy.matches(it, incoming) }) return
+        if (incoming == lastLoadedUrl) return
+        // `loadUrl` bypasses `shouldOverrideUrlLoading`, so web URLs are gated here.
+        if (isWebUrl(incoming) && originWhitelist.none { OriginPolicy.matches(it, OriginPolicy.normalize(incoming)) }) {
+            if (incoming != lastRejectedUrl) {
+                lastRejectedUrl = incoming
+                WhiskerCustomEvent.dispatch(ui = this, name = "navigation", params = mapOf("url" to incoming))
+            }
+            return
+        }
+        lastRejectedUrl = null
         lastLoadedUrl = incoming
         wv.loadUrl(incoming)
     }
@@ -357,10 +372,21 @@ open class WhiskerWebView(context: WhiskerContext) :
                 require(pattern is String)
                 list.add(pattern)
             }
+            list.filterNot(OriginPolicy::isUsable).forEach {
+                Log.w(TAG, "origin_whitelist pattern \"$it\" never matches; use scheme://host[:port] or scheme://*.host")
+            }
             originWhitelist = list
         } catch (_: Exception) {
+            Log.w(TAG, "origin_whitelist is not a JSON array of strings; all navigation is denied")
             originWhitelist = emptyList()
         }
+    }
+
+    /** Chromium strips surrounding whitespace and embedded tabs/newlines, so the scheme is read the same way. */
+    private fun isWebUrl(url: String): Boolean {
+        val scheme = url.trim { it <= ' ' }.filterNot { it == '\t' || it == '\n' || it == '\r' }
+            .substringBefore(':', "").lowercase(Locale.ROOT)
+        return scheme == "http" || scheme == "https"
     }
 
     // -------------------------------------------------------------------------

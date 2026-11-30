@@ -1,0 +1,16 @@
+true	https://*
+true	http://*
+true	https://*.example.com
+true	https://example.com
+true	https://example.com/
+true	http://localhost:8080
+true	https://*:8443
+false	https://example.com/*
+false	https://*.example.com/*
+false	https://example.com/path
+false	https://example.com?x=1
+false	https://*example.com
+false	https://a.*.example.com
+false	*
+false	file:///*
+false	

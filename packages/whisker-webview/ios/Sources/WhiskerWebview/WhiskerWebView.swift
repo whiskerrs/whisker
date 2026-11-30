@@ -191,7 +191,7 @@ public final class WhiskerWebViewView: WhiskerUI<UIView> {
             }
             return
         }
-        guard urlString != lastLoadedUrl, isAllowed(urlString) else { return }
+        guard urlString != lastLoadedUrl else { return }
         lastLoadedUrl = urlString
         guard let url = URL(string: urlString) else { return }
         webView?.load(URLRequest(url: url))
@@ -228,7 +228,14 @@ public final class WhiskerWebViewView: WhiskerUI<UIView> {
     public func setOriginWhitelist(_ json: String) {
         guard let data = json.data(using: .utf8),
               let patterns = try? JSONSerialization.jsonObject(with: data) as? [String]
-        else { originWhitelist = []; return }
+        else {
+            NSLog("[WhiskerWebView] origin_whitelist is not a JSON array of strings; all navigation is denied")
+            originWhitelist = []
+            return
+        }
+        for pattern in patterns where !OriginPolicy.isUsable(pattern) {
+            NSLog("[WhiskerWebView] origin_whitelist pattern %@ never matches; use scheme://host[:port] or scheme://*.host", pattern)
+        }
         originWhitelist = patterns
     }
 
