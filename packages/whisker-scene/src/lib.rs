@@ -34,6 +34,7 @@ pub use core::{
 };
 pub use model::{AnimationOptions, AnimationPlayer, Model, ModelError};
 pub use raycast::{Ray, SceneHit};
+pub use whisker_surface::AndroidView;
 
 /// The vector types the API takes.
 pub mod math {
