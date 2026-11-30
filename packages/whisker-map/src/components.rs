@@ -11,7 +11,7 @@ use whisker::runtime::event::bind_typed;
 use whisker::runtime::view::Element;
 use whisker::runtime::view::renderer::{release_pointer_capture, set_pointer_capture};
 use whisker::{Children, RwSignal, Signal, Style};
-use whisker_surface::SurfaceView;
+use whisker_surface::{AndroidView, SurfaceView};
 use whisker_wgpu::LayerHandle;
 
 use crate::camera::MapCamera;
@@ -39,6 +39,7 @@ pub fn map_view(
     camera: RwSignal<MapCamera>,
     #[prop(default = true)] gestures: bool,
     style: Style,
+    #[prop(default = AndroidView::default().into())] android_view: Signal<AndroidView>,
     on_tap: Option<TapCallback>,
     on_move_end: Option<EventCallback>,
     on_idle: Option<EventCallback>,
@@ -79,7 +80,7 @@ pub fn map_view(
     let root = render! {
         View(style: style.clone()) {
             View(style: stage) {
-                SurfaceView(surface: surface, style: fill)
+                SurfaceView(surface: surface, style: fill, android_view: android_view)
                 Fragment { { projected() } }
             }
         }

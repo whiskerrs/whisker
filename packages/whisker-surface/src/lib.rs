@@ -13,7 +13,7 @@
 //! | Host | [`NativeSurface`] |
 //! |---|---|
 //! | iOS, macOS | [`NativeSurface::CoreAnimationLayer`] (a `CAMetalLayer`) |
-//! | Android | [`NativeSurface::AndroidNativeWindow`] (an `ANativeWindow` backed by a `SurfaceView`) |
+//! | Android | [`NativeSurface::AndroidNativeWindow`] (an `ANativeWindow` from a `SurfaceView`, or a `TextureView` with [`AndroidView::TextureView`]) |
 //! | Web | `NativeSurface::WebCanvas` |
 //! | Windows | [`NativeSurface::DCompSurfaceHandle`] |
 //! | Linux | `NativeSurface::Dmabuf`, which takes finished frames instead of giving a window |
@@ -203,18 +203,45 @@ fn prop_value(id: u64, wakes: u64) -> String {
     format!("{id}:{wakes}")
 }
 
+/// The Android view a [`SurfaceView`] draws into. Other Hosts ignore it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AndroidView {
+    /// A `SurfaceView`: its own compositor layer behind the window, so Whisker elements behind it
+    /// and transparent pixels in it are not visible.
+    #[default]
+    SurfaceView,
+    /// A `TextureView`: composited like any other view, at the cost of an extra copy per frame.
+    TextureView,
+}
+
+impl AndroidView {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SurfaceView => "surface",
+            Self::TextureView => "texture",
+        }
+    }
+}
+
 /// Shows a [`Surface`] in the element's box.
 #[whisker::component]
-pub fn surface_view(surface: Surface, style: Style) -> Element {
+pub fn surface_view(
+    surface: Surface,
+    style: Style,
+    #[prop(default = AndroidView::default().into())] android_view: Signal<AndroidView>,
+) -> Element {
+    let android_view = whisker::computed(move || android_view.get().as_str().to_owned());
     SurfaceElement::builder()
         .surface(surface.inner.prop)
+        .android_view(android_view)
         .style(style.clone())
         .build()
 }
 
 #[doc(hidden)]
 #[whisker::module_element(name = "whisker-surface:Surface", measurement = None)]
-pub fn surface_element(surface: Signal<String>, style: Style) {}
+pub fn surface_element(surface: Signal<String>, android_view: Signal<String>, style: Style) {}
 
 #[doc(hidden)]
 pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
