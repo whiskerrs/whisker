@@ -93,10 +93,10 @@ class WhiskerView(context: Context) :
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
     private val backdropCaptureAncestors = ArrayList<View>()
-    private val backdropNodes = BackdropRegistry<HostNode, View> { node, target ->
-        var current: View? = target
-        while (current != null && current !== node) current = current.parent as? View
-        current === node
+    private val backdropNodes = BackdropRegistry<HostNode, View> { ancestor, node ->
+        var current: View? = node.parent as? View
+        while (current != null && current !== ancestor) current = current.parent as? View
+        current === ancestor
     }
     private var invalidatingBackdrops = false
     private val pendingContinuousEvents = PendingContinuousEvents()
@@ -195,8 +195,8 @@ class WhiskerView(context: Context) :
         backdropNodes.update(node, active)
     }
 
-    // Property-only changes (an ancestor's translation during a route transition) and repaints of
-    // the content beneath do not re-record a backdrop node, so its baked offset and snapshot go stale.
+    // A backdrop node bakes its ancestors' transform, alpha and scroll into its display list, so a
+    // property-only change on an ancestor (a route transition's translation) leaves it stale.
     override fun onDescendantInvalidated(child: View, target: View) {
         super.onDescendantInvalidated(child, target)
         if (invalidatingBackdrops || backdropCaptureTarget != null || backdropNodes.isEmpty) return

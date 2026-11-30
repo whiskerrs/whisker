@@ -1,15 +1,11 @@
 package rs.whisker.runtime.scene
 
 /**
- * Tracks the nodes that paint a backdrop blur and decides which of them must re-record.
- *
- * A backdrop node bakes a snapshot of everything painted before it, plus its own offset from the
- * Whisker root, into its display list. Android only re-records that list when the node itself is
- * invalidated, so a change elsewhere (an ancestor sliding in, the screen beneath repainting) would
- * otherwise leave a stale, shifted blur on screen.
+ * Tracks the nodes that paint a backdrop blur, which must re-record when an ancestor moves because
+ * their recording bakes the ancestors in.
  */
 internal class BackdropRegistry<N : Any, V : Any>(
-    private val isSelfOrAncestorOf: (node: N, target: V) -> Boolean,
+    private val isAncestorOf: (ancestor: V, node: N) -> Boolean,
 ) {
     private val nodes = LinkedHashSet<N>()
 
@@ -20,6 +16,6 @@ internal class BackdropRegistry<N : Any, V : Any>(
         if (active) nodes.add(node) else nodes.remove(node)
     }
 
-    /** Backdrop nodes whose snapshot may depend on [target]; its own subtree paints after it. */
-    fun affectedBy(target: V): List<N> = nodes.filter { !isSelfOrAncestorOf(it, target) }
+    /** Backdrop nodes below [target], whose recording bakes in its transform, alpha and scroll. */
+    fun affectedBy(target: V): List<N> = nodes.filter { it !== target && isAncestorOf(target, it) }
 }

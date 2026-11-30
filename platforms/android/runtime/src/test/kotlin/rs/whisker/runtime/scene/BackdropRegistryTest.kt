@@ -7,8 +7,8 @@ import org.junit.Test
 class BackdropRegistryTest {
     private class Node(val parent: Node?)
 
-    private fun registry() = BackdropRegistry<Node, Node> { node, target ->
-        generateSequence(target) { it.parent }.any { it === node }
+    private fun registry() = BackdropRegistry<Node, Node> { ancestor, node ->
+        generateSequence(node.parent) { it.parent }.any { it === ancestor }
     }
 
     private val root = Node(null)
@@ -18,16 +18,24 @@ class BackdropRegistryTest {
     private val backdropChild = Node(backdrop)
 
     @Test
-    fun `a moving ancestor or repainting sibling re-records the backdrop`() {
+    fun `a moving ancestor re-records the backdrop`() {
         val registry = registry()
         registry.update(backdrop, active = true)
 
         assertEquals(listOf(backdrop), registry.affectedBy(topScreen))
-        assertEquals(listOf(backdrop), registry.affectedBy(underScreen))
+        assertEquals(listOf(backdrop), registry.affectedBy(root))
     }
 
     @Test
-    fun `the backdrop's own subtree does not re-record it`() {
+    fun `a repainting sibling is referenced live and does not re-record the backdrop`() {
+        val registry = registry()
+        registry.update(backdrop, active = true)
+
+        assertTrue(registry.affectedBy(underScreen).isEmpty())
+    }
+
+    @Test
+    fun `the backdrop itself and its subtree do not re-record it`() {
         val registry = registry()
         registry.update(backdrop, active = true)
 
