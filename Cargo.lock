@@ -5626,6 +5626,8 @@ dependencies = [
  "anyhow",
  "indicatif",
  "libc",
+ "serde",
+ "serde_json",
  "wasm-bindgen-cli-support",
  "whisker-cng",
  "whisker-plugin",
