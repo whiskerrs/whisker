@@ -39,6 +39,7 @@ public final class AudioModule: Module {
     }
 
     private var players: [Int64: PlayerEntry] = [:]
+    private var playsInSilentMode = true
 
     public override func definition() -> ModuleDefinition {
         ModuleDefinition {
@@ -97,6 +98,10 @@ public final class AudioModule: Module {
                 let looping = args.count > 1 ? (args[1].asBool ?? false) : false
                 entry.loop = looping
                 self.installEndObserver(for: entry, id: id)
+                return .null
+            }
+            Function("setPlaysInSilentMode") { (args: [WhiskerValue]) -> WhiskerValue in
+                self.playsInSilentMode = args.first?.asBool ?? true
                 return .null
             }
             Function("release") { (args: [WhiskerValue]) -> WhiskerValue in
@@ -195,14 +200,13 @@ public final class AudioModule: Module {
         players[id]?.progressTimer = nil
     }
 
-    /// Activate a `.playback` AVAudioSession so AVPlayer's render loop
-    /// actually pulls samples. `.playback` is the safe default absent any
-    /// recording or mixing requirement: it solo-routes audio to the device
-    /// speaker and survives a screen lock.
+    /// Activate an AVAudioSession so AVPlayer's render loop actually pulls
+    /// samples: `.playback` survives the silent switch and a screen lock,
+    /// `.ambient` is silenced by the switch and mixes with other apps.
     private func ensureAudioSessionActive() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(playsInSilentMode ? .playback : .ambient, mode: .default)
             try session.setActive(true, options: [])
         } catch {
             NSLog("[whisker-audio] AVAudioSession activate failed: \(error)")
