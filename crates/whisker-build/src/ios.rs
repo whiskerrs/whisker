@@ -156,7 +156,10 @@ fn cargo_build_ios_dylib(
 /// "mis-aligned LINKEDIT string pool"; [`strip_link_args`] strips instead.
 fn release_profile_env(hot_reload: bool) -> Vec<(&'static str, &'static str)> {
     let mut env = vec![("CARGO_PROFILE_RELEASE_STRIP", "none")];
-    if !hot_reload {
+    if hot_reload {
+        // Cargo turns incremental off for `release`, which would recompile the app crate from scratch on every reload.
+        env.push(("CARGO_PROFILE_RELEASE_INCREMENTAL", "true"));
+    } else {
         env.extend([
             ("CARGO_PROFILE_RELEASE_LTO", "fat"),
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
