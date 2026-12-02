@@ -92,8 +92,10 @@ internal class HostNode(
     private val localTransform = Matrix()
     private var layoutTranslationX = 0f
     private var layoutTranslationY = 0f
-    private var nativeTransformTranslationX = 0f
-    private var nativeTransformTranslationY = 0f
+    internal var nativeTransformTranslationX = 0f
+        private set
+    internal var nativeTransformTranslationY = 0f
+        private set
     private var needsCanvasTransformFallback = false
     private var needsSoftwareCanvasTransform = false
     private var overflowClipRect = RectF()
@@ -408,7 +410,7 @@ internal class HostNode(
             (parent as? android.view.View)?.invalidate()
         } else if (backdropBlur > 0f) {
             // The blur bakes this node's offset from the root into its own recording.
-            repositionBackdrop()
+            repositionBackdrop(selfMoved = true)
         }
     }
 
@@ -500,9 +502,25 @@ internal class HostNode(
         invalidate()
     }
 
+    internal fun recordedBackdropCrop(): IntArray? =
+        backdropRenderer?.recordedCropBounds()
+
+    internal fun hasOverflowClip(): Boolean = overflowClipPath != null
+
+    /** Lets HWUI apply a fading alpha per draw instead of through an offscreen layer when nothing overlaps. */
+    override fun hasOverlappingRendering(): Boolean {
+        if (backdropBlur > 0f || boxShadows.isNotEmpty()) return true
+        if (childCount == 0) return false
+        if (childCount > 1) return true
+        val child = getChildAt(0)
+        if (child is android.view.ViewGroup && child.childCount > 0) return true
+        val childIsEmptyContainer = child is WhiskerContainerView && child.childCount == 0
+        return !childIsEmptyContainer && paintsBox
+    }
+
     /** Redraws at a new offset into the existing recording, which a move does not change. */
-    internal fun repositionBackdrop() {
-        backdropRenderer?.notePositionChanged()
+    internal fun repositionBackdrop(selfMoved: Boolean = false) {
+        backdropRenderer?.notePositionChanged(selfMoved)
         invalidate()
     }
 

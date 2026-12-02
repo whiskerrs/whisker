@@ -24,17 +24,26 @@ internal class HostBackdropBlurRenderer {
     private var recordedScaleX = 1f
     private var recordedScaleY = 1f
     private var lastMoveUptime = Long.MIN_VALUE / 2
+    private var movedBySelf = false
 
     fun invalidateCapture() {
         recordedCrop = null
     }
 
+    fun recordedCropBounds(): IntArray? = recordedCrop
+
     /**
      * Records that the target moved without anything in its recording changing. While it keeps
-     * moving, the next capture covers the whole root so later frames only shift into it.
+     * moving, the next capture covers its travel region so later frames only shift into it.
      */
-    fun notePositionChanged() {
-        lastMoveUptime = SystemClock.uptimeMillis()
+    fun notePositionChanged(selfMoved: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastMoveUptime >= BACKDROP_SETTLE_MILLIS) {
+            movedBySelf = selfMoved
+        } else if (!selfMoved) {
+            movedBySelf = false
+        }
+        lastMoveUptime = now
     }
 
     fun draw(
@@ -81,7 +90,24 @@ internal class HostBackdropBlurRenderer {
             // A repaint of the filtered node (for example its tint) does not
             // necessarily change the pixels behind it.
             recordedCrop = null
-            val recordCrop = if (moving) intArrayOf(0, 0, root.width, root.height) else crop
+            val recordCrop = if (moving) {
+                val restingCrop = if (movedBySelf) {
+                    backdropCropBounds(
+                        offset[0] - target.nativeTransformTranslationX,
+                        offset[1] - target.nativeTransformTranslationY,
+                        target.width.toFloat(),
+                        target.height.toFloat(),
+                        root.width,
+                        root.height,
+                        radiusPx,
+                    )
+                } else {
+                    null
+                }
+                movingBackdropCropBounds(crop, restingCrop, root.width, root.height)
+            } else {
+                crop
+            }
             val (recordLeft, recordTop, recordRight, recordBottom) = recordCrop
             val width = recordRight - recordLeft
             val height = recordBottom - recordTop
