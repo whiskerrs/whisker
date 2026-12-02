@@ -161,6 +161,8 @@ bench = false
 
 [features]
 whisker-config = ["whisker-cng/generate"]
+# Locks the dev-runtime crates `whisker run` enables, so each run skips a registry index update.
+hot-reload = ["whisker/hot-reload"]
 
 [dependencies]
 whisker = "{whisker_version}"
@@ -630,6 +632,10 @@ mod tests {
         assert_eq!(
             manifest["features"]["whisker-config"][0].as_str(),
             Some("whisker-cng/generate")
+        );
+        assert_eq!(
+            manifest["features"]["hot-reload"][0].as_str(),
+            Some("whisker/hot-reload")
         );
         assert_eq!(
             manifest["dependencies"]["whisker-cng"]["version"].as_str(),
