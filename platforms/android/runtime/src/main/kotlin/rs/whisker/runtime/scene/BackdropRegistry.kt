@@ -63,6 +63,13 @@ internal class BackdropRegistry<V : Any>(
     val isEmpty: Boolean
         get() = nodes.isEmpty()
 
+    /** Adds every active backdrop node and its ancestor chain into [out]. */
+    fun collectAllPathsInto(out: MutableSet<V>) {
+        for (entry in nodes.values) {
+            out.addAll(entry.path)
+        }
+    }
+
     fun update(node: V, active: Boolean) {
         if (!active) {
             nodes.remove(node)

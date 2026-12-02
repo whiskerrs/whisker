@@ -147,6 +147,24 @@ class BackdropRegistryTest {
         }
     }
 
+    @Test
+    fun `every active backdrop and its ancestors are collected`() {
+        val localRoot = Node(null)
+        val route = Node(localRoot)
+        val blur = Node(route)
+        val sibling = Node(route)
+        val sheet = Node(localRoot)
+        val registry = registry()
+        registry.update(blur, active = true)
+        registry.update(sheet, active = true)
+
+        val collected = HashSet<Node>()
+        registry.collectAllPathsInto(collected)
+
+        assertEquals(setOf(localRoot, route, blur, sheet), collected)
+        assertTrue(sibling !in collected)
+    }
+
     /** The previous implementation, which compared full root paths. */
     private fun referenceDependency(target: Node, backdrop: Node): BackdropDependency? {
         fun path(node: Node) = generateSequence(node, Node::parent).toList().asReversed()

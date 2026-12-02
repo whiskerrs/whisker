@@ -24,6 +24,9 @@ class BackdropCropTest {
     @Test
     fun `skips a target entirely outside the root`() {
         assertNull(backdropCropBounds(0f, 3000f, 1080f, 200f, 1080, 2520, 16f))
+        // A bottom sheet parked off-screen at translateY(100%) touches the bottom edge;
+        // expanding by the blur reach must not trigger a capture before it enters the viewport.
+        assertNull(backdropCropBounds(0f, 2520f, 1080f, 200f, 1080, 2520, 16f))
     }
 }
 
@@ -62,5 +65,19 @@ class BackdropRecordingScaleTest {
         val full = intArrayOf(0, 0, 1080, 2400)
         assertTrue(reusesBackdropCrop(full, intArrayOf(10, 300, 1080, 2400), moving = true))
         assertFalse(reusesBackdropCrop(intArrayOf(0, 400, 1080, 2400), intArrayOf(0, 300, 1080, 2400), moving = true))
+    }
+
+    @Test
+    fun `self-translating target records only the union of current and resting crops`() {
+        val current = intArrayOf(0, 2200, 1080, 2520)
+        val resting = intArrayOf(0, 1780, 1080, 2520)
+        assertArrayEquals(
+            intArrayOf(0, 1780, 1080, 2520),
+            movingBackdropCropBounds(current, resting, 1080, 2520),
+        )
+        assertArrayEquals(
+            intArrayOf(0, 0, 1080, 2520),
+            movingBackdropCropBounds(current, null, 1080, 2520),
+        )
     }
 }

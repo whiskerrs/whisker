@@ -21,6 +21,12 @@ internal fun backdropCropBounds(
     rootHeight: Int,
     radiusPx: Float,
 ): IntArray? {
+    if (targetWidth <= 0f || targetHeight <= 0f ||
+        targetLeft + targetWidth <= 0f || targetTop + targetHeight <= 0f ||
+        targetLeft >= rootWidth.toFloat() || targetTop >= rootHeight.toFloat()
+    ) {
+        return null
+    }
     // RenderEffect's blur radius maps to sigma ≈ 0.57735 * radius + 0.5; three sigmas cover the kernel.
     val reach = ceil(radiusPx * 1.75f + 1.5f)
     val left = floor(targetLeft - reach).toInt().coerceAtLeast(0)
@@ -70,6 +76,22 @@ internal fun reusesBackdropCrop(recorded: IntArray?, needed: IntArray, moving: B
     if (!moving) return false
     return recorded[0] <= needed[0] && recorded[1] <= needed[1] &&
         recorded[2] >= needed[2] && recorded[3] >= needed[3]
+}
+
+/** Root-space rectangle to record for a moving target: its travel when [restingCrop] is known, else the root. */
+internal fun movingBackdropCropBounds(
+    currentCrop: IntArray,
+    restingCrop: IntArray?,
+    rootWidth: Int,
+    rootHeight: Int,
+): IntArray {
+    if (restingCrop == null) return intArrayOf(0, 0, rootWidth, rootHeight)
+    return intArrayOf(
+        minOf(currentCrop[0], restingCrop[0]).coerceAtLeast(0),
+        minOf(currentCrop[1], restingCrop[1]).coerceAtLeast(0),
+        maxOf(currentCrop[2], restingCrop[2]).coerceAtMost(rootWidth),
+        maxOf(currentCrop[3], restingCrop[3]).coerceAtMost(rootHeight),
+    )
 }
 
 /** How long after its last move a backdrop target keeps reusing an enlarged recording. */
