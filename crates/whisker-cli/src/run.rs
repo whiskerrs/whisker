@@ -300,24 +300,24 @@ fn run_inner(
     // Reload shortcuts (`r` / `R` in the TUI) flow through this
     // channel into the dev loop. Reloads are user-triggered only —
     // the dev-server never full-reloads on its own.
-    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut server = DevServer::new(config)?;
     if let Some(t) = tui {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         t.set_command_sender(cmd_tx);
+        server = server.with_command_receiver(cmd_rx);
     }
 
-    let server = DevServer::new(config)?
-        .with_command_receiver(cmd_rx)
-        .on_event(move |e| {
-            if let Some(h) = &tui_for_events {
-                // `apply_event` already puts `Event::DeviceLog` in
-                // scrollback; also calling `forward_event_to_ui` would
-                // print each device line twice (raw, then again via
-                // `ui::info` captured back through stderr).
-                h.apply_event(&e);
-            } else {
-                forward_event_to_ui(e);
-            }
-        });
+    let server = server.on_event(move |e| {
+        if let Some(h) = &tui_for_events {
+            // `apply_event` already puts `Event::DeviceLog` in
+            // scrollback; also calling `forward_event_to_ui` would
+            // print each device line twice (raw, then again via
+            // `ui::info` captured back through stderr).
+            h.apply_event(&e);
+        } else {
+            forward_event_to_ui(e);
+        }
+    });
 
     rt.block_on(server.run())
 }
@@ -391,19 +391,19 @@ fn run_macos(
         .build()
         .context("build macOS development runtime")?;
     let tui_for_events = tui.cloned();
-    let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut server = DevServer::new(config)?;
     if let Some(tui) = tui {
+        let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
         tui.set_command_sender(command_sender);
+        server = server.with_command_receiver(command_receiver);
     }
-    let server = DevServer::new(config)?
-        .with_command_receiver(command_receiver)
-        .on_event(move |event| {
-            if let Some(tui) = &tui_for_events {
-                tui.apply_event(&event);
-            } else {
-                forward_event_to_ui(event);
-            }
-        });
+    let server = server.on_event(move |event| {
+        if let Some(tui) = &tui_for_events {
+            tui.apply_event(&event);
+        } else {
+            forward_event_to_ui(event);
+        }
+    });
     runtime.block_on(server.run())
 }
 
