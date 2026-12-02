@@ -133,6 +133,50 @@ fn drive(surface: &mut SurfaceEngine, root: NodeId, host: &mut ParagraphHost, ep
 }
 
 #[test]
+fn unchanged_prepared_content_is_not_resent_to_the_host() {
+    struct CountingHost {
+        retains: usize,
+    }
+    impl crate::MeasurementProvider for CountingHost {
+        type Error = Infallible;
+        fn retain_prepared_content(
+            &mut self,
+            _: SurfaceId,
+            _: u64,
+            _: &mut dyn Iterator<Item = whisker_protocol::PreparedContentId>,
+        ) {
+            self.retains += 1;
+        }
+        fn measure_batch(
+            &mut self,
+            _: SurfaceId,
+            _: &[whisker_protocol::MeasurementRequest],
+            _: &mut Vec<MeasurementResponse>,
+        ) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    let mut surface = SurfaceEngine::new(SurfaceId::new(1).unwrap());
+    let root = surface
+        .create_node(ElementTypeId::new(1).unwrap(), fixed(100.0, Some(100.0)))
+        .unwrap();
+    let mut host = CountingHost { retains: 0 };
+    for width in [100.0, 80.0, 60.0] {
+        surface
+            .drive_layout(
+                root,
+                LayoutSize::new(width, 100.0),
+                1,
+                &mut host,
+                crate::LayoutOptions::default(),
+            )
+            .unwrap();
+    }
+    assert_eq!(host.retains, 1);
+}
+
+#[test]
 fn rich_paragraphs_preserve_source_hit_testing_and_inline_visibility_across_updates() {
     rich_paragraph_updates(false);
 }
