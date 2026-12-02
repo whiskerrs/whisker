@@ -51,7 +51,7 @@ pub use whisker_cng::ios_modules::{WHISKER_IOS_SPM_URL, WHISKER_IOS_SPM_VERSION}
 
 use crate::capture::{CaptureShims, capture_env_vars_for_triple};
 
-const FRAMEWORK_NAME: &str = "WhiskerDriver";
+pub const FRAMEWORK_NAME: &str = "WhiskerDriver";
 
 /// Retained mobile entry points Swift calls across the framework boundary.
 ///
