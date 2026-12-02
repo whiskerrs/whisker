@@ -215,15 +215,20 @@ pub struct SurfaceEngine {
     radial_backgrounds: Rc<FxHashMap<NodeId, Vec<RadialBackgroundSource>>>,
     paragraph_visibility: Rc<crate::paragraph_visibility::ParagraphVisibility>,
     measurements: Rc<MeasurementCoordinator>,
+    last_retained_revision: Option<u64>,
 }
 
 impl SurfaceEngine {
     pub(crate) fn synchronize_prepared_content<P: crate::MeasurementProvider>(
-        &self,
+        &mut self,
         provider: &mut P,
     ) {
         let (revision, mut retained) = self.measurements.retained_content();
+        if self.last_retained_revision == Some(revision) {
+            return;
+        }
         provider.retain_prepared_content(self.surface(), revision, &mut retained);
+        self.last_retained_revision = Some(revision);
     }
 
     /// Creates an empty surface pipeline.
@@ -244,6 +249,7 @@ impl SurfaceEngine {
             radial_backgrounds: Rc::new(FxHashMap::default()),
             paragraph_visibility: Rc::default(),
             measurements: Rc::new(MeasurementCoordinator::default()),
+            last_retained_revision: None,
         }
     }
 
