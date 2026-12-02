@@ -444,6 +444,38 @@ reaching the TUI or plain terminal output: C0, DEL and C1 controls and
 bidirectional formatting characters are removed, and tabs are kept in
 the line.
 
+## On-screen status badge
+
+A Hot Reload build draws a small badge in the bottom-left corner of the
+app, so the state of the patch channel is visible without the terminal:
+
+| Badge | Meaning |
+|---|---|
+| green `hot reload ready` | authenticated to `whisker run`, no patch applied yet |
+| green `hot reload #N` | `N` patches applied in this process |
+| grey `hot reload offline` | nothing answers at the development address |
+| red `hot reload off: not launched by whisker run` | the process has no session secret |
+| red `hot reload rejected` | the server refused this app (another session's secret, or a protocol error) |
+| red `… · patch failed` | the latest patch could not be staged or applied |
+
+The receiver and `apply_pending_patch` publish those states through
+`whisker_dev_runtime::status`. On native Hosts
+`whisker::__main_runtime::call_user_app` appends the badge to the element the
+application returns (`whisker::dev_indicator`), so one implementation serves
+Android, iOS, macOS, Linux and Windows and a root remount rebuilds it. It is
+an absolutely positioned child that ignores pointer events: the root keeps
+its viewport sizing and taps pass through. A root that takes no element
+children shows no badge. On Web the development bootstrap `whisker run`
+injects into `index.html` draws the same badge as a DOM element; the Web
+Host reports each patch's outcome to it with a `whisker-hot-patch-applied`
+or `whisker-hot-patch-failed` window event once the patch has committed.
+
+Both exist only under the `hot-reload` feature, which `whisker run` enables
+and release builds never do (see [Release environment boundary](#release-environment-boundary)).
+
+`whisker run`'s plain output reports the same link from the host side: a
+`server  ws://… · N client(s)` line on every connect and disconnect.
+
 ## Known boundaries
 
 - **iOS hardware is unsupported** for Hot Reload: `mmap(PROT_WRITE |

@@ -90,11 +90,7 @@ pub fn resolve_with_selection(
     selection: &whisker_cng::CargoSelection,
 ) -> Result<ResolvedManifest> {
     let cargo_toml = application_manifest(cargo_toml_override)?;
-    Ok(from_report(whisker_cng::generate_with_selection(
-        &cargo_toml,
-        &[target],
-        selection,
-    )?))
+    Ok(from_report(generate(&cargo_toml, &[target], selection)?))
 }
 
 fn resolve_targets(
@@ -102,7 +98,31 @@ fn resolve_targets(
     targets: &[GenerationTarget],
 ) -> Result<ResolvedManifest> {
     let cargo_toml = application_manifest(cargo_toml_override)?;
-    Ok(from_report(whisker_cng::generate(&cargo_toml, targets)?))
+    Ok(from_report(generate(
+        &cargo_toml,
+        targets,
+        &whisker_cng::CargoSelection::default(),
+    )?))
+}
+
+/// Runs generation under a live step: compiling `whisker.rs`, or waiting on
+/// another Cargo's build lock, otherwise passes with no output at all.
+fn generate(
+    cargo_toml: &Path,
+    targets: &[GenerationTarget],
+    selection: &whisker_cng::CargoSelection,
+) -> Result<GenerationReport> {
+    use whisker_build::ui;
+    let step = ui::ticking_step(ui::OperationKind::Setup, "project (runs whisker.rs)");
+    let report =
+        whisker_cng::generate_with_runner(cargo_toml, targets, selection, &mut |command| {
+            step.pipe(command)
+        });
+    match &report {
+        Ok(_) => step.clear(),
+        Err(_) => step.fail(""),
+    }
+    report
 }
 
 /// Read metadata from the last successful generation without executing user code.

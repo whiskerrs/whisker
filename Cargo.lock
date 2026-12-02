@@ -5550,6 +5550,7 @@ dependencies = [
  "whisker-animation",
  "whisker-config",
  "whisker-css",
+ "whisker-dev-runtime",
  "whisker-driver",
  "whisker-engine",
  "whisker-macros",

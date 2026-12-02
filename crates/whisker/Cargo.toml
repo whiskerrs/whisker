@@ -23,7 +23,12 @@ default = []
 # patch symbols actually contains its `call_it` monomorphization on
 # both sides — otherwise subsecond can't dispatch to the patched
 # version.
-hot-reload = ["dep:subsecond", "whisker-driver/hot-reload"]
+hot-reload = [
+    "dep:subsecond",
+    "whisker-driver/hot-reload",
+    "dep:whisker-dev-runtime",
+    "whisker-dev-runtime/hot-reload",
+]
 # Hosts a process-lifetime tokio runtime so tokio-based async libraries
 # (reqwest, etc.) work inside `resource()`/`spawn_local()`.
 # Off by default; tokio drops out of release builds when unused.
@@ -45,6 +50,7 @@ subsecond = { workspace = true, optional = true }
 whisker-driver = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+whisker-dev-runtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "net", "io-util"] }
 
 [dev-dependencies]
