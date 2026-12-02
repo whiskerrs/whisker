@@ -12,6 +12,7 @@ import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -34,6 +35,9 @@ import rs.whisker.runtime.resource.HostResourceChannel
 import rs.whisker.runtime.resource.HostRasterSource
 import rs.whisker.runtime.resource.HostResourceService
 import rs.whisker.runtime.resource.HostResourceSnapshot
+import rs.whisker.runtime.scene.BackdropChange
+import rs.whisker.runtime.scene.BackdropDependency
+import rs.whisker.runtime.scene.BackdropRegistry
 import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
@@ -98,7 +102,25 @@ class WhiskerView(context: Context) :
     private val modules = HostModuleDispatcher(::nativeResolveModule)
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
-    private val backdropCaptureAncestors = ArrayList<View>()
+    private val backdropCaptureInlineNodes = HashSet<View>()
+    private val backdropNodes = BackdropRegistry<View>(
+        parentOf = { it.parent as? View },
+        drawsBefore = { parent, first, second ->
+            val group = parent as ViewGroup
+            val firstIndex = group.indexOfChild(first)
+            firstIndex >= 0 && firstIndex < group.indexOfChild(second)
+        },
+        paintsBefore = { parent, child ->
+            val node = parent as? HostNode
+            node == null || node.paintsBeforeChild(child)
+        },
+    )
+    private var invalidatingBackdrops = false
+
+    // The node whose RenderNode properties are being set, and what kind they are. Android reports
+    // a property change through onDescendantInvalidated synchronously from inside the setter.
+    private var propertyChangeSource: View? = null
+    private var propertyChangeKind = BackdropChange.Content
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
     private val pendingModuleEvents = PendingModuleEvents()
@@ -147,11 +169,14 @@ class WhiskerView(context: Context) :
     /** Records only content painted before [target] in Host draw order. */
     internal fun recordBackdrop(canvas: Canvas, target: HostNode) {
         check(backdropCaptureTarget == null)
+        // Earlier backdrops replay inline too, so their own capture is skipped; referencing their
+        // RenderNodes makes N stacked backdrops a 2^N node DAG for HWUI's prepareTree every frame.
         var current = target.parent
         while (current is HostNode) {
-            backdropCaptureAncestors.add(current)
+            backdropCaptureInlineNodes.add(current)
             current = current.parent
         }
+        backdropNodes.collectAllPathsInto(backdropCaptureInlineNodes)
         backdropCaptureTarget = target
         backdropCaptureReached = false
         try {
@@ -159,16 +184,36 @@ class WhiskerView(context: Context) :
         } finally {
             backdropCaptureTarget = null
             backdropCaptureReached = false
-            backdropCaptureAncestors.clear()
+            backdropCaptureInlineNodes.clear()
         }
     }
 
-    /** Replays target ancestors directly because their RenderNodes are mid-recording; null keeps the normal path. */
+    /** Replays target ancestors and earlier backdrop chains inline; null keeps the normal path. */
     internal fun drawBackdropCaptureChild(canvas: Canvas, child: View): Boolean? {
         val target = backdropCaptureTarget ?: return null
         if (child === target) backdropCaptureReached = true
         if (backdropCaptureReached) return false
-        if (!canvas.isHardwareAccelerated || child !in backdropCaptureAncestors) return null
+        if (child.visibility != VISIBLE) return false
+        if (child !in backdropCaptureInlineNodes) {
+            // A clipped subtree outside the recording crop adds no pixels, only prepareTree work.
+            if (
+                canvas.isHardwareAccelerated &&
+                child is HostNode &&
+                child.hasOverflowClip() &&
+                child.matrix.isIdentity &&
+                (Build.VERSION.SDK_INT < 29 || child.animationMatrix == null) &&
+                canvas.quickReject(
+                    child.left.toFloat(),
+                    child.top.toFloat(),
+                    child.right.toFloat(),
+                    child.bottom.toFloat(),
+                )
+            ) {
+                return false
+            }
+            return null
+        }
+        if (!canvas.isHardwareAccelerated) return null
         val save = canvas.save()
         canvas.translate(child.left.toFloat(), child.top.toFloat())
         if (Build.VERSION.SDK_INT >= 29) child.animationMatrix?.let(canvas::concat)
@@ -191,6 +236,120 @@ class WhiskerView(context: Context) :
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
         drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
+    internal fun updateBackdropNode(node: HostNode, active: Boolean) {
+        backdropNodes.update(node, active)
+    }
+
+    /**
+     * Marks the following setter calls as changing only RenderNode properties of [node], so
+     * backdrops below it can keep their recordings when nothing [node] paints before them is part
+     * of one. Returns false (and marks nothing) when another change is already being marked; only
+     * a true result must be paired with [endBackdropPropertyChange].
+     */
+    internal fun beginBackdropPropertyChange(node: View, kind: BackdropChange): Boolean {
+        if (propertyChangeSource != null) return false
+        propertyChangeSource = node
+        propertyChangeKind = kind
+        return true
+    }
+
+    internal fun endBackdropPropertyChange() {
+        propertyChangeSource = null
+        propertyChangeKind = BackdropChange.Content
+    }
+
+    // Property-only changes (an ancestor's translation during a route transition) and repaints of
+    // the content beneath do not re-record a backdrop node, so its baked offset and snapshot go stale.
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        val change = if (target === propertyChangeSource) propertyChangeKind else BackdropChange.Content
+        invalidateBackdropCaptures(target, change)
+    }
+
+    // A child added to or removed from the root changes what a backdrop recording references, and
+    // the root does not report its own invalidation as a descendant one.
+    override fun onViewAdded(child: View) {
+        super.onViewAdded(child)
+        invalidateBackdropCaptures(this)
+    }
+
+    override fun onViewRemoved(child: View) {
+        super.onViewRemoved(child)
+        invalidateBackdropCaptures(this)
+    }
+
+    private fun invalidateBackdropCaptures(
+        target: View,
+        change: BackdropChange = BackdropChange.Content,
+    ) {
+        if (invalidatingBackdrops || backdropCaptureTarget != null || backdropNodes.isEmpty) return
+        invalidatingBackdrops = true
+        try {
+            var targetBoundsComputed = false
+            var targetBounds: FloatArray? = null
+            backdropNodes.forEachAffectedBy(target, change) { node, dependency ->
+                when (dependency) {
+                    BackdropDependency.Recapture -> (node as HostNode).invalidateBackdropCapture()
+                    BackdropDependency.Reposition -> (node as HostNode).repositionBackdrop()
+                    BackdropDependency.Redraw -> {
+                        val backdropNode = node as HostNode
+                        val crop = backdropNode.recordedBackdropCrop()
+                        if (crop != null) {
+                            if (!targetBoundsComputed) {
+                                targetBoundsComputed = true
+                                targetBounds = clippedRootBounds(target)
+                            }
+                            val bounds = targetBounds
+                            if (
+                                bounds != null &&
+                                (bounds[2] <= crop[0] || bounds[0] >= crop[2] ||
+                                    bounds[3] <= crop[1] || bounds[1] >= crop[3])
+                            ) {
+                                return@forEachAffectedBy
+                            }
+                        }
+                        backdropNode.invalidate()
+                    }
+                }
+            }
+        } finally {
+            invalidatingBackdrops = false
+        }
+    }
+
+    /** Root-space `[left, top, right, bottom]` that [target] paints within, or null when unbounded. */
+    private fun clippedRootBounds(target: View): FloatArray? {
+        var host = target as? HostNode ?: return null
+        // A scaled or rotated node still paints within its nearest clipping ancestor.
+        if (
+            host.scaleX != 1f || host.scaleY != 1f || host.rotation != 0f ||
+            (Build.VERSION.SDK_INT >= 29 && host.animationMatrix != null)
+        ) {
+            var ancestor = host.parent as? View
+            while (ancestor != null && ancestor !== this) {
+                if (ancestor is HostNode && ancestor.hasOverflowClip()) {
+                    host = ancestor
+                    break
+                }
+                ancestor = ancestor.parent as? View
+            }
+        }
+        val bounded = host.hasOverflowClip() || (host.childCount <= 1 && host.boxShadows.isEmpty())
+        if (!bounded || host.width <= 0 || host.height <= 0) return null
+        var x = 0f
+        var y = 0f
+        var current: View? = host
+        while (current != null && current !== this) {
+            if (current.scaleX != 1f || current.scaleY != 1f || current.rotation != 0f) return null
+            if (Build.VERSION.SDK_INT >= 29 && current.animationMatrix != null) return null
+            x += current.x - current.scrollX
+            y += current.y - current.scrollY
+            current = current.parent as? View
+        }
+        if (current !== this) return null
+        return floatArrayOf(x, y, x + host.width, y + host.height)
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (backdropCaptureTarget == null && continuousEventFlushPending) {
@@ -209,6 +368,7 @@ class WhiskerView(context: Context) :
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
+        invalidateBackdropCaptures(this)
         mountWhenSized()
         requestFrameFromNative()
     }
