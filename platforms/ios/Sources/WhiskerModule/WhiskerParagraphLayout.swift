@@ -32,6 +32,27 @@ public final class WhiskerParagraphLayout {
 
     public var size: CGSize { manager.usedRect(for: container).size }
 
+    /// Whether laying this text out at `width`, wider than the container, would keep these same lines.
+    ///
+    /// Only one complete, untruncated line holds. TextKit clips a glyph cluster wider than the
+    /// container (a single "X" in a 1pt container) to the container width, so a line that
+    /// fills its container is wider once the container grows and does not hold either.
+    public func keepsLines(atWiderWidth width: CGFloat) -> Bool {
+        let glyphs = manager.glyphRange(for: container)
+        guard glyphs.length > 0 else { return false }
+        var lines = 0
+        var widest: CGFloat = 0
+        manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, stop in
+            lines += 1
+            widest = max(widest, used.maxX)
+            if lines > 1 { stop.pointee = true }
+        }
+        let shown = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        return lines == 1 && shown.length == storage.length
+            && widest + 0.5 < container.size.width
+            && manager.truncatedGlyphRange(inLineFragmentForGlyphAt: NSMaxRange(glyphs) - 1).location == NSNotFound
+    }
+
     public var baselines: (first: CGFloat, last: CGFloat) {
         var first: CGFloat?
         var last: CGFloat = 0
