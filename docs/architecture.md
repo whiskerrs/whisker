@@ -94,6 +94,12 @@ Android, iOS, and macOS carry these interactions through the mobile FFI Driver.
 Web and Linux use Rust calls directly. The Driver adapts the boundary; it
 does not take over layout, scheduling policy, or platform drawing.
 
+While its view is hidden or the app is inactive, the Android and iOS Host
+keeps processing native events and task wakes without measuring or presenting
+the scene. Keeping the process alive in the background still needs the
+platform's own mechanism, such as an iOS background mode or an Android
+foreground service. Detaching the view pauses its runtime.
+
 ### Shared UI terms
 
 A few terms recur throughout the implementation:
