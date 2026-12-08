@@ -572,7 +572,18 @@ final class HostScene {
             child.removeFromSuperview()
         }
         setParent(parentID, of: childID)
-        childrenHost.insertSubview(child, at: index)
+        // `insertSubview(_:at:)` indexes the backing layer's sublayers, so a
+        // paint layer under the node's children (a background or border) would
+        // shift the child below the sibling it should sit above. Anchor the
+        // insert on the node sibling that currently holds `index` instead.
+        let siblings = childrenHost.subviews.filter { $0 !== child && $0 is WhiskerNodeView }
+        if index < siblings.count {
+            childrenHost.insertSubview(child, belowSubview: siblings[index])
+        } else if let last = siblings.last {
+            childrenHost.insertSubview(child, aboveSubview: last)
+        } else {
+            childrenHost.addSubview(child)
+        }
     }
 
     private func detachChild(parent parentID: UInt64, child childID: UInt64) {

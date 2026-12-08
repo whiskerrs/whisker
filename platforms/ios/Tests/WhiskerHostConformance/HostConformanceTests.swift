@@ -251,6 +251,68 @@ final class HostConformanceTests: XCTestCase {
 
 #endif
 #if canImport(UIKit)
+    func testInsertOrdersChildrenAboveAPaintSublayer() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let scene = HostScene(root: root, resources: HostResourceStore(),
+            logicalBounds: { root.bounds }, emitElementEvent: { _, _, _ in },
+            updateScrollOffset: { _, _ in }, removeScrollOffset: { _ in })
+        XCTAssertTrue(WhiskerElementRegistry.bind([WhiskerElementRegistration(
+            elementType: 1, name: WhiskerBuiltInElements.viewName,
+            childPolicy: .elements, measurement: .none)]))
+        func present(_ operations: [WhiskerMobileOperation], revision: UInt64) {
+            operations.withUnsafeBufferPointer { buffer in
+                var frame = WhiskerMobileFrame()
+                frame.abi_major = UInt16(WHISKER_MOBILE_ABI_MAJOR)
+                frame.protocol_major = 1
+                frame.mode = UInt8(revision == 1 ? WHISKER_FRAME_SNAPSHOT : WHISKER_FRAME_DELTA)
+                frame.scene_epoch = 1
+                frame.base_revision = revision - 1
+                frame.target_revision = revision
+                frame.operations = buffer.baseAddress
+                frame.operation_count = buffer.count
+                var response = WhiskerMobileApplyResponse()
+                XCTAssertTrue(scene.applyFrame(frame, response: &response))
+                XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+            }
+        }
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 1, member: 1),
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 2, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 2),
+        ], revision: 1)
+        let parent = try XCTUnwrap(root.subviews.first as? WhiskerNodeView)
+        let host = parent.sceneChildrenHost()
+        XCTAssertTrue(host === parent)
+        let first = try XCTUnwrap(host.subviews.first)
+        // A background paints into a sublayer below the children, so UIKit's
+        // layer-based subview indices are offset by one from the node indices.
+        host.layer.insertSublayer(CALayer(), at: 0)
+
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 3, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 3, index: 1),
+        ], revision: 2)
+        let appended = try XCTUnwrap(host.subviews.last)
+        XCTAssertTrue(host.subviews.first === first)
+        XCTAssertFalse(appended === first)
+
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 4, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 4, index: 1),
+        ], revision: 3)
+        XCTAssertEqual(host.subviews.count, 3)
+        XCTAssertTrue(host.subviews[0] === first)
+        XCTAssertTrue(host.subviews[2] === appended)
+
+        present([operation(tag: UInt32(WHISKER_OP_MOVE), parent: 1, child: 2, index: 2)], revision: 4)
+        XCTAssertTrue(host.subviews.last === first)
+        present([operation(tag: UInt32(WHISKER_OP_MOVE), parent: 1, child: 2, index: 0)], revision: 5)
+        XCTAssertTrue(host.subviews.first === first)
+        XCTAssertTrue(host.subviews.last === appended)
+    }
+
+#endif
+#if canImport(UIKit)
     func testPaintOnlyFrameDoesNotReprojectRootZOrder() {
         let root = ZOrderCountingView()
         let scene = HostScene(
