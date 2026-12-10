@@ -43,6 +43,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -55,6 +56,7 @@ import androidx.webkit.WebViewFeature
 import rs.whisker.runtime.WhiskerContext
 import rs.whisker.runtime.WhiskerCustomEvent
 import rs.whisker.runtime.WhiskerUI
+import java.util.Locale
 
 open class WhiskerWebView(context: WhiskerContext) :
     WhiskerUI<android.webkit.WebView>(context) {
@@ -64,6 +66,8 @@ open class WhiskerWebView(context: WhiskerContext) :
     // -------------------------------------------------------------------------
 
     companion object {
+        private const val TAG = "WhiskerWebView"
+
         /**
          * Injected into every document before any page script runs.
          *
@@ -97,6 +101,7 @@ open class WhiskerWebView(context: WhiskerContext) :
      *  would interrupt an in-flight navigation and reset the browser's own
      *  history, so a repeat of this value is skipped. */
     private var lastLoadedUrl: String? = null
+    private var lastRejectedUrl: String? = null
 
     /** The current `html` prop value. Only rendered when `url` is empty. */
     private var pendingHtml: String = ""
@@ -105,7 +110,7 @@ open class WhiskerWebView(context: WhiskerContext) :
 
     private val cleanupHandler = Handler(Looper.getMainLooper())
 
-    /** Glob patterns; an empty list means "allow all". */
+    /** Navigation origin patterns; an empty list denies navigation. */
     private var originWhitelist: List<String> = listOf("https://*", "http://*")
 
     // -------------------------------------------------------------------------
@@ -238,8 +243,7 @@ open class WhiskerWebView(context: WhiskerContext) :
                 view: android.webkit.WebView,
                 url: String,
             ): Boolean {
-                val allowed = originWhitelist.isEmpty() ||
-                    originWhitelist.any { pattern -> matchesGlob(pattern, url) }
+                val allowed = originWhitelist.any { pattern -> OriginPolicy.matches(pattern, url) }
                 WhiskerCustomEvent.dispatch(
                     ui = this@WhiskerWebView,
                     name = "navigation",
@@ -294,6 +298,7 @@ open class WhiskerWebView(context: WhiskerContext) :
     fun setUrl(incoming: String) {
         val wv = view()
         if (incoming.isEmpty()) {
+            lastRejectedUrl = null
             if (lastLoadedUrl != null) {
                 lastLoadedUrl = null
                 loadInlineContent(wv)
@@ -301,6 +306,15 @@ open class WhiskerWebView(context: WhiskerContext) :
             return
         }
         if (incoming == lastLoadedUrl) return
+        // `loadUrl` bypasses `shouldOverrideUrlLoading`, so web URLs are gated here.
+        if (isWebUrl(incoming) && originWhitelist.none { OriginPolicy.matches(it, OriginPolicy.normalize(incoming)) }) {
+            if (incoming != lastRejectedUrl) {
+                lastRejectedUrl = incoming
+                WhiskerCustomEvent.dispatch(ui = this, name = "navigation", params = mapOf("url" to incoming))
+            }
+            return
+        }
+        lastRejectedUrl = null
         lastLoadedUrl = incoming
         wv.loadUrl(incoming)
     }
@@ -348,27 +362,31 @@ open class WhiskerWebView(context: WhiskerContext) :
         }
     }
 
-    /**
-     * `origin-whitelist` prop setter, taking a JSON array string of glob
-     * patterns. A blank value restores the http/https default; malformed
-     * JSON keeps the list in force, so a typo can't silently open up or
-     * block all navigation.
-     */
+    /** Parse navigation origin rules; malformed input denies navigation. */
     fun setOriginWhitelist(json: String) {
-        if (json.isBlank()) {
-            originWhitelist = listOf("https://*", "http://*")
-            return
-        }
         try {
             val arr = org.json.JSONArray(json)
             val list = mutableListOf<String>()
             for (i in 0 until arr.length()) {
-                list.add(arr.getString(i))
+                val pattern = arr.get(i)
+                require(pattern is String)
+                list.add(pattern)
+            }
+            list.filterNot(OriginPolicy::isUsable).forEach {
+                Log.w(TAG, "origin_whitelist pattern \"$it\" never matches; use scheme://host[:port] or scheme://*.host")
             }
             originWhitelist = list
-        } catch (_: Throwable) {
-            // Keep the list in force.
+        } catch (_: Exception) {
+            Log.w(TAG, "origin_whitelist is not a JSON array of strings; all navigation is denied")
+            originWhitelist = emptyList()
         }
+    }
+
+    /** Chromium strips surrounding whitespace and embedded tabs/newlines, so the scheme is read the same way. */
+    private fun isWebUrl(url: String): Boolean {
+        val scheme = url.trim { it <= ' ' }.filterNot { it == '\t' || it == '\n' || it == '\r' }
+            .substringBefore(':', "").lowercase(Locale.ROOT)
+        return scheme == "http" || scheme == "https"
     }
 
     // -------------------------------------------------------------------------
@@ -445,26 +463,4 @@ open class WhiskerWebView(context: WhiskerContext) :
         }
     }
 
-    /**
-     * Match a URL against a glob pattern. Only `*` is meaningful; every
-     * other character is a literal. An empty pattern list is "allow all",
-     * handled by the caller.
-     */
-    private fun matchesGlob(pattern: String, url: String): Boolean {
-        val parts = pattern.split("*")
-        if (parts.size == 1) return url == pattern // no wildcard: exact match
-        var pos = 0
-        for ((idx, part) in parts.withIndex()) {
-            if (part.isEmpty()) continue
-            val found = url.indexOf(part, pos)
-            if (found == -1) return false
-            // A pattern with no leading `*` must match from the start.
-            if (idx == 0 && found != 0) return false
-            pos = found + part.length
-        }
-        // Likewise, no trailing `*` means it must reach the end.
-        val lastPart = parts.last()
-        if (lastPart.isNotEmpty() && !url.endsWith(lastPart)) return false
-        return true
-    }
 }
