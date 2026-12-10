@@ -1688,6 +1688,7 @@ impl RuntimeInstance {
                         || drained_events > 0
                         || reactive::has_pending_work()
                         || surface.has_active_motion()
+                        || surface.has_deferred_presentation()
                         || !self.pending_host_events.borrow().is_empty(),
                 })
             })
