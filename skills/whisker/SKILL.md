@@ -85,3 +85,13 @@ any step the environment could not run:
 
 Changes to `Cargo.toml` or `whisker.rs` are not hot-patched; they trigger a
 cold rebuild, and `whisker.rs` changes need a `whisker run` restart.
+
+Keep one `whisker run` alive and let saves hot-reload; restarting it for
+each change pays for a full build every time. The patch channel is up when
+the run output says `server  ws://… · 1 client(s)` and the app shows a green
+`hot reload #N` badge in its bottom-left corner (`N` counts applied
+patches). Do not relaunch the app yourself (`simctl launch`, `am start`): an
+app `whisker run` did not launch has no session secret and its badge reads
+`hot reload off`. A `hot-reload client rejected` warning right after
+`whisker run` starts is about the app the previous session left running,
+not this session.
