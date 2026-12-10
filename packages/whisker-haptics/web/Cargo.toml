@@ -1,6 +1,6 @@
 [package]
 name = "whisker-haptics-web"
-version = "0.14.8"
+version = "0.14.9"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,5 +10,5 @@ readme = "../../../README.md"
 
 [dependencies]
 js-sys = "0.3"
-whisker-web = { path = "../../../platforms/web", version = "0.19.0" }
+whisker-web = { path = "../../../platforms/web", version = "0.19.3" }
 web-sys = { version = "0.3", features = ["Navigator", "Window"] }

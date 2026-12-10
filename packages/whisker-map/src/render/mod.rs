@@ -933,7 +933,10 @@ impl MapRenderer {
                 .flags
                 .sample_count_supported(MSAA_SAMPLES)
         };
-        let samples = if multisample(format) && multisample(DEPTH_FORMAT) {
+        // Native GLES drivers such as the Android emulator's report 4x support but leave the multisampled framebuffer incomplete, dropping every draw.
+        let native_gl =
+            !cfg!(target_arch = "wasm32") && gpu.adapter.get_info().backend == wgpu::Backend::Gl;
+        let samples = if !native_gl && multisample(format) && multisample(DEPTH_FORMAT) {
             MSAA_SAMPLES
         } else {
             1
@@ -1218,8 +1221,11 @@ impl MapRenderer {
                         });
                     }
                     _ => {
+                        let Some(built) = tile.built_index(&style.layers, index) else {
+                            continue;
+                        };
                         let gpu_tile = gpu_tile(gpu, &self.shared, tile);
-                        let Some((program, _)) = gpu_tile.meshes.get(&index) else {
+                        let Some((program, _)) = gpu_tile.meshes.get(&built) else {
                             continue;
                         };
                         let mut program = *program;
@@ -1280,7 +1286,7 @@ impl MapRenderer {
                             program,
                             uniform,
                             stencil,
-                            mesh: MeshRef::Tile(tile.clone(), index),
+                            mesh: MeshRef::Tile(tile.clone(), built),
                             texture,
                             heights,
                         });
@@ -2041,11 +2047,7 @@ impl MapRenderer {
                                 draw_mesh(pass, mesh);
                             }
                         }
-                        MeshRef::Labels(i) => {
-                            if let Some(mesh) = self.labels.mesh(*i) {
-                                draw_mesh(pass, mesh);
-                            }
-                        }
+                        MeshRef::Labels(i) => self.labels.draw(pass, *i),
                     }
                     if texture.is_some() {
                         pass.set_bind_group(2, &shared.empty_texture, &[]);

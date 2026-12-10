@@ -1,0 +1,8 @@
+true	https://ja.wikipedia.org	https://ja.wikipedia.org/wiki/日本
+true	https://example.com	https://example.com/a b?q=c d
+true	https://xn--wgv71a.jp	https://日本.jp/
+true	https://*.example.com	https://a.example.com/日本
+false	https://*.example.com	https://evil.test/日本?x=.example.com
+false	https://example.com	https://example.com.evil.test/日本
+false	https://example.com	https://user@日本.example.com/
+false	https://example.com	https://evil.test\@example.com/日本

@@ -208,6 +208,7 @@ pub(crate) fn template_vars(inputs: &AndroidInputs) -> HashMap<&'static str, Str
     v.insert("version", inputs.version.clone());
     v.insert("build_number", inputs.build_number.to_string());
     v.insert("android_application_id", inputs.application_id.clone());
+
     v.insert(
         "android_application_class",
         application_class_name(&inputs.app_name),
@@ -709,7 +710,7 @@ pub fn inputs_from_with_engine(
         extra_gradle_plugins,
         extra_gradle_dependencies,
         extra_files,
-        template_version: 46,
+        template_version: 48,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -771,7 +772,7 @@ mod tests {
             extra_gradle_plugins: Vec::new(),
             extra_gradle_dependencies: Vec::new(),
             extra_files: BTreeMap::new(),
-            template_version: 46,
+            template_version: 48,
             cargo_selection: crate::CargoSelection::default(),
         }
     }
@@ -788,13 +789,35 @@ mod tests {
         );
         assert!(MAIN_ACTIVITY_KT.contains("setContentView(WhiskerView(this))"));
         assert!(MAIN_ACTIVITY_KT.contains("override fun onNewIntent(intent: Intent)"));
+        assert!(MAIN_ACTIVITY_KT.contains("WhiskerAppContext.dispatchDeepLink(this, intent)"));
         assert!(
-            MAIN_ACTIVITY_KT
+            !MAIN_ACTIVITY_KT
                 .contains("intent.dataString?.let(WhiskerAppContext::dispatchDeepLink)")
         );
         let project = application::declarations(&sample_inputs()).unwrap();
         assert!(project.modules[":app"].dependencies.iter().any(|d| matches!(&d.source,
             whisker_plugin::project::GradleDependencySource::Maven(v) if v == "androidx.activity:activity:1.8.2")));
+    }
+
+    #[test]
+    fn generated_activity_routes_every_deep_link_through_the_sdk_gate() {
+        let mut inputs = sample_inputs();
+        inputs.main_activity_url_schemes = vec!["example".into()];
+        let root = unique_tempdir();
+        let output = root.join("gen/android");
+        sync(&output, &inputs).unwrap();
+        let path =
+            output.join("app/src/main/kotlin/rs/whisker/examples/helloworld/MainActivity.kt");
+        let activity = std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            activity
+                .matches("WhiskerAppContext.dispatchDeepLink(this, intent)")
+                .count(),
+            1
+        );
+        assert_eq!(activity.matches("dispatchDeepLink(intent)").count(), 2);
+        assert!(!activity.contains("intent.dataString"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -908,6 +931,20 @@ mod tests {
             application_id_to_path("rs.whisker.examples.helloworld"),
             PathBuf::from("rs/whisker/examples/helloworld"),
         );
+    }
+
+    #[test]
+    fn cleartext_is_disabled_in_main_and_enabled_only_in_debug() {
+        let tmp = unique_tempdir();
+        let out = tmp.join("gen/android");
+        sync(&out, &sample_inputs()).unwrap();
+        let main = std::fs::read_to_string(out.join("app/src/main/AndroidManifest.xml")).unwrap();
+        assert!(main.contains("android:usesCleartextTraffic=\"false\""));
+        let debug = std::fs::read_to_string(out.join("app/src/debug/AndroidManifest.xml")).unwrap();
+        assert!(debug.contains("android:usesCleartextTraffic=\"true\""));
+        assert!(debug.contains("tools:replace=\"android:usesCleartextTraffic\""));
+        assert!(!out.join("app/src/release/AndroidManifest.xml").exists());
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

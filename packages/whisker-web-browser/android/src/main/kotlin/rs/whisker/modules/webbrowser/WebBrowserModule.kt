@@ -115,11 +115,25 @@ class WebBrowserModule : Module() {
 
     private fun startAuthSession(activity: Activity, url: String, redirectUrl: String) {
         clearPending()
+        // A redirect that can never match would leave the session pending
+        // until the user closes the tab; fail fast instead.
+        if (!AuthRedirectPolicy.isValidRedirect(redirectUrl)) {
+            sendEvent(
+                "authSessionCompleted",
+                WhiskerValue.Map(
+                    mapOf(
+                        "type" to WhiskerValue.Str("error"),
+                        "message" to WhiskerValue.Str("invalid redirect URL: $redirectUrl"),
+                    )
+                ),
+            )
+            return
+        }
         pendingRedirectPrefix = redirectUrl
         launchingActivity = activity
 
         val listener = DeepLinkListener { receivedUrl ->
-            if (pendingRedirectPrefix != null && receivedUrl.startsWith(pendingRedirectPrefix!!)) {
+            if (pendingRedirectPrefix != null && AuthRedirectPolicy.matches(pendingRedirectPrefix!!, receivedUrl)) {
                 resolveAuthSession(
                     WhiskerValue.Map(
                         mapOf("type" to WhiskerValue.Str("success"), "url" to WhiskerValue.Str(receivedUrl))

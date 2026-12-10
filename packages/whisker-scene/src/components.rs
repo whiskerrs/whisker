@@ -14,7 +14,7 @@ use whisker::event::TouchEvent;
 use whisker::prelude::*;
 use whisker::runtime::view::{Element, create_phantom_element};
 use whisker::{Callback, Children, Signal, Style};
-use whisker_surface::{FrameInfo, SurfaceView};
+use whisker_surface::{AndroidView, FrameInfo, SurfaceView};
 
 use crate::core::{
     DrawHook, Environment, Fog, FrameSubscription, Geometry, Instances, Light, Material, Node,
@@ -108,6 +108,7 @@ pub fn scene_view(
     #[prop(default = false.into())]
     environment_background: Signal<bool>,
     #[prop(default = PostProcessing::default().into())] post_processing: Signal<PostProcessing>,
+    #[prop(default = AndroidView::default().into())] android_view: Signal<AndroidView>,
     /// Shares a scene built with the imperative API; a new one is created otherwise.
     scene: Option<Scene>,
     /// Called for a tap that no `on_tap` of the node hit, or its ancestors, handled; `None` when
@@ -162,7 +163,7 @@ pub fn scene_view(
     let projected = children.clone();
     render! {
         View(style: style.clone(), on_tap: tap) {
-            SurfaceView(surface: surface, style: fill)
+            SurfaceView(surface: surface, style: fill, android_view: android_view)
             Fragment { { projected() } }
         }
     }

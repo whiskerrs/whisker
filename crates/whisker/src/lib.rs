@@ -183,6 +183,8 @@ pub use whisker_runtime::{Viewport, viewport};
 #[doc(hidden)]
 pub use whisker_runtime::tasks::run_until_stalled;
 mod control_flow;
+#[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
+mod dev_indicator;
 mod style;
 
 pub mod attrs;
@@ -296,9 +298,18 @@ pub mod __main_runtime {
         // suggests replacing `move || f()` with `f` — load-bearing
         // wrong, see comment above.
         #[allow(clippy::redundant_closure)]
-        {
-            ::subsecond::call(move || f())
-        }
+        let root = ::subsecond::call(move || f());
+        with_dev_indicator(root)
+    }
+
+    #[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
+    pub use crate::dev_indicator::attach as with_dev_indicator;
+
+    /// Web draws its indicator from the development bootstrap instead.
+    #[cfg(all(feature = "hot-reload", target_arch = "wasm32"))]
+    #[inline(always)]
+    pub fn with_dev_indicator(root: Element) -> Element {
+        root
     }
 
     #[cfg(not(feature = "hot-reload"))]
@@ -362,7 +373,7 @@ pub mod __main_runtime {
 pub mod __driver_runtime {
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
-        dispatch_resource_event, dispatch_wheel, pause, resume, tick,
+        dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,
     };
 }
 

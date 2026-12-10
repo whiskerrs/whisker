@@ -506,6 +506,16 @@ impl Step {
         Ok(status)
     }
 
+    /// Ends a successful step without leaving a row behind.
+    pub fn clear(self) {
+        if self.reported || matches!(mode(), Mode::Verbose) {
+            return self.done("");
+        }
+        if let Some(bar) = self.bar {
+            bar.finish_and_clear();
+        }
+    }
+
     fn finish(self, kind: StepKind, summary: &str) {
         let duration = self.started_at.elapsed();
         if self.reported {
@@ -770,7 +780,17 @@ impl StepKind {
 /// The split is purely typographical — keeping `name` to a small
 /// closed set lets readers visually align columns down the run log.
 pub fn step(kind: OperationKind, detail: impl Into<String>) -> Step {
-    let detail = detail.into();
+    start_step(kind, detail.into(), false)
+}
+
+/// A [`step`] that animates and counts elapsed time on its own, for work that
+/// prints no progress lines. Route its commands through [`Step::pipe`]: output
+/// written straight to the terminal lands on the animated row.
+pub fn ticking_step(kind: OperationKind, detail: impl Into<String>) -> Step {
+    start_step(kind, detail.into(), true)
+}
+
+fn start_step(kind: OperationKind, detail: String, ticking: bool) -> Step {
     let started_at = Instant::now();
     if report(ProgressEvent::OperationStarted {
         kind,
@@ -804,15 +824,22 @@ pub fn step(kind: OperationKind, detail: impl Into<String>) -> Step {
             // writes and can leave the bar redrawn at a stale
             // position. The {msg} column already moves on every cargo
             // progress line, which is the real "still working" signal.
+            let template = if ticking {
+                "  {spinner:.cyan}  {prefix:<12}{msg} … {elapsed}"
+            } else {
+                "  {spinner:.cyan}  {prefix:<12}{msg} …"
+            };
             bar.set_style(
-                ProgressStyle::with_template("  {spinner:.cyan}  {prefix:<12}{msg} …")
-                    .expect("template literal is valid"),
+                ProgressStyle::with_template(template).expect("template literal is valid"),
             );
             bar.set_prefix(name);
             bar.set_message(detail.clone());
             let bar = multi().add(bar);
             // Show the bar now instead of at the first `set_message`.
             bar.tick();
+            if ticking {
+                bar.enable_steady_tick(Duration::from_millis(120));
+            }
             Step {
                 bar: Some(bar),
                 started_at,

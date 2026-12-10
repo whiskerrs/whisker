@@ -71,3 +71,89 @@ fn a_dem_sample_past_any_ground_takes_its_neighbor_height() {
     let dem = decode_dem(&image, true);
     assert!(dem.heights.iter().all(|&h| h == 100.0));
 }
+
+fn style_layers(json: serde_json::Value) -> Arc<Vec<Arc<Layer>>> {
+    Arc::new(crate::style::parse_layers(&json))
+}
+
+fn vector_source(layers: &Arc<Vec<Arc<Layer>>>) -> Rc<TileSource> {
+    let style = crate::style::Style::from_json(&serde_json::json!({"sources": {"v": {
+        "type": "vector",
+        "tiles": ["https://example.com/{z}/{x}/{y}.pbf"],
+    }}}));
+    let source = style.sources["v"].clone();
+    TileSource::new("v".into(), source, layers.clone(), Rc::new(|| {}))
+}
+
+fn with_loaded_tile(source: &TileSource) -> TileId {
+    let id = TileId::new(0, 0, 0);
+    let image = Image {
+        width: 1,
+        height: 1,
+        pixels: vec![0; 4],
+    };
+    let layers = source.layers.borrow().clone();
+    source.tiles.borrow_mut().insert(
+        id,
+        Entry {
+            state: TileState::Loaded(Rc::new(LoadedTile::new(
+                id,
+                TileContent::Raster(image),
+                layers,
+            ))),
+            used: 0,
+            generation: 0,
+            reloading: false,
+            previous: None,
+        },
+    );
+    id
+}
+
+fn fill(color: &str, filter: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "id": "fill", "type": "fill", "source": "v", "source-layer": "b",
+        "filter": filter, "paint": {"fill-color": color},
+    })
+}
+
+#[test]
+fn a_style_edit_that_leaves_a_sources_tile_inputs_alone_keeps_its_tiles() {
+    let source = vector_source(&style_layers(serde_json::json!([fill("red", true.into())])));
+    let tile = with_loaded_tile(&source);
+    source.restyle(style_layers(serde_json::json!([
+        {"id": "route", "type": "line", "source": "g"},
+        fill("blue", true.into()),
+    ])));
+    assert_eq!(source.generation.get(), 0);
+    assert!(source.loaded_tile(tile).is_some());
+}
+
+#[test]
+fn a_filter_change_remakes_the_sources_tiles_and_draws_the_old_ones_meanwhile() {
+    let source = vector_source(&style_layers(serde_json::json!([fill("red", true.into())])));
+    let tile = with_loaded_tile(&source);
+    source.restyle(style_layers(serde_json::json!([fill(
+        "red",
+        serde_json::json!(["==", "kind", "park"])
+    )])));
+    assert_eq!(source.generation.get(), 1);
+    assert!(source.loaded_tile(tile).is_some());
+}
+
+#[test]
+fn a_tile_finds_its_layer_after_one_is_inserted_before_it() {
+    let before = style_layers(serde_json::json!([fill("red", true.into())]));
+    let after = style_layers(serde_json::json!([
+        {"id": "route", "type": "line", "source": "g"},
+        fill("blue", true.into()),
+    ]));
+    let image = Image {
+        width: 1,
+        height: 1,
+        pixels: vec![0; 4],
+    };
+    let tile = LoadedTile::new(TileId::new(0, 0, 0), TileContent::Raster(image), before);
+    assert_eq!(tile.built_index(&after, 1), Some(0));
+    assert_eq!(tile.built_index(&after, 0), None);
+}

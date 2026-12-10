@@ -130,7 +130,8 @@ fn label_feature(
     };
     let layers = features.layers();
     let symbol = symbols.get(label.symbol)?;
-    let layer = style.layers.get(symbol.layer)?;
+    let built = label.tile.built_layer(symbol.layer)?;
+    let layer = style.layers.iter().find(|layer| layer.id == built.id)?;
     let source_layer = layers.get(symbol.source_layer)?;
     let feature = source_layer.features.get(symbol.feature)?;
     (keep.layer(layer) && keep.feature(feature, zoom)).then(|| {
