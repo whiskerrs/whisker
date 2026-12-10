@@ -11,6 +11,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
     private var isApplicationActive = true
+    private var backgroundDriveScheduled = false
     private var moduleEventSinkEpoch: UInt64 = 0
     private let pendingModuleEvents = PendingModuleEvents()
     private lazy var pointerInputRecognizer: WhiskerTouchObserverGestureRecognizer = {
@@ -418,7 +419,11 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     }
 
     func requestFrame() {
-        guard runtimeHandle != nil, !runtimePaused, isApplicationActive, window != nil else { return }
+        guard runtimeHandle != nil, !runtimePaused, window != nil else { return }
+        guard isApplicationActive else {
+            scheduleBackgroundDrive()
+            return
+        }
         // The tick that follows the View frames picks up anything they wake.
         guard !runningViewFrames else { return }
         if displayLink == nil {
@@ -426,6 +431,18 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             displayLink?.add(to: .main, forMode: .common)
         }
         displayLink?.isPaused = false
+    }
+
+    private func scheduleBackgroundDrive() {
+        guard !backgroundDriveScheduled else { return }
+        backgroundDriveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            backgroundDriveScheduled = false
+            guard let handle = runtimeHandle, !runtimePaused,
+                  !isApplicationActive, window != nil else { return }
+            whisker_view_drive_background(handle)
+        }
     }
 
     @objc private func driveFrame(_ link: CADisplayLink) {
@@ -473,7 +490,13 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
 
     @objc private func applicationWillResignActive() {
         isApplicationActive = false
-        pauseRuntime()
+        if window != nil {
+            displayLink?.invalidate()
+            displayLink = nil
+            requestFrame()
+        } else {
+            pauseRuntime()
+        }
     }
 
     private func pauseRuntime() {

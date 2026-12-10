@@ -14,7 +14,12 @@
 //! intercepts the redirect before the OS routes it. Android needs
 //! `Config::url_scheme` set in `whisker.rs` (`app.url_scheme("giga")`
 //! → register `giga://...` redirect URIs), which wires a matching
-//! `MainActivity` intent-filter — see `whisker-config`'s docs.
+//! `MainActivity` intent-filter — see `whisker-config`'s docs. An
+//! `ACTION_VIEW` filter a project plugin adds to `MainActivity` (for
+//! example an `https` App Link) also reaches the session. On Android a
+//! `redirect_url` with a fragment or user info can never match a
+//! callback, so the session completes immediately with
+//! [`AuthSessionResult::Error`].
 //!
 //! ## Usage
 //!
