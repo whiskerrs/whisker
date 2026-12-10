@@ -34,6 +34,7 @@ import rs.whisker.runtime.resource.HostResourceChannel
 import rs.whisker.runtime.resource.HostRasterSource
 import rs.whisker.runtime.resource.HostResourceService
 import rs.whisker.runtime.resource.HostResourceSnapshot
+import rs.whisker.runtime.scene.BackdropRegistry
 import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
@@ -106,6 +107,12 @@ class WhiskerView(context: Context) :
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
     private val backdropCaptureAncestors = ArrayList<View>()
+    private val backdropNodes = BackdropRegistry<HostNode, View> { ancestor, node ->
+        var current: View? = node.parent as? View
+        while (current != null && current !== ancestor) current = current.parent as? View
+        current === ancestor
+    }
+    private var invalidatingBackdrops = false
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
     private val pendingModuleEvents = PendingModuleEvents()
@@ -197,6 +204,23 @@ class WhiskerView(context: Context) :
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
         drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
+
+    internal fun updateBackdropNode(node: HostNode, active: Boolean) {
+        backdropNodes.update(node, active)
+    }
+
+    // A backdrop node bakes its ancestors' transform, alpha and scroll into its display list, so a
+    // property-only change on an ancestor (a route transition's translation) leaves it stale.
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        if (invalidatingBackdrops || backdropCaptureTarget != null || backdropNodes.isEmpty) return
+        invalidatingBackdrops = true
+        try {
+            backdropNodes.affectedBy(target).forEach(View::invalidate)
+        } finally {
+            invalidatingBackdrops = false
+        }
+    }
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
