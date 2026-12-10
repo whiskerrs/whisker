@@ -80,12 +80,18 @@ pub enum BrowserResult {
 /// is the OAuth redirect URI — see the module docs for scheme setup.
 /// `prefers_ephemeral` (iOS only) requests a private-browsing-style
 /// session that shares no cookies/state with the user's regular
-/// browsing (ignored on Android).
+/// browsing (ignored on Android). A `url` that is not an absolute HTTP(S)
+/// URL resolves immediately with [`AuthSessionResult::Error`].
 pub async fn open_auth_session_async(
     url: &str,
     redirect_url: &str,
     prefers_ephemeral: bool,
 ) -> AuthSessionResult {
+    // Refuse before subscribing: the native side never reports a URL it was
+    // not asked to open, so a later refusal would leave this future pending.
+    if let Err(error) = validate_browser_url(url) {
+        return AuthSessionResult::Error(error);
+    }
     let module = module!("WebBrowser");
     let (tx, rx) = futures_channel::oneshot::channel::<AuthSessionResult>();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -131,8 +137,13 @@ pub fn dismiss_auth_session() {
 
 /// Open `url` in a plain in-app browser (`SFSafariViewController` /
 /// Chrome Custom Tabs — no cookie sharing with `open_auth_session_async`
-/// on iOS) and wait for it to close.
+/// on iOS) and wait for it to close. A `url` that is not an absolute
+/// HTTP(S) URL resolves immediately with [`BrowserResult::Error`].
 pub async fn open_browser_async(url: &str) -> BrowserResult {
+    // Refuse before subscribing; see `open_auth_session_async`.
+    if let Err(error) = validate_browser_url(url) {
+        return BrowserResult::Error(error);
+    }
     let module = module!("WebBrowser");
     let (tx, rx) = futures_channel::oneshot::channel::<BrowserResult>();
     let tx = Arc::new(Mutex::new(Some(tx)));
@@ -159,6 +170,46 @@ pub async fn open_browser_async(url: &str) -> BrowserResult {
 /// with [`BrowserResult::Dismiss`].
 pub fn dismiss_browser() {
     let _ = module!("WebBrowser").invoke("dismissBrowser", vec![]);
+}
+
+const BROWSER_URL_ERROR: &str = "browser URL must be an absolute HTTP or HTTPS URL";
+
+/// Accepts only absolute HTTP(S) URLs with a non-empty host, so executable
+/// (`javascript:`), local (`file:`), and app-routing (`intent:`, custom)
+/// schemes never reach a system browser on any platform. Host characters are
+/// left to the browser, which keeps IDN and underscore host names usable.
+fn validate_browser_url(url: &str) -> Result<(), String> {
+    let invalid = || Err(BROWSER_URL_ERROR.to_string());
+    if url
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace() || character == '\\')
+    {
+        return invalid();
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return invalid();
+    };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return invalid();
+    }
+    let Some(rest) = rest.strip_prefix("//") else {
+        return invalid();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if host_and_port.starts_with('[') {
+        host_and_port
+            .split_once(']')
+            .map_or("", |(host, _)| &host[1..])
+    } else {
+        host_and_port.split(':').next().unwrap_or_default()
+    };
+    if host.is_empty() {
+        return invalid();
+    }
+    Ok(())
 }
 
 fn decode_auth_result(payload: WhiskerValue) -> AuthSessionResult {
@@ -244,5 +295,72 @@ mod tests {
         assert_eq!(decode_browser_result(cancel), BrowserResult::Cancel);
         let dismiss = WhiskerValue::map([("type", WhiskerValue::String("dismiss".into()))]);
         assert_eq!(decode_browser_result(dismiss), BrowserResult::Dismiss);
+    }
+
+    fn ready<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => panic!("future did not resolve synchronously"),
+        }
+    }
+
+    #[test]
+    fn open_browser_async_rejects_non_http_url_without_waiting() {
+        assert_eq!(
+            ready(open_browser_async("javascript:alert(1)")),
+            BrowserResult::Error(BROWSER_URL_ERROR.to_string())
+        );
+    }
+
+    #[test]
+    fn open_auth_session_async_rejects_non_http_url_without_waiting() {
+        assert_eq!(
+            ready(open_auth_session_async(
+                "file:///tmp/key",
+                "giga://oauth2redirect",
+                false
+            )),
+            AuthSessionResult::Error(BROWSER_URL_ERROR.to_string())
+        );
+    }
+
+    #[test]
+    fn browser_url_policy_rejects_executable_and_local_schemes() {
+        for value in [
+            "javascript:alert(1)",
+            "file:///tmp/key",
+            "data:text/html,hello",
+            "intent://example",
+            "custom://example",
+            "giga://oauth2redirect",
+            "https:",
+            "https:///path",
+            "//example",
+            " https://example",
+            "https://example\n",
+            "https://exa mple.com/",
+            "https:\\\\example.com",
+            "https://user@/",
+            "https://:443/",
+            "http://[]/",
+        ] {
+            assert!(validate_browser_url(value).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn browser_url_policy_accepts_http_urls_on_every_platform() {
+        for value in [
+            "https://example.com/path?q=1",
+            "HTTP://localhost:8080/",
+            "https://例え.jp/",
+            "https://my_host.example.com/",
+            "https://user@example.com:8443/#fragment",
+            "http://[::1]:8080/",
+        ] {
+            assert!(validate_browser_url(value).is_ok(), "{value:?}");
+        }
     }
 }

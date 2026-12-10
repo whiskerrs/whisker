@@ -510,6 +510,17 @@ application data directories and files use owner-only 0700 and 0600 permissions,
 respectively. Existing values are retained at their existing per-user location.
 Local-store is plaintext storage; use secure-store for secrets.
 
+## System-browser URL policy
+
+`open_browser_async` and `open_auth_session_async` accept only absolute
+HTTP(S) URLs with a non-empty host. The check runs in the shared Rust API before
+the native module is invoked, so every platform applies the same policy and a
+refused URL resolves immediately with `BrowserResult::Error` /
+`AuthSessionResult::Error` instead of waiting for a completion event. Host name
+characters are not restricted, so internationalized and underscore host names
+are accepted. Application callback schemes are not system-browser launch URLs
+and are not subject to this policy.
+
 ## Android deep links and authentication
 
 The generated Activity forwards an intent only when its action is ACTION_VIEW and
