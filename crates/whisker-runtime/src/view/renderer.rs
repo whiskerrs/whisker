@@ -165,6 +165,11 @@ pub trait DynRenderer {
         None
     }
 
+    /// Whether `handle` may parent element children.
+    fn accepts_element_children(&self, _handle: Element) -> bool {
+        false
+    }
+
     /// Set an object-valued attribute (`{obj[i].0: obj[i].1}` of doubles)
     /// — e.g. `<list>` `item-snap` {factor, offset}. Default no-op.
     fn set_attribute_object(&self, _handle: Element, _key: &str, _obj: &[(String, f64)]) {}
@@ -718,6 +723,12 @@ pub fn set_specified_style(handle: Element, style: &SpecifiedStyle) -> bool {
         |renderer| renderer.set_specified_style(handle, style),
         false,
     )
+}
+
+#[doc(hidden)]
+pub fn accepts_element_children(handle: Element) -> bool {
+    !is_phantom(handle)
+        && with_renderer(|renderer| renderer.accepts_element_children(handle), false)
 }
 
 #[doc(hidden)]

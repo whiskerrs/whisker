@@ -709,6 +709,7 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         .arg("CODE_SIGN_STYLE=Automatic")
         .arg("CODE_SIGN_IDENTITY=Apple Development")
         .current_dir(gen_dir);
+    quiet_unless_verbose(&mut cmd);
     crate::ui::mark_nested(&mut cmd);
     let status = archive_step
         .pipe_filtered(&mut cmd, is_xcodebuild_noise)
@@ -745,6 +746,7 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         .arg(signing.key_path)
         .args(["-authenticationKeyID", signing.key_id])
         .args(["-authenticationKeyIssuerID", signing.issuer_id]);
+    quiet_unless_verbose(&mut cmd);
     crate::ui::mark_nested(&mut cmd);
     let status = export_step
         .pipe_filtered(&mut cmd, is_xcodebuild_noise)
@@ -765,6 +767,14 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         )
     })?;
     Ok(ipa)
+}
+
+/// Limits `xcodebuild` to warnings and errors; a release archive otherwise
+/// prints every compile, link and sign command.
+fn quiet_unless_verbose(cmd: &mut Command) {
+    if !crate::ui::is_verbose() {
+        cmd.arg("-quiet");
+    }
 }
 
 /// The ExportOptions.plist for one export. Nothing secret in here —

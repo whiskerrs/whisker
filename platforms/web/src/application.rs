@@ -138,6 +138,7 @@ pub fn apply_hot_patch(
     unsafe {
         subsecond::apply_patch_with_callback(table, move |_| {
             let result = reflect_hot_patch(application, application_hash);
+            report_hot_patch(result.is_ok());
             if let Err(error) = result {
                 web_sys::console::error_1(&format!("Whisker Hot Reload: {error}").into());
             }
@@ -146,6 +147,20 @@ pub fn apply_hot_patch(
         .map_err(|error| WebError(format!("apply WebAssembly Hot Reload patch: {error}")))?;
     }
     Ok(())
+}
+
+/// Tells the development bootstrap, which draws the status badge, how a
+/// patch ended.
+#[cfg(feature = "hot-reload")]
+fn report_hot_patch(applied: bool) {
+    let name = if applied {
+        "whisker-hot-patch-applied"
+    } else {
+        "whisker-hot-patch-failed"
+    };
+    if let (Some(window), Ok(event)) = (web_sys::window(), web_sys::Event::new(name)) {
+        let _ = window.dispatch_event(&event);
+    }
 }
 
 #[cfg(feature = "hot-reload")]

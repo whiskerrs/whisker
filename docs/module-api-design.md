@@ -520,3 +520,27 @@ refused URL resolves immediately with `BrowserResult::Error` /
 characters are not restricted, so internationalized and underscore host names
 are accepted. Application callback schemes are not system-browser launch URLs
 and are not subject to this policy.
+
+## WebView navigation origins
+
+Navigation patterns match parsed scheme, host and effective port, never URL
+query or path text. `https://*.example.com` permits subdomains on the default
+HTTPS port, excluding the apex; add a separate apex rule when needed. Explicit
+ports constrain the origin. The default broad `https://*` and `http://*` rules
+allow any valid host and port for their scheme. Empty or malformed lists reject
+all HTTP(S) navigation on both platforms.
+
+Patterns with a path, query, fragment or a wildcard anywhere but the leading
+host label never match, and the native side logs a warning for each. Migrate
+older glob patterns to origins:
+
+| Before | After |
+|--------|-------|
+| `https://example.com/*` | `https://example.com` |
+| `https://*.example.com/*` | `https://*.example.com` plus `https://example.com` for the apex |
+| `http://localhost:8080/*` | `http://localhost:8080` |
+
+The `url` prop follows the same rules for HTTP(S) URLs, matched by their
+encoded form, so non-ASCII paths and hosts work. A rejected `url` emits
+`navigation` with the URL and loads nothing. Other schemes, such as `file:` or
+`about:blank`, are not gated by the list.

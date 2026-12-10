@@ -171,6 +171,32 @@ jobs:
         env:
           RUSTFLAGS: ""
 
+  webview-origin-policy-kotlin:
+    name: WebView origin policy (Kotlin)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/whisker-webview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/elements/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar
+      - run: java -jar build/origin-policy.jar tests
+
+  webview-origin-policy-swift:
+    name: WebView origin policy (Swift)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: packages/whisker-webview
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p build && swiftc -parse-as-library ios/Sources/WhiskerWebview/OriginPolicy.swift tests/OriginPolicyTest.swift -o build/origin-policy
+      - run: build/origin-policy tests
+
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
