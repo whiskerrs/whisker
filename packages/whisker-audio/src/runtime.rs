@@ -238,6 +238,20 @@ impl Player {
     }
 }
 
+/// Choose whether players keep sounding while the device is in
+/// silent mode, mirroring `playsInSilentMode` of Expo's
+/// `setAudioModeAsync`.
+///
+/// `true` (the default) uses the iOS `.playback` session category;
+/// `false` uses `.ambient`, which follows the Ring/Silent switch and
+/// mixes with other apps' audio, for interface sounds. It applies the
+/// next time a player starts. Android and Web have no silent switch
+/// and ignore it.
+pub fn set_plays_in_silent_mode(enabled: bool) {
+    let _ =
+        module!("WhiskerAudio").invoke("setPlaysInSilentMode", vec![WhiskerValue::Bool(enabled)]);
+}
+
 // Atomic so any thread that managed to construct a `Player` can
 // allocate; the dispatch path that consumes the id is main-thread-only.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -338,5 +352,30 @@ mod tests {
         runtime.shutdown();
         assert_eq!(*observations.borrow(), vec![true, false]);
         drop(player);
+    }
+
+    #[test]
+    fn set_plays_in_silent_mode_sends_the_flag() {
+        let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let log = calls.clone();
+        let host = ModuleHost::new(
+            move |_, method, args, _, _| {
+                log.borrow_mut().push((method.to_owned(), args.to_vec()));
+                true
+            },
+            |_, _, _| {},
+        );
+        runtime.enter(|| {
+            with_module_host(&host, || set_plays_in_silent_mode(false));
+        });
+        runtime.shutdown();
+        assert_eq!(
+            *calls.borrow(),
+            vec![(
+                "setPlaysInSilentMode".to_owned(),
+                vec![WhiskerValue::Bool(false)]
+            )]
+        );
     }
 }

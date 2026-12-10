@@ -113,6 +113,8 @@ class AudioModule : Module() {
                 if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             WhiskerValue.Null
         }
+        // Android has no silent switch; the ringer mode does not mute media playback.
+        Function("setPlaysInSilentMode") { _ -> WhiskerValue.Null }
         Function("release") { args ->
             args.getOrNull(0)?.asInt()?.let { id ->
                 tickRunnables.remove(id)?.let { positionTicker.removeCallbacks(it) }
