@@ -445,6 +445,8 @@ impl SurfaceRuntime {
                 #[cfg(test)]
                 style_resolution_count: std::cell::Cell::new(0),
                 #[cfg(test)]
+                full_restyle_count: std::cell::Cell::new(0),
+                #[cfg(test)]
                 motion_snapshot_count: std::cell::Cell::new(0),
             })),
         }
@@ -1410,6 +1412,8 @@ struct BindingState {
     #[cfg(test)]
     style_resolution_count: std::cell::Cell<usize>,
     #[cfg(test)]
+    full_restyle_count: std::cell::Cell<usize>,
+    #[cfg(test)]
     motion_snapshot_count: std::cell::Cell<usize>,
 }
 
@@ -2180,7 +2184,21 @@ impl BindingState {
         }
         let resolved =
             self.resolve_node_style(element, &entry.specified, parent_style, self.environment)?;
-        if let Some(node) = entry.node {
+        // An inherited pointer-events or cursor change reaches every
+        // descendant, but only input state differs: skip repainting,
+        // background reconciliation and paragraph compilation for them.
+        let input_only = !dirty_paths.contains(&element)
+            && entry.resolved.as_ref().is_some_and(|previous| {
+                resolved
+                    .computed()
+                    .differs_only_in_input(previous.computed())
+            });
+        if let (true, Some(node)) = (input_only, entry.node) {
+            surface.update_input_style(node, resolved.computed())?;
+        } else if let Some(node) = entry.node {
+            #[cfg(test)]
+            self.full_restyle_count
+                .set(self.full_restyle_count.get() + 1);
             surface.update_computed_style(node, resolved.computed())?;
             if entry.kind.receives_text_style() {
                 surface.set_text_style(node, resolved.computed())?;
@@ -2834,6 +2852,104 @@ mod layout_observer_tests {
             )
             .push(StyleProperty::Width, px(width))
             .push(StyleProperty::Height, px(height))
+    }
+
+    fn pointer_events(value: whisker_engine::whisker_style::PointerEventsValue) -> SpecifiedStyle {
+        absolute_box(100.0, 100.0).push(
+            StyleProperty::PointerEvents,
+            StyleValue::PointerEvents(value),
+        )
+    }
+
+    #[test]
+    fn hiding_a_branch_blocks_its_hits_without_restyling_its_subtree() {
+        use whisker_engine::whisker_protocol::{HitTestBehavior, InputPoint};
+        use whisker_engine::whisker_style::PointerEventsValue;
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(98).unwrap(),
+            StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
+        );
+        let mut runtime =
+            crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
+        let handles = Rc::new(RefCell::new(Vec::new()));
+        runtime
+            .mount({
+                let handles = Rc::clone(&handles);
+                move || {
+                    let root = create_element(ElementTag::View);
+                    set_specified_style(root, &absolute_box(320.0, 480.0));
+                    let wrapper = create_element(ElementTag::View);
+                    set_specified_style(wrapper, &pointer_events(PointerEventsValue::Auto));
+                    let button = create_element(ElementTag::View);
+                    set_specified_style(button, &absolute_box(60.0, 40.0));
+                    let label = create_element(ElementTag::View);
+                    set_specified_style(label, &absolute_box(20.0, 20.0));
+                    append_child(button, label);
+                    append_child(wrapper, button);
+                    append_child(root, wrapper);
+                    handles.borrow_mut().extend([root, wrapper, button, label]);
+                    root
+                }
+            })
+            .unwrap();
+        let [root, wrapper, _button, label] = handles.borrow()[..] else {
+            unreachable!()
+        };
+        runtime
+            .with_context(|| {
+                surface.drive_layout(
+                    LayoutSize::new(320.0, 480.0),
+                    1,
+                    &mut NoMeasurements,
+                    LayoutOptions::default(),
+                )
+            })
+            .unwrap();
+        let hit = |surface: &SurfaceRuntime| {
+            let state = surface.state.borrow();
+            let root_node = state.element(root).unwrap().node.unwrap();
+            state
+                .surface
+                .hit_test(root_node, InputPoint { x: 10.0, y: 10.0 })
+                .unwrap()
+        };
+        let button_node = surface.state.borrow().element(label).unwrap().node.unwrap();
+        assert_eq!(
+            hit(&surface),
+            Some(button_node),
+            "visible branch takes the hit"
+        );
+
+        surface.state.borrow().full_restyle_count.set(0);
+        with_installed_renderer(surface.renderer(), || {
+            set_specified_style(wrapper, &pointer_events(PointerEventsValue::None));
+        });
+        let root_node = surface.state.borrow().element(root).unwrap().node.unwrap();
+        assert_eq!(hit(&surface), Some(root_node), "hidden branch takes no hit");
+        {
+            let state = surface.state.borrow();
+            assert_eq!(
+                state.full_restyle_count.get(),
+                1,
+                "only the wrapper is restyled in full; descendants refresh input state only",
+            );
+            let node = state.element(label).unwrap().node.unwrap();
+            assert_eq!(
+                state.surface.node(node).unwrap().hit_test(),
+                Some(HitTestBehavior::None),
+                "descendants still inherit the hit-test value",
+            );
+        }
+
+        with_installed_renderer(surface.renderer(), || {
+            set_specified_style(wrapper, &pointer_events(PointerEventsValue::Auto));
+        });
+        assert_eq!(
+            hit(&surface),
+            Some(button_node),
+            "shown branch takes the hit again"
+        );
+        assert_eq!(surface.state.borrow().full_restyle_count.get(), 2);
     }
 
     #[test]

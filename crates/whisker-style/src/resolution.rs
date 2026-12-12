@@ -433,6 +433,21 @@ pub struct ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Returns whether `self` differs from `previous` at most in the inherited
+    /// cursor and pointer-events, so only input state needs refreshing.
+    pub fn differs_only_in_input(&self, previous: &Self) -> bool {
+        let inherited = self.inherited_text.changes_from(&previous.inherited_text);
+        (inherited.impacts().is_empty() || inherited.impacts() == PropertyImpactSet::INPUT)
+            && self.text_indent == previous.text_indent
+            && self.white_space == previous.white_space
+            && self.word_break == previous.word_break
+            && self.text_overflow == previous.text_overflow
+            && self.vertical_align == previous.vertical_align
+            && self.layout == previous.layout
+            && self.paint == previous.paint
+            && self.motion == previous.motion
+    }
+
     /// Returns the resolved pointing-device cursor.
     pub const fn cursor(&self) -> CursorValue {
         self.inherited_text.cursor()
