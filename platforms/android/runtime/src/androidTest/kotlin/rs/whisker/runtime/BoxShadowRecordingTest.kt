@@ -25,7 +25,7 @@ private class CountingCanvas : Canvas(Bitmap.createBitmap(20, 20, Bitmap.Config.
         return super.save()
     }
 
-    @Suppress("DEPRECATION")
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun clipPath(path: Path, op: Region.Op): Boolean {
         clips++
         return super.clipPath(path, op)

@@ -14,7 +14,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import rs.whisker.runtime.paint.HostBoxPaint
 import rs.whisker.runtime.paint.HostBoxShadow
+import rs.whisker.runtime.paint.applyBoxPaint
 import rs.whisker.runtime.scene.HostNode
 
 private class CountingView(context: Context) : View(context) {
@@ -79,5 +81,54 @@ class HostNodeRecordingTest {
         node.setWhiskerVisibility(false)
         node.record()
         assertEquals(1, child.draws)
+    }
+
+    @Test
+    fun plainContainerSkipsItsOwnDraw() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val node = HostNode(context, "view", null)
+            assertTrue(node.willNotDraw())
+        }
+    }
+
+    @Test
+    fun paintingNodeDrawsAgainAndFlipsBack() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val node = HostNode(context, "view", null)
+            node.boxShadows = listOf(HostBoxShadow(1f, 1f, 0f, 0f, Color.BLACK, inset = false))
+            assertFalse(node.willNotDraw())
+            node.boxShadows = emptyList()
+            assertTrue(node.willNotDraw())
+            node.background = android.graphics.drawable.ColorDrawable(Color.RED)
+            node.refreshWillNotDraw()
+            assertFalse(node.willNotDraw())
+            node.background = null
+            node.refreshWillNotDraw()
+            assertTrue(node.willNotDraw())
+        }
+    }
+
+    @Test
+    fun identicalPaintKeepsTheDrawableAndTransparentPaintRemovesIt() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val node = HostNode(context, "view", null)
+            val values = FloatArray(PACKED_SIZE)
+            values[0] = 1f
+            values[1] = 1f
+            values[4] = 1f
+            val paint = HostBoxPaint(values, Array(5) { "transparent" })
+            applyBoxPaint(node, paint, 20f, 20f, 1f)
+            val first = node.background
+            assertTrue(first != null)
+            applyBoxPaint(node, paint, 20f, 20f, 1f)
+            assertTrue(first === node.background)
+            val clear = HostBoxPaint(FloatArray(PACKED_SIZE), Array(5) { "transparent" })
+            applyBoxPaint(node, clear, 20f, 20f, 1f)
+            assertTrue(node.background == null)
+        }
+    }
+
+    private companion object {
+        const val PACKED_SIZE = 53
     }
 }
