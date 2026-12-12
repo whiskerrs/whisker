@@ -211,6 +211,22 @@ internal class HostNode(
         invalidate()
     }
 
+    /**
+     * Re-records this node when it crosses fully transparent: [draw] and
+     * [dispatchDraw] record nothing at alpha 0, and an alpha-only change does
+     * not dirty the display list on its own.
+     */
+    override fun setAlpha(alpha: Float) {
+        val wasTransparent = this.alpha == 0f
+        super.setAlpha(alpha)
+        if (wasTransparent != (alpha == 0f)) invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (alpha == 0f) return
+        super.dispatchDraw(canvas)
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (!whiskerVisible) return false
         return when (hitTestBehavior) {
@@ -383,6 +399,7 @@ internal class HostNode(
         root?.drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
     override fun draw(canvas: Canvas) {
+        if (alpha == 0f) return
         if (
             !needsCanvasTransformFallback &&
             (!needsSoftwareCanvasTransform || canvas.isHardwareAccelerated)
