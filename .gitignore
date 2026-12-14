@@ -36,6 +36,7 @@ platforms/android/local.properties
 platforms/android/.idea/
 platforms/android/**/build/
 platforms/android/**/.cxx/
+platforms/android/**/.kotlin/
 platforms/ios/.build/
 platforms/ios/.swiftpm/
 
