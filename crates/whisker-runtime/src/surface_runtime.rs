@@ -23,8 +23,8 @@ use whisker_engine::whisker_layout::LayoutSize;
 use whisker_engine::whisker_protocol::{
     Accessibility, BoxPaint, ElementRegistration, ElementSchema, ElementTypeId, ElementValueKind,
     HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError, InputPoint, LayoutRect,
-    MeasurementReady, NodeId, PaintColor, PointerInput, ResourceCommand, ResourceEvent, ResourceId,
-    ResourceMessageError, SurfaceId,
+    MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput, ResourceCommand, ResourceEvent,
+    ResourceId, ResourceMessageError, SurfaceId,
 };
 #[cfg(test)]
 use whisker_engine::whisker_style::ComputedTransformFunction;
@@ -46,7 +46,12 @@ mod module_measurement;
 #[cfg(test)]
 mod frame_applied_tests;
 
+#[cfg(test)]
+mod leaf_style_tests;
+
 const MAX_LIST_LAYOUT_PASSES: usize = 4;
+
+type LeafStyleUpdate = (Element, NodeId, ResolvedNodeStyle);
 
 /// A mutation emitted by `render!` that could not enter the retained surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -2122,6 +2127,14 @@ impl BindingState {
                 current = self.elements.get(&element).and_then(|entry| entry.parent);
             }
         }
+        if let Some(updates) = self.leaf_style_updates(&roots, &dirty_paths)? {
+            for (element, node, resolved) in updates {
+                self.surface
+                    .update_computed_style(node, resolved.computed())?;
+                self.element_mut(element)?.resolved = Some(resolved);
+            }
+            return Ok(());
+        }
         #[cfg(test)]
         {
             self.surface_snapshot_count += 1;
@@ -2160,6 +2173,78 @@ impl BindingState {
         }
         self.enqueue_automatic_commands(resource_commands);
         Ok(())
+    }
+
+    /// Resolves `roots` whose new style only changes their own retained
+    /// node's paint, or returns `None` when any root needs the snapshot path.
+    ///
+    /// The checks rule out every error `SurfaceEngine::update_computed_style`
+    /// can return, so the caller applies the batch in place without losing
+    /// all-or-nothing semantics.
+    fn leaf_style_updates(
+        &self,
+        roots: &[Element],
+        dirty_paths: &FxHashSet<Element>,
+    ) -> Result<Option<Vec<LeafStyleUpdate>>, RuntimeBindingError> {
+        if self.surface.scene().has_prepared_frame() {
+            return Ok(None);
+        }
+        let mut updates = Vec::with_capacity(roots.len());
+        for &element in roots {
+            let entry = self.element(element)?;
+            let (Some(node), Some(previous)) = (entry.node, entry.resolved.as_ref()) else {
+                return Ok(None);
+            };
+            let Some(retained) = self.surface.node(node) else {
+                return Ok(None);
+            };
+            if entry.kind.is_raw_text()
+                || entry.kind.is_rich_text()
+                || entry.kind.receives_text_style()
+                || entry.text.is_some()
+                || has_active_transition(entry)
+                || !entry.animations.is_empty()
+                || entry.layout_transitions.is_some()
+                || entry.children.iter().any(|child| dirty_paths.contains(child))
+                // Radial layers are canonicalized against the box paint.
+                || retained
+                    .background_layers()
+                    .iter()
+                    .any(|layer| matches!(layer.image, PaintImage::RadialGradient { .. }))
+            {
+                return Ok(None);
+            }
+            let parent_style = entry
+                .parent
+                .and_then(|parent| self.elements.get(&parent))
+                .and_then(|parent| parent.resolved.as_ref())
+                .map(ResolvedNodeStyle::inherited_for_children);
+            let resolved =
+                self.resolve_node_style(element, &entry.specified, parent_style, self.environment)?;
+            let (before, after) = (previous.computed(), resolved.computed());
+            if previous.inherited_for_children() != resolved.inherited_for_children()
+                || before.paint().background_images != after.paint().background_images
+                || before.paint().background_layers != after.paint().background_layers
+                || self.surface.layout_tree().style(node) != Some(after.layout())
+            {
+                return Ok(None);
+            }
+            if let Some(geometry) = self
+                .surface
+                .last_layout()
+                .and_then(|layout| layout.get(node))
+                && lower_transform(
+                    &lower_paint(after.paint(), after.layout()).transform,
+                    geometry.border_box.width,
+                    geometry.border_box.height,
+                )
+                .is_none()
+            {
+                return Ok(None);
+            }
+            updates.push((element, node, resolved));
+        }
+        Ok(Some(updates))
     }
 
     #[allow(clippy::too_many_arguments)]
