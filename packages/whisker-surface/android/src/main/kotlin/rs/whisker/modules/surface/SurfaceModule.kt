@@ -55,6 +55,14 @@ class WhiskerSurfaceView(context: Context) :
         return view
     }
 
+    // A SurfaceView that is 0x0 when its window comes back never asks for a surface again, so it
+    // waits out a zero size as GONE, set before measuring so it is laid out at full size once VISIBLE.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val empty = MeasureSpec.getSize(widthMeasureSpec) == 0 || MeasureSpec.getSize(heightMeasureSpec) == 0
+        (target as? SurfaceView)?.visibility = if (empty) GONE else VISIBLE
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         surface = holder.surface
         requestFrame()

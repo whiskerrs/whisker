@@ -25,6 +25,9 @@ android {
             kotlin.srcDirs("android/src/main/kotlin")
             manifest.srcFile("android/src/main/AndroidManifest.xml")
         }
+        getByName("test") {
+            kotlin.srcDirs("android/src/test/kotlin")
+        }
     }
 }
 
@@ -40,4 +43,5 @@ dependencies {
     implementation("rs.whisker:whisker-module-android:0.1.21")
     ksp("rs.whisker:ksp:0.1.21")
     implementation("androidx.browser:browser:1.8.0")
+    testImplementation("junit:junit:4.13.2")
 }

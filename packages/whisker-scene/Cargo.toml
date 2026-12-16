@@ -1,6 +1,6 @@
 [package]
 name = "whisker-scene"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ description = "A 3D scene graph for Whisker, written as components and drawn wit
 readme = "../../README.md"
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.3" }
-whisker-surface = { path = "../whisker-surface", version = "0.1.2" }
+whisker = { path = "../../crates/whisker", version = "0.19.4" }
+whisker-surface = { path = "../whisker-surface", version = "0.1.3" }
 whisker-wgpu = { path = "../whisker-wgpu", version = "0.1.2" }
 glam = "0.30"
 bytemuck = { version = "1.25", features = ["derive"] }

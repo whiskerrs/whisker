@@ -11,6 +11,9 @@ pub mod hot_reload;
 pub mod log_capture;
 
 #[cfg(feature = "hot-reload")]
+mod status;
+
+#[cfg(feature = "hot-reload")]
 mod trace;
 
 #[cfg(feature = "hot-reload")]
@@ -21,3 +24,6 @@ pub use hot_reload::{
 
 #[cfg(feature = "hot-reload")]
 pub use log_capture::start_log_capture;
+
+#[cfg(feature = "hot-reload")]
+pub use status::{DevLink, DevStatus, DevStatusWatch, dev_status, watch_dev_status};

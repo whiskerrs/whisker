@@ -142,7 +142,25 @@ public class WhiskerAppContext internal constructor() {
         private val deepLinkListeners: CopyOnWriteArrayList<DeepLinkListener> =
             CopyOnWriteArrayList()
 
-        /** Called by the generated Activity for cold-start and `onNewIntent` deep links. */
+        /**
+         * Called by the generated Activity for cold-start and `onNewIntent`
+         * deep links. Forwards [intent]'s data only when it is an
+         * `ACTION_VIEW` intent that resolves, among this package's declared
+         * intent filters, to [activity] itself. See [DeepLinkPolicy].
+         */
+        @JvmStatic
+        public fun dispatchDeepLink(activity: android.app.Activity, intent: android.content.Intent) {
+            val data = intent.data ?: return
+            if (intent.action != DeepLinkPolicy.ACTION_VIEW) return
+            val probe = android.content.Intent(DeepLinkPolicy.ACTION_VIEW, data).setPackage(activity.packageName)
+            @Suppress("DEPRECATION")
+            val handlers = activity.packageManager
+                .queryIntentActivities(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                .flatMap { info -> listOfNotNull(info.activityInfo?.name, info.activityInfo?.targetActivity) }
+            if (!DeepLinkPolicy.accepts(intent.action, intent.dataString, activity.componentName.className, handlers)) return
+            intent.dataString?.let(::dispatchDeepLink)
+        }
+
         @JvmStatic
         public fun dispatchDeepLink(url: String) {
             for (l in deepLinkListeners) l.onDeepLink(url)

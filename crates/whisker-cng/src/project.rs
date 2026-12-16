@@ -28,6 +28,19 @@ pub fn generate_with_selection(
     targets: &[GenerationTarget],
     selection: &crate::CargoSelection,
 ) -> Result<GenerationReport> {
+    generate_with_runner(manifest_path, targets, selection, &mut |command| {
+        command.status()
+    })
+}
+
+/// [`generate_with_selection`], handing the generator's command to `run` so
+/// the caller decides where its output goes.
+pub fn generate_with_runner(
+    manifest_path: &Path,
+    targets: &[GenerationTarget],
+    selection: &crate::CargoSelection,
+    run: &mut dyn FnMut(&mut Command) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<GenerationReport> {
     anyhow::ensure!(
         selection.target.is_none() || targets.len() == 1,
         "--cargo-target requires exactly one generation platform"
@@ -168,9 +181,7 @@ pub fn generate_with_selection(
     for target in targets {
         command.arg("--target").arg(target.as_str());
     }
-    let status = command
-        .status()
-        .context("execute Whisker project generator")?;
+    let status = run(&mut command).context("execute Whisker project generator")?;
     ensure!(
         status.success(),
         "Whisker project generation failed ({status})"
