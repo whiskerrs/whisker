@@ -488,6 +488,10 @@ impl DevServer {
     pub async fn run(mut self) -> Result<()> {
         let started_at = std::time::Instant::now();
         whisker_build::ui::debug(format!("mode={:?}", self.config.hot_patch_mode));
+        COMMANDS_ATTACHED.store(
+            self.commands.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
 
         // Builder + Installer are wired before the socket so no
         // dev-server chatter lands between the "whisker run" and
@@ -866,12 +870,20 @@ fn parked_command_receiver() -> tokio::sync::mpsc::UnboundedReceiver<DevCommand>
     rx
 }
 
+/// Whether the running [`DevServer`] can receive [`DevCommand::FullReload`].
+static COMMANDS_ATTACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Report "this change needs a Full Reload" without running one.
-/// Prints the reason + the `R` hint to the terminal and emits
+/// Prints the reason and how to start one, and emits
 /// [`Event::FullReloadRequired`] so the TUI can keep a persistent
 /// banner up until the user acts.
 fn prompt_full_reload(on_event: &Option<Arc<dyn Fn(Event) + Send + Sync>>, reason: &str) {
-    whisker_build::ui::warn(format!("{reason} — press R to Full Reload"));
+    let hint = if COMMANDS_ATTACHED.load(std::sync::atomic::Ordering::Relaxed) {
+        "press R to Full Reload"
+    } else {
+        "restart `whisker run` to rebuild and relaunch"
+    };
+    whisker_build::ui::warn(format!("{reason} — {hint}"));
     emit(
         on_event,
         Event::FullReloadRequired {

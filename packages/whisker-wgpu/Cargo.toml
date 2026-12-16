@@ -1,6 +1,6 @@
 [package]
 name = "whisker-wgpu"
-version = "0.1.0"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,9 +10,10 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "Draw into Whisker surfaces with wgpu, sharing one device across the app."
+readme = "../../README.md"
 
 [dependencies]
-whisker-surface = { path = "../whisker-surface", version = "0.1.0" }
+whisker-surface = { path = "../whisker-surface", version = "0.1.2" }
 wgpu = "30.0.1"
 raw-window-handle = "0.6"
 

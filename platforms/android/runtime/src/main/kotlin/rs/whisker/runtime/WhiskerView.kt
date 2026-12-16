@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.view.ViewCompat
@@ -33,6 +34,7 @@ import rs.whisker.runtime.resource.HostResourceChannel
 import rs.whisker.runtime.resource.HostRasterSource
 import rs.whisker.runtime.resource.HostResourceService
 import rs.whisker.runtime.resource.HostResourceSnapshot
+import rs.whisker.runtime.scene.BackdropRegistry
 import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
@@ -41,12 +43,16 @@ import rs.whisker.runtime.scene.HostSceneOperation
 private const val HOST_APPLY_ACCEPTED = MobileAbi.APPLY_ACCEPTED
 private const val HOST_APPLY_REJECTED = MobileAbi.APPLY_REJECTED
 
+/** Logical pixels one mouse wheel notch moves. */
+private const val WHEEL_STEP = 48f
+
 private class ScrollOffsetBatch(val nodes: LongArray, val offsets: FloatArray)
 
 /** The single Android View that owns a Whisker runtime and its native scene. */
 class WhiskerView(context: Context) :
     WhiskerContainerView(context),
     Choreographer.FrameCallback,
+    WhiskerFrameHost,
     WhiskerRuntimeOwner {
     override val runtimeContext: Context
         get() = context
@@ -63,7 +69,16 @@ class WhiskerView(context: Context) :
     }
     private var frameScheduled = false
     private var windowVisible = true
+    private var viewFrames = LinkedHashSet<WhiskerUI<*>>()
+    private var runningViewFrames = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var backgroundDriveScheduled = false
+    private val backgroundDrive = Runnable {
+        backgroundDriveScheduled = false
+        if (nativeHandle != 0L && !runtimePaused && isAttachedToWindow && !windowVisible) {
+            nativeDriveBackground(nativeHandle)
+        }
+    }
     private val elements = WhiskerElementRegistry.newBindings()
     private val measurements = HostMeasurementProvider(context, elements)
     private val bootstrap = HostElementBootstrap(elements)
@@ -92,6 +107,12 @@ class WhiskerView(context: Context) :
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
     private val backdropCaptureAncestors = ArrayList<View>()
+    private val backdropNodes = BackdropRegistry<HostNode, View> { ancestor, node ->
+        var current: View? = node.parent as? View
+        while (current != null && current !== ancestor) current = current.parent as? View
+        current === ancestor
+    }
+    private var invalidatingBackdrops = false
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
     private val pendingModuleEvents = PendingModuleEvents()
@@ -184,6 +205,23 @@ class WhiskerView(context: Context) :
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
         drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
+    internal fun updateBackdropNode(node: HostNode, active: Boolean) {
+        backdropNodes.update(node, active)
+    }
+
+    // A backdrop node bakes its ancestors' transform, alpha and scroll into its display list, so a
+    // property-only change on an ancestor (a route transition's translation) leaves it stale.
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        if (invalidatingBackdrops || backdropCaptureTarget != null || backdropNodes.isEmpty) return
+        invalidatingBackdrops = true
+        try {
+            backdropNodes.affectedBy(target).forEach(View::invalidate)
+        } finally {
+            invalidatingBackdrops = false
+        }
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (backdropCaptureTarget == null && continuousEventFlushPending) {
@@ -246,6 +284,7 @@ class WhiskerView(context: Context) :
         frameScheduled = false
         continuousEventFlushPending = false
         choreographer.removeFrameCallback(this)
+        cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
         pendingContinuousEvents.clear()
         WhiskerAppContext.popRuntimeOwner(this)
@@ -303,9 +342,11 @@ class WhiskerView(context: Context) :
         frameScheduled = false
         continuousEventFlushPending = false
         choreographer.removeFrameCallback(this)
+        cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
         mainHandler.removeCallbacks(moduleEventFlush)
         scene.clear()
+        viewFrames.clear()
         pendingContinuousEvents.clear()
         pendingModuleEvents.clear()
         WhiskerAppContext.popRuntimeOwner(this)
@@ -315,6 +356,7 @@ class WhiskerView(context: Context) :
         super.onWindowVisibilityChanged(visibility)
         windowVisible = visibility == View.VISIBLE
         if (windowVisible) {
+            cancelBackgroundDrive()
             mountWhenSized()
             requestFrameFromNative()
         } else {
@@ -323,7 +365,13 @@ class WhiskerView(context: Context) :
             choreographer.removeFrameCallback(this)
             mainHandler.removeCallbacks(continuousEventFlush)
             pendingContinuousEvents.clear()
+            requestFrameFromNative()
         }
+    }
+
+    private fun cancelBackgroundDrive() {
+        mainHandler.removeCallbacks(backgroundDrive)
+        backgroundDriveScheduled = false
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -333,9 +381,35 @@ class WhiskerView(context: Context) :
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL && dispatchWheel(event)) return true
         val childConsumed = super.dispatchGenericMotionEvent(event)
         val runtimeConsumed = dispatchPointerInput(event)
         return childConsumed || runtimeConsumed
+    }
+
+    /** Returns whether a catching listener took the wheel, which keeps it from native scroll views. */
+    private fun dispatchWheel(event: MotionEvent): Boolean {
+        val handle = nativeHandle
+        if (handle == 0L) return false
+        val deltaX = event.getAxisValue(MotionEvent.AXIS_HSCROLL) * WHEEL_STEP
+        val deltaY = -event.getAxisValue(MotionEvent.AXIS_VSCROLL) * WHEEL_STEP
+        if (deltaX == 0f && deltaY == 0f) return false
+        val ctrlKey = (event.metaState and KeyEvent.META_CTRL_ON) != 0
+        val scroller = if (ctrlKey) null else scene.wheelScroller(this, event.rawX, event.rawY, deltaX, deltaY)
+        val density = resources.displayMetrics.density
+        val scrollBatch = takeScrollOffsets()
+        return nativeDispatchWheel(
+            handle,
+            event.eventTime.toDouble(),
+            event.x / density,
+            event.y / density,
+            deltaX.toDouble(),
+            deltaY.toDouble(),
+            ctrlKey,
+            scroller ?: 0L,
+            scrollBatch?.nodes ?: emptyScrollNodes,
+            scrollBatch?.offsets ?: emptyScrollOffsets,
+        )
     }
 
     private fun dispatchPointerInput(event: MotionEvent): Boolean {
@@ -391,11 +465,24 @@ class WhiskerView(context: Context) :
 
     /** Called from Rust through JNI. Safe even when the wake originates off-main. */
     fun requestFrameFromNative() {
-        if (!isAttachedToWindow || !windowVisible || nativeHandle == 0L) return
-        if (!isLaidOut || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { requestFrameFromNative() }
+            return
+        }
+        if (!isAttachedToWindow || runtimePaused || nativeHandle == 0L) return
+        if (!windowVisible) {
+            if (!backgroundDriveScheduled) {
+                backgroundDriveScheduled = true
+                mainHandler.post(backgroundDrive)
+            }
+            return
+        }
+        if (!isLaidOut) {
             post { requestFrameFromNative() }
             return
         }
+        // The tick that follows the View frames picks up anything they wake.
+        if (runningViewFrames) return
         if (!frameScheduled) {
             frameScheduled = true
             choreographer.postFrameCallback(this)
@@ -409,6 +496,7 @@ class WhiskerView(context: Context) :
             mountWhenSized()
             return
         }
+        runViewFrames(frameTimeNanos)
         // Queued module events (such as the first safe-area insets) must land before this frame lays out.
         moduleEventFlush.run()
         val density = resources.displayMetrics.density
@@ -420,7 +508,24 @@ class WhiskerView(context: Context) :
             density,
         )
         measurements.endFrame()
-        if (!idle) requestFrameFromNative()
+        if (!idle || viewFrames.isNotEmpty()) requestFrameFromNative()
+    }
+
+    override fun requestViewFrame(view: WhiskerUI<*>) {
+        viewFrames.add(view)
+        requestFrameFromNative()
+    }
+
+    private fun runViewFrames(frameTimeNanos: Long) {
+        if (viewFrames.isEmpty()) return
+        val due = viewFrames
+        viewFrames = LinkedHashSet()
+        runningViewFrames = true
+        try {
+            due.forEach { it.runWhiskerFrame(frameTimeNanos) }
+        } finally {
+            runningViewFrames = false
+        }
     }
 
     fun beginBootstrapFromNative() = bootstrap.begin()
@@ -746,6 +851,7 @@ class WhiskerView(context: Context) :
         scale: Float,
     ): Boolean
     private external fun nativePause(handle: Long): Boolean
+    private external fun nativeDriveBackground(handle: Long)
     private external fun nativeResume(handle: Long): Boolean
     private external fun nativeDestroy(handle: Long)
     private external fun nativeDispatchEvent(
@@ -765,6 +871,18 @@ class WhiskerView(context: Context) :
         y: Float,
         buttons: Int,
         changedButton: Int,
+        scrollNodes: LongArray,
+        scrollOffsets: FloatArray,
+    ): Boolean
+    private external fun nativeDispatchWheel(
+        handle: Long,
+        timestampMs: Double,
+        x: Float,
+        y: Float,
+        deltaX: Double,
+        deltaY: Double,
+        ctrlKey: Boolean,
+        scroller: Long,
         scrollNodes: LongArray,
         scrollOffsets: FloatArray,
     ): Boolean

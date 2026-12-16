@@ -60,11 +60,13 @@ const FRAMEWORK_NAME: &str = "WhiskerDriver";
 const BRIDGE_EXPORTS: &[&str] = &[
     "_whisker_view_create",
     "_whisker_view_tick",
+    "_whisker_view_drive_background",
     "_whisker_view_pause",
     "_whisker_view_resume",
     "_whisker_view_destroy",
     "_whisker_view_dispatch_event",
     "_whisker_view_dispatch_pointer",
+    "_whisker_view_dispatch_wheel",
     "_whisker_view_dispatch_module_event",
     "_whisker_view_dispatch_resource_event",
     "_whisker_aslr_anchor",
@@ -80,8 +82,8 @@ const BRIDGE_EXPORTS: &[&str] = &[
 /// `--release` is always set regardless of `capture` — iOS dev's
 /// hot reload capture wants the same optimised codegen prod ships. The
 /// only thing that changes when `capture` is `Some` is the env-var
-/// envelope (RUSTC_WORKSPACE_WRAPPER, the linker shim, save-temps,
-/// debug-assertions, export-dynamic) — see [`crate::capture_env_vars`].
+/// envelope (RUSTC_WORKSPACE_WRAPPER, the linker shim, debug-assertions,
+/// export-dynamic) — see [`crate::capture_env_vars`].
 fn cargo_build_ios_dylib(
     workspace_root: &Path,
     package: &str,
@@ -127,6 +129,9 @@ fn cargo_build_ios_dylib(
         cmd.arg(format!("-Clink-arg=-Wl,-exported_symbol,{sym}"));
     }
     cmd.args(strip_link_args(hot_reload));
+    if hot_reload {
+        cmd.arg(crate::capture::SAVE_TEMPS);
+    }
     if let Some(c) = capture {
         std::fs::create_dir_all(&c.rustc_cache_dir)
             .with_context(|| format!("create rustc cache dir {}", c.rustc_cache_dir.display()))?;
@@ -270,6 +275,9 @@ pub struct XcodeRunScriptInputs<'a> {
     /// dylib carries the dev-runtime WebSocket client; direct `xcodebuild` invocations
     /// leaves this empty for prod.
     pub features: &'a [String],
+    /// Hot reload capture envelope; `None` when the caller's environment
+    /// already carries it (xcodebuild's Build Phase) or the build is plain.
+    pub capture: Option<&'a CaptureShims>,
 }
 
 /// Cross-compile + framework-wrap path for the Xcode Run Script
@@ -304,7 +312,7 @@ pub fn build_framework_for_xcode_run_script(
             inputs.package,
             triple,
             inputs.features,
-            None,
+            inputs.capture,
             &s,
         )?;
         s.done("");
@@ -706,6 +714,7 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         .arg("CODE_SIGN_STYLE=Automatic")
         .arg("CODE_SIGN_IDENTITY=Apple Development")
         .current_dir(gen_dir);
+    quiet_unless_verbose(&mut cmd);
     crate::ui::mark_nested(&mut cmd);
     let status = archive_step
         .pipe_filtered(&mut cmd, is_xcodebuild_noise)
@@ -742,6 +751,7 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         .arg(signing.key_path)
         .args(["-authenticationKeyID", signing.key_id])
         .args(["-authenticationKeyIssuerID", signing.issuer_id]);
+    quiet_unless_verbose(&mut cmd);
     crate::ui::mark_nested(&mut cmd);
     let status = export_step
         .pipe_filtered(&mut cmd, is_xcodebuild_noise)
@@ -762,6 +772,14 @@ pub fn archive_and_export(inputs: &IosReleaseInputs<'_>) -> Result<PathBuf> {
         )
     })?;
     Ok(ipa)
+}
+
+/// Limits `xcodebuild` to warnings and errors; a release archive otherwise
+/// prints every compile, link and sign command.
+fn quiet_unless_verbose(cmd: &mut Command) {
+    if !crate::ui::is_verbose() {
+        cmd.arg("-quiet");
+    }
 }
 
 /// The ExportOptions.plist for one export. Nothing secret in here —
