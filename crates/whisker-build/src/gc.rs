@@ -11,6 +11,11 @@
 //! Only the cross-compilation directories whisker builds into are swept;
 //! `target/<profile>` also serves `cargo test` / `clippy` and is left alone.
 //! Set `WHISKER_NO_GC=1` to skip the sweep.
+//!
+//! **Interim.** This stands in for Cargo's own build-dir garbage collection
+//! (rust-lang/cargo#17889, per-unit GC; rust-lang/cargo#17524, `-Zgc`) and
+//! should be removed once that is stable. It only understands the classic flat
+//! layout and skips any directory in Cargo's new build-dir layout.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -104,6 +109,13 @@ fn try_record_and_sweep(scope: &BuildScope<'_>, messages: &[String]) -> Result<(
     let manifest_dir = manifest_dir(&target_dir, scope.triple, scope.profile_dir);
     write_manifest(&manifest_dir, &manifest)?;
 
+    if !is_classic_layout(&profile_dir) {
+        crate::ui::debug(format!(
+            "{} uses an unrecognized build layout; cleanup skipped",
+            profile_dir.display()
+        ));
+        return Ok(());
+    }
     let Some(_lock) = CargoLock::try_acquire(&profile_dir)? else {
         crate::ui::debug(format!(
             "{} is busy; cleanup deferred",
@@ -142,7 +154,7 @@ pub fn sweep_target_dir(workspace_root: &Path) -> Result<SweepStats> {
             let profile_dir = target_dir
                 .join(triple.file_name())
                 .join(profile.file_name());
-            if !profile_dir.is_dir() {
+            if !is_classic_layout(&profile_dir) {
                 continue;
             }
             let Some(_lock) = CargoLock::try_acquire(&profile_dir)? else {
@@ -580,10 +592,22 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// Whether `profile_dir` uses the classic flat layout (`deps/`, `build/` and
+/// `.fingerprint/` holding `<name>-<hash>` entries) that the sweep understands.
+/// Cargo's new build-dir layout nests units as `<package>/<hash>` and has no
+/// `deps/`; anything else is left alone.
+fn is_classic_layout(profile_dir: &Path) -> bool {
+    profile_dir.join("deps").is_dir() && profile_dir.join(".fingerprint").is_dir()
+}
+
 /// Exclusive hold on cargo's own build-directory lock, so a sweep never runs
 /// while cargo builds into the same directory.
-struct CargoLock(std::fs::File);
+///
+/// Windows has no `flock`, so there the lock is never granted and the sweep is
+/// always deferred.
+struct CargoLock(#[cfg(unix)] std::fs::File);
 
+#[cfg(unix)]
 impl CargoLock {
     fn try_acquire(profile_dir: &Path) -> Result<Option<Self>> {
         use std::os::fd::AsRawFd;
@@ -605,6 +629,14 @@ impl CargoLock {
     }
 }
 
+#[cfg(not(unix))]
+impl CargoLock {
+    fn try_acquire(_profile_dir: &Path) -> Result<Option<Self>> {
+        Ok(None)
+    }
+}
+
+#[cfg(unix)]
 impl Drop for CargoLock {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;

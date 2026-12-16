@@ -333,6 +333,12 @@ concurrent builds. `target/<profile>`, which also serves `cargo test` and
 also drops the workspace's `target/.whisker/`), and `WHISKER_NO_GC=1` turns the
 automatic sweep off.
 
+This sweep is interim: it stands in for Cargo's own build-dir garbage
+collection ([rust-lang/cargo#17889](https://github.com/rust-lang/cargo/issues/17889))
+and should be removed once that is stable. It only understands the classic
+flat layout and skips a directory in Cargo's new build-dir layout. On Windows,
+where the `.cargo-lock` cannot be taken, the sweep is always deferred.
+
 The tooling has a different lifetime from the shipped UI runtime:
 
 | Tooling crate | Responsibility |
