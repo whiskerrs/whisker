@@ -139,8 +139,8 @@ impl WhiskerModule for AudioModule {
                     player.audio.set_loop(looping);
                 })
             })
-            // The Web has no silent switch to follow.
-            .function("setPlaysInSilentMode", |_, _| WhiskerValue::Null)
+            // Browsers expose neither a silent switch nor audio focus.
+            .function("setAudioMode", |_, _| WhiskerValue::Null)
             .function("release", move |args, _| {
                 let id = match id_argument(args, "release") {
                     Ok(id) => id,

@@ -238,18 +238,192 @@ impl Player {
     }
 }
 
-/// Choose whether players keep sounding while the device is in
-/// silent mode, mirroring `playsInSilentMode` of Expo's
-/// `setAudioModeAsync`.
+/// How the app's audio session treats the silent switch and other
+/// apps' audio, passed to [`set_audio_mode`]
 ///
-/// `true` (the default) uses the iOS `.playback` session category;
-/// `false` uses `.ambient`, which follows the Ring/Silent switch and
-/// mixes with other apps' audio, for interface sounds. It applies the
-/// next time a player starts. Android and Web have no silent switch
-/// and ignore it.
-pub fn set_plays_in_silent_mode(enabled: bool) {
-    let _ =
-        module!("WhiskerAudio").invoke("setPlaysInSilentMode", vec![WhiskerValue::Bool(enabled)]);
+/// This is an app-wide setting, not a per-[`Player`] one: every player
+/// in the process shares one audio session. It mirrors the
+/// `playsInSilentMode` and `interruptionMode` options of Expo's
+/// `setAudioModeAsync`, but the [`Default`] keeps Whisker's existing
+/// behavior (`plays_in_silent_mode: true` with
+/// [`InterruptionMode::DoNotMix`]) where Expo defaults to
+/// `mixWithOthers`.
+///
+/// On iOS the two fields select the session category:
+///
+/// | `plays_in_silent_mode` | `interruption_mode` | category |
+/// |---|---|---|
+/// | `false` | [`MixWithOthers`](InterruptionMode::MixWithOthers) | `.ambient` |
+/// | `false` | [`DoNotMix`](InterruptionMode::DoNotMix) | `.soloAmbient` |
+/// | `false` | [`DuckOthers`](InterruptionMode::DuckOthers) | rejected, see [`AudioModeError`] |
+/// | `true` | [`MixWithOthers`](InterruptionMode::MixWithOthers) | `.playback` + `.mixWithOthers` |
+/// | `true` | [`DuckOthers`](InterruptionMode::DuckOthers) | `.playback` + `.duckOthers` |
+/// | `true` | [`DoNotMix`](InterruptionMode::DoNotMix) | `.playback` |
+///
+/// # Example
+///
+/// ```rust
+/// use whisker_audio::{AudioMode, InterruptionMode};
+///
+/// // Interface sounds: muted by the silent switch, mixed with music
+/// // that another app is playing.
+/// let mode = AudioMode {
+///     plays_in_silent_mode: false,
+///     interruption_mode: InterruptionMode::MixWithOthers,
+/// };
+/// assert!(mode.validate().is_ok());
+/// ```
+///
+/// # Trade-off
+///
+/// A session that follows the silent switch (`plays_in_silent_mode:
+/// false`) also stops when the screen locks, even if the app sets
+/// `enable_background_playback` in its `WhiskerAudio` plugin config.
+/// Keep `plays_in_silent_mode: true` for music, podcasts and other
+/// playback that should continue in the background.
+///
+/// # Platform support
+///
+/// - **iOS:** both fields apply as in the table above.
+/// - **Android:** both fields are ignored for now. Playback is not
+///   suppressed when the ringer mode is silent or vibrate, and no
+///   audio focus is requested, so players always mix with other apps.
+/// - **Web:** both fields are ignored; browsers expose neither a silent
+///   switch nor audio-focus control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioMode {
+    /// `true` keeps players audible while the iOS Ring/Silent switch
+    /// is set to silent. `false` lets the switch mute them.
+    pub plays_in_silent_mode: bool,
+    /// How playback interacts with audio from other apps.
+    pub interruption_mode: InterruptionMode,
+}
+
+impl Default for AudioMode {
+    fn default() -> Self {
+        Self {
+            plays_in_silent_mode: true,
+            interruption_mode: InterruptionMode::DoNotMix,
+        }
+    }
+}
+
+impl AudioMode {
+    /// Check that the platform can honor this combination
+    ///
+    /// [`set_audio_mode`] runs the same check before it reaches the
+    /// host, so calling this directly is only needed to validate a
+    /// mode ahead of time, for example when it comes from user
+    /// settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioModeError::DuckOthersInSilentMode`] when
+    /// `plays_in_silent_mode` is `false` and `interruption_mode` is
+    /// [`InterruptionMode::DuckOthers`]. iOS has no session category
+    /// that follows the silent switch and lowers other apps' volume.
+    pub fn validate(&self) -> Result<(), AudioModeError> {
+        if !self.plays_in_silent_mode && self.interruption_mode == InterruptionMode::DuckOthers {
+            return Err(AudioModeError::DuckOthersInSilentMode);
+        }
+        Ok(())
+    }
+}
+
+/// How the app's playback interacts with audio from other apps
+///
+/// Part of [`AudioMode`]. Mirrors Expo's `interruptionMode`; Expo's
+/// Android-only `doNotMixPersistent` has no counterpart yet. The
+/// enum is `#[non_exhaustive]` so variants can be added without a
+/// breaking change. Ignored on Android and Web for now, see
+/// [`AudioMode`]'s platform notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InterruptionMode {
+    /// Play alongside other apps' audio at full volume.
+    MixWithOthers,
+    /// Pause or silence other apps' audio while playing. The default,
+    /// matching Whisker's behavior before [`set_audio_mode`] existed.
+    #[default]
+    DoNotMix,
+    /// Lower other apps' volume while playing. Requires
+    /// `plays_in_silent_mode: true`.
+    DuckOthers,
+}
+
+impl InterruptionMode {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::MixWithOthers => "mixWithOthers",
+            Self::DoNotMix => "doNotMix",
+            Self::DuckOthers => "duckOthers",
+        }
+    }
+}
+
+/// Why [`set_audio_mode`] or [`AudioMode::validate`] refused a mode
+///
+/// `#[non_exhaustive]` so new platform restrictions can be reported
+/// without a breaking change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AudioModeError {
+    /// [`InterruptionMode::DuckOthers`] was combined with
+    /// `plays_in_silent_mode: false`. iOS cannot duck other audio
+    /// from a session that follows the silent switch.
+    DuckOthersInSilentMode,
+}
+
+impl std::fmt::Display for AudioModeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuckOthersInSilentMode => {
+                f.write_str("InterruptionMode::DuckOthers requires plays_in_silent_mode: true")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AudioModeError {}
+
+/// Set how every [`Player`] in the app treats the silent switch and
+/// other apps' audio
+///
+/// The mode is validated first; an impossible combination returns an
+/// error and leaves the current mode unchanged. A valid mode takes
+/// effect the next time a player is created. Players that already
+/// exist keep the session they started with until then. Without a
+/// call, the [`AudioMode::default`] applies, which matches Whisker's
+/// behavior before this setting existed. See [`AudioMode`] for the
+/// iOS mapping and the settings Android and Web ignore.
+///
+/// # Example
+///
+/// ```ignore
+/// use whisker_audio::{AudioMode, InterruptionMode, Player, set_audio_mode};
+///
+/// set_audio_mode(AudioMode {
+///     plays_in_silent_mode: false,
+///     interruption_mode: InterruptionMode::MixWithOthers,
+/// })
+/// .expect("ambient interface sounds are a valid mode");
+/// let tap = Player::new("https://example.com/tap.wav");
+/// tap.play();
+/// ```
+///
+/// # Errors
+///
+/// Returns the [`AudioModeError`] from [`AudioMode::validate`].
+pub fn set_audio_mode(mode: AudioMode) -> Result<(), AudioModeError> {
+    mode.validate()?;
+    let _ = module!("WhiskerAudio").invoke(
+        "setAudioMode",
+        vec![
+            WhiskerValue::Bool(mode.plays_in_silent_mode),
+            WhiskerValue::String(mode.interruption_mode.wire_name().to_owned()),
+        ],
+    );
+    Ok(())
 }
 
 // Atomic so any thread that managed to construct a `Player` can
@@ -354,8 +528,9 @@ mod tests {
         drop(player);
     }
 
-    #[test]
-    fn set_plays_in_silent_mode_sends_the_flag() {
+    type HostCalls = Vec<(String, Vec<WhiskerValue>)>;
+
+    fn record_audio_mode_calls(mode: AudioMode) -> (Result<(), AudioModeError>, HostCalls) {
         let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
         let calls = Rc::new(RefCell::new(Vec::new()));
         let log = calls.clone();
@@ -366,16 +541,64 @@ mod tests {
             },
             |_, _, _| {},
         );
-        runtime.enter(|| {
-            with_module_host(&host, || set_plays_in_silent_mode(false));
-        });
+        let result = runtime.enter(|| with_module_host(&host, || set_audio_mode(mode)));
         runtime.shutdown();
+        let calls = calls.borrow().clone();
+        (result, calls)
+    }
+
+    #[test]
+    fn default_audio_mode_keeps_playback_without_mixing() {
         assert_eq!(
-            *calls.borrow(),
-            vec![(
-                "setPlaysInSilentMode".to_owned(),
-                vec![WhiskerValue::Bool(false)]
-            )]
+            AudioMode::default(),
+            AudioMode {
+                plays_in_silent_mode: true,
+                interruption_mode: InterruptionMode::DoNotMix,
+            }
+        );
+    }
+
+    #[test]
+    fn set_audio_mode_sends_both_settings() {
+        let cases = [
+            (false, InterruptionMode::MixWithOthers, "mixWithOthers"),
+            (false, InterruptionMode::DoNotMix, "doNotMix"),
+            (true, InterruptionMode::MixWithOthers, "mixWithOthers"),
+            (true, InterruptionMode::DoNotMix, "doNotMix"),
+            (true, InterruptionMode::DuckOthers, "duckOthers"),
+        ];
+        for (plays_in_silent_mode, interruption_mode, wire) in cases {
+            let (result, calls) = record_audio_mode_calls(AudioMode {
+                plays_in_silent_mode,
+                interruption_mode,
+            });
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                calls,
+                vec![(
+                    "setAudioMode".to_owned(),
+                    vec![
+                        WhiskerValue::Bool(plays_in_silent_mode),
+                        WhiskerValue::String(wire.to_owned()),
+                    ]
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn set_audio_mode_rejects_ducking_in_silent_mode_before_the_host() {
+        let mode = AudioMode {
+            plays_in_silent_mode: false,
+            interruption_mode: InterruptionMode::DuckOthers,
+        };
+        assert_eq!(mode.validate(), Err(AudioModeError::DuckOthersInSilentMode));
+        let (result, calls) = record_audio_mode_calls(mode);
+        assert_eq!(result, Err(AudioModeError::DuckOthersInSilentMode));
+        assert!(calls.is_empty());
+        assert_eq!(
+            AudioModeError::DuckOthersInSilentMode.to_string(),
+            "InterruptionMode::DuckOthers requires plays_in_silent_mode: true"
         );
     }
 }
