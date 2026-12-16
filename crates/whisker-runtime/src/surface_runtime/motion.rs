@@ -10,6 +10,13 @@ impl SurfaceRuntime {
         }
         let mut state = self.state.borrow_mut();
         state.take_binding_error()?;
+        if !state.elements.values().any(|entry| {
+            has_active_transition(entry)
+                || !entry.animations.is_empty()
+                || !entry.pending_motion_events.is_empty()
+        }) {
+            return Ok(false);
+        }
         let mut motion_events = state
             .elements
             .values_mut()
@@ -19,6 +26,7 @@ impl SurfaceRuntime {
             .elements
             .iter()
             .filter_map(|(element, entry)| {
+                entry.transform_transition.as_ref()?;
                 let layout = state.surface.node(entry.node?)?.layout()?;
                 Some((
                     *element,
