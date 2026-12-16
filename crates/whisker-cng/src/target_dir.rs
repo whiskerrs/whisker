@@ -35,6 +35,7 @@ fn query(workspace_root: &Path) -> Option<PathBuf> {
     }
     let metadata = cargo_metadata::MetadataCommand::new()
         .manifest_path(manifest)
+        .current_dir(workspace_root)
         .no_deps()
         .exec()
         .ok()?;
