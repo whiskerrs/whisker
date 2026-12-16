@@ -229,8 +229,11 @@ fn apply_pending_patch() -> Result<(), String> {
     let Some(table) = pending else {
         return Ok(());
     };
-    let patched = unsafe { subsecond::apply_patch(table) }
-        .map_err(|error| format!("apply native hot-reload patch: {error}"))?;
+    let patched = unsafe { subsecond::apply_patch(table) }.map_err(|error| {
+        let message = format!("apply native hot-reload patch: {error}");
+        crate::status::update(|status| status.patch_error = Some(message.clone()));
+        message
+    })?;
     let mut coordinator = COORDINATOR
         .lock()
         .map_err(|_| "native hot-reload coordinator lock was poisoned".to_string())?;
@@ -246,6 +249,11 @@ fn apply_pending_patch() -> Result<(), String> {
     while coordinator.history.len() > MAX_PATCH_HISTORY {
         coordinator.history.pop_front();
     }
+    drop(coordinator);
+    crate::status::update(|status| {
+        status.patches = generation;
+        status.patch_error = None;
+    });
     Ok(())
 }
 
@@ -326,12 +334,24 @@ const HANDSHAKE_READ_BUDGET: usize = 2 * whisker_dev_protocol::MAX_HANDSHAKE;
 /// How a connection attempt ended, deciding what (if anything) is logged.
 #[derive(Debug)]
 enum SessionEnd {
+    /// `whisker run` provisioned no session secret for this launch.
+    NoSecret,
     /// Nothing accepted the TCP connection: `whisker run` isn't running.
     Unreachable,
     /// An authenticated session ended because the connection closed.
     Closed,
     /// The peer failed authentication or broke the protocol.
     Rejected(String),
+}
+
+impl SessionEnd {
+    fn link(&self) -> crate::DevLink {
+        match self {
+            Self::NoSecret => crate::DevLink::NoSession,
+            Self::Unreachable | Self::Closed => crate::DevLink::Offline,
+            Self::Rejected(reason) => crate::DevLink::Rejected(reason.clone()),
+        }
+    }
 }
 
 /// Turns session outcomes into stderr lines, once per distinct reason.
@@ -345,21 +365,23 @@ struct FailureLog {
 
 impl FailureLog {
     fn observe(&mut self, end: SessionEnd) -> Option<String> {
-        match end {
-            SessionEnd::Unreachable => None,
+        let reason = match end {
+            SessionEnd::Unreachable => return None,
             SessionEnd::Closed => {
                 self.last = None;
-                None
+                return None;
             }
-            SessionEnd::Rejected(reason) => {
-                if self.last.as_deref() == Some(reason.as_str()) {
-                    return None;
-                }
-                let line = format!("whisker hot-reload: {reason}");
-                self.last = Some(reason);
-                Some(line)
-            }
+            SessionEnd::NoSecret => "no development session secret was provisioned; launch \
+                                     the app with `whisker run` to enable native hot reload"
+                .to_string(),
+            SessionEnd::Rejected(reason) => reason,
+        };
+        if self.last.as_deref() == Some(reason.as_str()) {
+            return None;
         }
+        let line = format!("whisker hot-reload: {reason}");
+        self.last = Some(reason);
+        Some(line)
     }
 }
 
@@ -368,12 +390,10 @@ async fn client_loop(addr: String) {
     loop {
         let end = match dev_token() {
             Some(secret) => connect_and_serve(&addr, &secret, handle_patch_frame).await,
-            None => SessionEnd::Rejected(
-                "no development session secret was provisioned; launch the app with \
-                 `whisker run` to enable native hot reload"
-                    .into(),
-            ),
+            None => SessionEnd::NoSecret,
         };
+        let link = end.link();
+        crate::status::update(|status| status.link = link);
         if let Some(line) = failures.observe(end) {
             eprintln!("{line}");
         }
@@ -401,6 +421,9 @@ async fn connect_and_serve(addr: &str, secret: &str, on_patch: impl FnMut(&[u8])
     .await
     {
         Ok((ws, _)) => ws,
+        // A port forward with nothing listening behind it (`adb reverse`
+        // while `whisker run` is down) accepts the connection, then drops it.
+        Err(error) if dropped_before_upgrade(&error) => return SessionEnd::Unreachable,
         Err(error) => {
             return SessionEnd::Rejected(format!(
                 "could not open the development WebSocket at {addr}: {error}"
@@ -415,6 +438,23 @@ async fn connect_and_serve(addr: &str, secret: &str, on_patch: impl FnMut(&[u8])
         on_patch,
     )
     .await
+}
+
+fn dropped_before_upgrade(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::Error;
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+    match error {
+        Error::Protocol(ProtocolError::HandshakeIncomplete) => true,
+        Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    }
 }
 
 /// Shared cap on how many more bytes a [`BudgetedStream`] may read.
@@ -641,6 +681,7 @@ where
     // so every byte read so far belonged to the handshake and nothing is
     // buffered past it when the cap is lifted.
     budget.lift();
+    crate::status::update(|status| status.link = crate::DevLink::Connected);
     match serve_session(&mut ws, &mut session, &mut on_patch).await {
         Ok(()) | Err(Failure::Transport) => SessionEnd::Closed,
         Err(Failure::Protocol(reason)) => SessionEnd::Rejected(reason),
@@ -729,13 +770,16 @@ fn handle_control_frame(text: &str) {
 /// Decode one patch frame from the dev-server and park it in the process
 /// coordinator for a Host transaction to apply at its next safe point.
 fn handle_patch_frame(bytes: &[u8]) {
-    let (mut table, dylib_bytes) = match parse_patch_frame(bytes) {
-        Ok(parsed) => parsed,
-        Err(_) => return,
-    };
-    let local = match materialise_patch_dylib(dylib_bytes) {
-        Ok(p) => p,
-        Err(_) => return,
+    let staged = parse_patch_frame(bytes)
+        .and_then(|(table, dylib_bytes)| Ok((table, materialise_patch_dylib(dylib_bytes)?)));
+    let (mut table, local) = match staged {
+        Ok(staged) => staged,
+        Err(error) => {
+            let message = format!("could not stage the received patch: {error}");
+            eprintln!("whisker hot-reload: {message}");
+            crate::status::update(|status| status.patch_error = Some(message));
+            return;
+        }
     };
     table.lib = local;
     if let Ok(mut coordinator) = COORDINATOR.lock() {
@@ -1303,6 +1347,33 @@ mod tests {
             let end = connect_and_serve(&addr, SECRET, |_| {}).await;
             assert!(matches!(end, SessionEnd::Unreachable), "{end:?}");
             assert_eq!(FailureLog::default().observe(end), None);
+        }
+
+        #[tokio::test]
+        async fn forward_with_no_server_behind_it_is_unreachable() {
+            let forward = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = forward.local_addr().unwrap().to_string();
+            let accept = tokio::spawn(async move { drop(forward.accept().await.unwrap()) });
+            let end = connect_and_serve(&addr, SECRET, |_| {}).await;
+            accept.await.unwrap();
+            assert!(matches!(end, SessionEnd::Unreachable), "{end:?}");
+        }
+
+        #[test]
+        fn session_outcomes_map_to_the_indicator_link() {
+            use crate::DevLink;
+            assert_eq!(SessionEnd::NoSecret.link(), DevLink::NoSession);
+            assert_eq!(SessionEnd::Unreachable.link(), DevLink::Offline);
+            assert_eq!(SessionEnd::Closed.link(), DevLink::Offline);
+            assert_eq!(
+                SessionEnd::Rejected("stale".into()).link(),
+                DevLink::Rejected("stale".into())
+            );
+            assert!(
+                FailureLog::default()
+                    .observe(SessionEnd::NoSecret)
+                    .is_some_and(|line| line.contains("launch the app with `whisker run`"))
+            );
         }
 
         #[test]

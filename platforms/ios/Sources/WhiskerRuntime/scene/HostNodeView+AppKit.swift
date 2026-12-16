@@ -479,16 +479,20 @@ final class WhiskerNodeView: NSView {
             translationX: -layerFrame.minX,
             y: -layerFrame.minY
         )
+        // The filled caster sits one layer-width to the left, outside the mask, so only its offset
+        // shadow lands in the frame; drawing it in place would leave an unblurred copy of the shape.
+        var casterTranslation = translation.translatedBy(x: -layerFrame.width, y: 0)
+        let casterPath = shadowPath.copy(using: &casterTranslation)
         shadowLayer.frame = layerFrame
-        shadowLayer.path = shadowPath.copy(using: &translation)
+        shadowLayer.path = casterPath
         shadowLayer.fillColor = shadow.color.cgColor
         shadowLayer.fillRule = .nonZero
         shadowLayer.strokeColor = nil
-        shadowLayer.shadowPath = shadowPath.copy(using: &translation)
+        shadowLayer.shadowPath = casterPath
         shadowLayer.shadowColor = shadow.color.withAlphaComponent(1).cgColor
         shadowLayer.shadowOpacity = Float(shadow.color.cgColor.alpha)
-        // AppKit's backing layers use bottom-left geometry, so a zero offset is the only orientation-free choice.
-        shadowLayer.shadowOffset = .zero
+        // Horizontal only: AppKit's backing layers use bottom-left geometry, which would flip a vertical offset.
+        shadowLayer.shadowOffset = CGSize(width: layerFrame.width, height: 0)
         shadowLayer.shadowRadius = shadow.blurRadius / 2
 
         let maskPath = CGMutablePath()

@@ -381,6 +381,10 @@ async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Resp
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
 
+const STALE_CLIENT: &str = "it was not launched by this session (usually an app a previous \
+     `whisker run` left running) and is ignored; the app this session launches connects on \
+     its own";
+
 /// Next text message during the handshake, skipping control frames.
 async fn next_text(socket: &mut WebSocket) -> Result<String> {
     use futures_util::StreamExt;
@@ -391,12 +395,9 @@ async fn next_text(socket: &mut WebSocket) -> Result<String> {
             Some(Ok(Message::Binary(_))) => {
                 anyhow::bail!("the client sent a binary message during authentication")
             }
-            Some(Ok(Message::Close(_))) | None => anyhow::bail!(
-                "the client closed the connection during authentication (usually an app \
-                 launched by a previous `whisker run` session; it reconnects after the next \
-                 launch or Full Reload (R))"
-            ),
-            Some(Err(error)) => return Err(error.into()),
+            // A client holding another session's secret drops the socket
+            // without a close frame, which surfaces as a transport error.
+            Some(Ok(Message::Close(_)) | Err(_)) | None => anyhow::bail!(STALE_CLIENT),
         }
     }
 }
@@ -449,6 +450,22 @@ fn report_rejection(state: &AppState, reason: String) {
     }
 }
 
+fn report_client_count(state: &AppState) {
+    whisker_build::ui::set_status(format!(
+        "ws://{} · {} client(s)",
+        state.bound_addr,
+        state.tx.receiver_count()
+    ));
+}
+
+struct ClientCountReport<'a>(&'a AppState);
+
+impl Drop for ClientCountReport<'_> {
+    fn drop(&mut self) {
+        report_client_count(self.0);
+    }
+}
+
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     use futures_util::StreamExt;
     let mut peer = match &state.expected_token {
@@ -477,7 +494,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         None => Peer::Browser,
     };
     let native = matches!(peer, Peer::Native(_));
+    // Declared before `receiver` so it reports after the receiver is gone.
+    let _clients = ClientCountReport(&state);
     let mut receiver = state.tx.subscribe();
+    report_client_count(&state);
     if let Some(callback) = &state.on_event {
         callback(Event::ClientConnected);
     }
@@ -1285,6 +1305,59 @@ mod tests {
         client.send(TMsg::Text(forged)).await.unwrap();
         expect_disconnect(&mut client).await;
         assert_eq!(sender.client_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn client_from_another_session_is_reported_as_stale_and_connections_are_counted() {
+        use tokio_tungstenite::tungstenite::Message as TMsg;
+        use whisker_build::ui::{MessageLevel, ProgressEvent};
+
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&reported);
+        let _reporter = whisker_build::ui::install_reporter(move |event| match event {
+            ProgressEvent::Message {
+                level: MessageLevel::Warning,
+                text,
+            }
+            | ProgressEvent::Status(text) => sink.lock().unwrap().push(text),
+            _ => {}
+        })
+        .unwrap();
+        let seen = |needle: &str| {
+            reported
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|text: &String| text.contains(needle))
+        };
+        let (_sender, addr) = spawn_test_server_with_token(Some("s3kret".into())).await;
+
+        let mut stale = raw_connect(addr).await;
+        let (_, challenge) = ClientHandshake::start("previous session").unwrap();
+        stale.send(TMsg::Text(challenge)).await.unwrap();
+        next_handshake_text(&mut stale).await.expect("server proof");
+        // A stale app drops the socket without a close frame.
+        drop(stale);
+        let current = format!("ws://{addr} · 1 client(s)");
+        let mut client = connect(addr).await;
+        for _ in 0..200 {
+            if seen(STALE_CLIENT) && seen(&current) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(seen(STALE_CLIENT), "{:?}", reported.lock().unwrap());
+        assert!(seen(&current), "{:?}", reported.lock().unwrap());
+
+        client.socket.close(None).await.unwrap();
+        let gone = format!("ws://{addr} · 0 client(s)");
+        for _ in 0..200 {
+            if seen(&gone) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(seen(&gone), "{:?}", reported.lock().unwrap());
     }
 
     #[tokio::test]

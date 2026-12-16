@@ -509,3 +509,57 @@ one, operations fail instead of falling back to shared temporary storage. Unix
 application data directories and files use owner-only 0700 and 0600 permissions,
 respectively. Existing values are retained at their existing per-user location.
 Local-store is plaintext storage; use secure-store for secrets.
+
+## System-browser URL policy
+
+`open_browser_async` and `open_auth_session_async` accept only absolute
+HTTP(S) URLs with a non-empty host. The check runs in the shared Rust API before
+the native module is invoked, so every platform applies the same policy and a
+refused URL resolves immediately with `BrowserResult::Error` /
+`AuthSessionResult::Error` instead of waiting for a completion event. Host name
+characters are not restricted, so internationalized and underscore host names
+are accepted. Application callback schemes are not system-browser launch URLs
+and are not subject to this policy.
+
+## Android deep links and authentication
+
+The generated Activity forwards an intent only when its action is ACTION_VIEW and
+its data resolves, through this package's declared intent filters, to that same
+Activity. This covers the `url_schemes` filter and any ACTION_VIEW filter a project
+plugin adds to the Activity, such as App Links or an `https` OAuth redirect.
+Explicit intents carrying other actions or undeclared data are dropped. Both
+initial launch and onNewIntent use the same Host check.
+
+OAuth redirect interception splits URLs into RFC 3986 components and compares
+scheme, authority host, effective port and encoded path, and preserves any fixed
+callback query parameters. Scheme-only (`myapp://`), opaque (`myapp:callback`) and
+non-hostname authorities (`myapp://auth_cb/x`) are supported. A redirect URL that
+cannot match, for example one with a fragment or user info, fails the session
+immediately with an error. It does not infer authenticity from URL matching: the
+authentication caller must validate a fresh state value and complete PKCE
+verification before accepting an authorization code. Custom schemes may be
+invoked by any app, even when correctly registered.
+
+## WebView navigation origins
+
+Navigation patterns match parsed scheme, host and effective port, never URL
+query or path text. `https://*.example.com` permits subdomains on the default
+HTTPS port, excluding the apex; add a separate apex rule when needed. Explicit
+ports constrain the origin. The default broad `https://*` and `http://*` rules
+allow any valid host and port for their scheme. Empty or malformed lists reject
+all HTTP(S) navigation on both platforms.
+
+Patterns with a path, query, fragment or a wildcard anywhere but the leading
+host label never match, and the native side logs a warning for each. Migrate
+older glob patterns to origins:
+
+| Before | After |
+|--------|-------|
+| `https://example.com/*` | `https://example.com` |
+| `https://*.example.com/*` | `https://*.example.com` plus `https://example.com` for the apex |
+| `http://localhost:8080/*` | `http://localhost:8080` |
+
+The `url` prop follows the same rules for HTTP(S) URLs, matched by their
+encoded form, so non-ASCII paths and hosts work. A rejected `url` emits
+`navigation` with the URL and loads nothing. Other schemes, such as `file:` or
+`about:blank`, are not gated by the list.

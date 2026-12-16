@@ -34,11 +34,11 @@
 // shape. Double-wrapping produces `detail: { detail: { url } }` and every
 // handler receives the default-deserialized empty value.
 //
-// ## Origin-whitelist glob matching
+// ## Navigation origin matching
 //
-// `*` matches any substring and is the only wildcard, matching the Rust
-// contract. Matching is against the full URL string, so `https://*` admits
-// any URL whose string starts with `https://`.
+// Compare parsed HTTP(S) scheme, host and effective port. Host wildcards
+// match subdomains, never path/query text; an empty or malformed list denies
+// navigation. Broad `https://*` / `http://*` patterns allow all hosts and ports.
 
 import Foundation
 import UIKit
@@ -226,13 +226,16 @@ public final class WhiskerWebViewView: WhiskerUI<UIView> {
     /// Parses a JSON-array string like `["https://*","http://*"]` into the
     /// local `originWhitelist` used by `decidePolicyFor`.
     public func setOriginWhitelist(_ json: String) {
-        guard !json.isEmpty else {
-            originWhitelist = ["https://*", "http://*"]
-            return
-        }
         guard let data = json.data(using: .utf8),
               let patterns = try? JSONSerialization.jsonObject(with: data) as? [String]
-        else { return }
+        else {
+            NSLog("[WhiskerWebView] origin_whitelist is not a JSON array of strings; all navigation is denied")
+            originWhitelist = []
+            return
+        }
+        for pattern in patterns where !OriginPolicy.isUsable(pattern) {
+            NSLog("[WhiskerWebView] origin_whitelist pattern %@ never matches; use scheme://host[:port] or scheme://*.host", pattern)
+        }
         originWhitelist = patterns
     }
 
@@ -321,36 +324,8 @@ public final class WhiskerWebViewView: WhiskerUI<UIView> {
 
     // MARK: - Origin-whitelist matching
 
-    /// Returns `true` if `urlString` is allowed by at least one pattern in
-    /// `originWhitelist`.
     private func isAllowed(_ urlString: String) -> Bool {
-        for pattern in originWhitelist {
-            if globMatch(pattern: pattern, string: urlString) { return true }
-        }
-        return false
-    }
-
-    /// Shell-style glob match: `*` matches any substring (including empty).
-    /// No `?` wildcard — the Rust contract documents `*` only.
-    private func globMatch(pattern: String, string: String) -> Bool {
-        let parts = pattern.components(separatedBy: "*")
-        guard !parts.isEmpty else { return true }
-
-        var remaining = string[...]
-
-        for (i, part) in parts.enumerated() {
-            if part.isEmpty { continue }
-            if i == 0 {
-                guard remaining.hasPrefix(part) else { return false }
-                remaining = remaining.dropFirst(part.count)
-            } else if i == parts.count - 1 {
-                guard remaining.hasSuffix(part) else { return false }
-            } else {
-                guard let range = remaining.range(of: part) else { return false }
-                remaining = remaining[range.upperBound...]
-            }
-        }
-        return true
+        originWhitelist.contains { OriginPolicy.matches($0, urlString) }
     }
 
     // MARK: - JS string helpers
