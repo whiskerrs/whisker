@@ -80,6 +80,9 @@ internal fun applyBoxPaint(
         cornerRadii = normalizedRadii,
     )
     val hostNode = node as? HostNode
+    hostNode?.paintsBox = backgroundLayers != null ||
+        Color.alpha(background) != 0 ||
+        borderWidths.indices.any { borderWidths[it] > 0f && Color.alpha(borderColors[it]) != 0 }
     val key = AppliedBoxPaint(
         background, borderWidths, borderColors, borderStyles, normalizedRadii,
         physicalWidth, physicalHeight, backgroundLayers, imageRendering, contentBox,
