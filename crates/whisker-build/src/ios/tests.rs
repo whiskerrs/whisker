@@ -101,6 +101,13 @@ fn apple_slices_never_let_rustc_strip() {
 }
 
 #[test]
+fn only_hot_reload_slices_compile_incrementally() {
+    let incremental = ("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    assert!(release_profile_env(true).contains(&incremental));
+    assert!(!release_profile_env(false).contains(&incremental));
+}
+
+#[test]
 fn only_production_slices_drop_local_symbols() {
     assert!(strip_link_args(false).contains(&"-Clink-arg=-Wl,-x"));
     assert!(!strip_link_args(true).contains(&"-Clink-arg=-Wl,-x"));

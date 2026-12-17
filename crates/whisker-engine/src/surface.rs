@@ -354,6 +354,11 @@ impl SurfaceEngine {
         self.scene.pointer_capture_target(pointer)
     }
 
+    /// Returns whether any pointer capture is retained.
+    pub fn has_pointer_captures(&self) -> bool {
+        self.scene.has_pointer_captures()
+    }
+
     /// Replaces one node's event subscription mask.
     pub fn set_event_mask(&mut self, node: NodeId, mask: u64) -> Result<(), SurfaceError> {
         self.scene
@@ -2151,8 +2156,10 @@ mod tests {
         );
         let pointer = PointerId::new(1).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), None);
+        assert!(!surface.has_pointer_captures());
         surface.set_pointer_capture(root, pointer).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), Some(root));
+        assert!(surface.has_pointer_captures());
         assert_eq!(
             surface.set_pointer_capture(missing, pointer),
             Err(SurfaceError::Scene(SceneError::UnknownNode {

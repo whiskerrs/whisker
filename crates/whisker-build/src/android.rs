@@ -265,9 +265,7 @@ pub fn cargo_build_dylib(b: &CargoBuild<'_>) -> Result<PathBuf> {
     // whether cargo relinked or no-op'd — the signal that answers "did
     // my change reach native code?" when a stale `.so` is suspected.
     let lib_name = format!("lib{}.so", b.package.replace('-', "_"));
-    let so_path = b
-        .workspace_root
-        .join("target")
+    let so_path = whisker_cng::cargo_target_dir(b.workspace_root)
         .join(triple)
         .join(b.profile.dir_name())
         .join(&lib_name);
@@ -552,9 +550,14 @@ fn gradle_command(gen_android: &Path, task: &str) -> Result<Command> {
         ));
     }
     let mut cmd = Command::new(&gradlew);
-    cmd.arg(task)
-        .arg("--no-daemon")
-        .arg("--console=plain")
+    cmd.arg(task);
+    if gradle_daemon_enabled() {
+        // A warm daemon skips JVM start-up and plugin loading; idle ones exit after 30 minutes.
+        cmd.arg("-Dorg.gradle.daemon.idletimeout=1800000");
+    } else {
+        cmd.arg("--no-daemon");
+    }
+    cmd.arg("--console=plain")
         .current_dir(gen_android)
         .env("JAVA_HOME", &java_home)
         // Keep Gradle's nested `modules` / `build-android` calls on the
@@ -575,6 +578,16 @@ fn gradle_command(gen_android: &Path, task: &str) -> Result<Command> {
     }
     crate::ui::mark_nested(&mut cmd);
     Ok(cmd)
+}
+
+/// Set to `0` to start a fresh Gradle JVM for every build.
+pub const GRADLE_DAEMON_ENV: &str = "WHISKER_GRADLE_DAEMON";
+
+fn gradle_daemon_enabled() -> bool {
+    !matches!(
+        std::env::var(GRADLE_DAEMON_ENV).as_deref(),
+        Ok("0" | "false")
+    )
 }
 
 /// Release artifact kinds `whisker build` produces.

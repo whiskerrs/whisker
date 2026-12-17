@@ -445,11 +445,8 @@ public final class WhiskerTextLabel: UILabel, WhiskerEventSource {
         }
         let widest = lines.map(\.used.maxX).max() ?? 0
         guard widest <= rect.width + 0.5 else { return false }
-        if rect.width > layout.container.size.width + 0.5 {
-            let shown = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            let truncated = glyphs.length > 0
-                && manager.truncatedGlyphRange(inLineFragmentForGlyphAt: NSMaxRange(glyphs) - 1).location != NSNotFound
-            guard lines.count <= 1, shown.length == layout.storage.length, !truncated else { return false }
+        if rect.width > layout.container.size.width + 0.5, !layout.keepsLines(atWiderWidth: rect.width) {
+            return false
         }
         let flush: CGFloat = switch textAlignment {
         case .center: 0.5

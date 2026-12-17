@@ -44,6 +44,7 @@
 //! `Config` (the cli is one; an editor plugin could be another).
 
 mod hot_reload;
+pub mod ios_native_cache;
 
 use hot_reload::*;
 

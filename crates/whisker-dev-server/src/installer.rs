@@ -544,59 +544,93 @@ async fn ios_install_and_launch(
         whisker_build::ui::OperationKind::Xcodebuild,
         p.scheme.clone(),
     );
-    let mut xc_cmd = Command::new("xcodebuild");
-    use_current_whisker_cli(&mut xc_cmd)?;
-    xc_cmd
-        .arg("-project")
-        .arg(&xcode_project)
-        .args(["-scheme", &p.scheme])
-        .args(["-configuration", "Debug"])
-        .args(["-destination", "generic/platform=iOS Simulator"])
-        .arg("-derivedDataPath")
-        .arg(&derived)
-        // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
-        .arg("-skipPackagePluginValidation")
-        .arg("-skipMacroValidation")
-        // The generic destination otherwise requests every Simulator slice, forcing an extra Rust target install.
-        .arg(format!(
-            "ARCHS={}",
-            whisker_build::ios::host_simulator_arch()
-        ))
-        .args(["-quiet", "build"]);
-    // No `WHISKER_IOS_RUNTIME` / `WHISKER_IOS_MACROS` injection:
-    // WhiskerRuntime and the codegen plugin resolve from the remote
-    // `whisker` SwiftPM package (`whisker_build::ios::WHISKER_IOS_SPM_URL`).
-    // The framework is produced by a Build Phase inside this very
-    // xcodebuild run, so the capture envs have to ride along on it:
-    // they propagate xcodebuild → shell Build Phase → `whisker
-    // build-ios` subprocess → cargo, where the shims intercept rustc
-    // and the linker. `None` (not `HotPatchMode::HotReload`) runs
-    // xcodebuild without them and the loop falls back to full
-    // reloads.
-    if let Some(c) = capture {
-        let sim_triple = "aarch64-apple-ios-sim";
-        for (k, v) in whisker_build::capture_env_vars_for_triple(c, Some(sim_triple)) {
-            xc_cmd.env(k, v);
+    let native_inputs = crate::ios_native_cache::NativeInputs {
+        project_dir: &p.project_dir,
+        derived: &derived,
+        scheme: &p.scheme,
+        features,
+        hot_reload: capture.is_some(),
+    };
+    let reused = !crate::ios_native_cache::disabled()
+        && match crate::ios_native_cache::fingerprint(&native_inputs) {
+            Ok(fp) if crate::ios_native_cache::is_fresh(&native_inputs, &fp) => {
+                match crate::ios_native_cache::embed_framework(&derived, &p.scheme) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        whisker_build::ui::debug(format!("native build reuse failed: {e:#}"));
+                        false
+                    }
+                }
+            }
+            Ok(_) => false,
+            Err(e) => {
+                whisker_build::ui::debug(format!("native input fingerprint failed: {e:#}"));
+                false
+            }
+        };
+    if reused {
+        xc_step.done("native inputs unchanged");
+    } else {
+        crate::ios_native_cache::forget(&derived);
+        let mut xc_cmd = Command::new("xcodebuild");
+        use_current_whisker_cli(&mut xc_cmd)?;
+        xc_cmd
+            .arg("-project")
+            .arg(&xcode_project)
+            .args(["-scheme", &p.scheme])
+            .args(["-configuration", "Debug"])
+            .args(["-destination", "generic/platform=iOS Simulator"])
+            .arg("-derivedDataPath")
+            .arg(&derived)
+            // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
+            .arg("-skipPackagePluginValidation")
+            .arg("-skipMacroValidation")
+            // The generic destination otherwise requests every Simulator slice, forcing an extra Rust target install.
+            .arg(format!(
+                "ARCHS={}",
+                whisker_build::ios::host_simulator_arch()
+            ))
+            .args(["-quiet", "build"]);
+        // No `WHISKER_IOS_RUNTIME` / `WHISKER_IOS_MACROS` injection:
+        // WhiskerRuntime and the codegen plugin resolve from the remote
+        // `whisker` SwiftPM package (`whisker_build::ios::WHISKER_IOS_SPM_URL`).
+        // The framework is produced by a Build Phase inside this very
+        // xcodebuild run, so the capture envs have to ride along on it:
+        // they propagate xcodebuild → shell Build Phase → `whisker
+        // build-ios` subprocess → cargo, where the shims intercept rustc
+        // and the linker. `None` (not `HotPatchMode::HotReload`) runs
+        // xcodebuild without them and the loop falls back to full
+        // reloads.
+        if let Some(c) = capture {
+            let sim_triple = "aarch64-apple-ios-sim";
+            for (k, v) in whisker_build::capture_env_vars_for_triple(c, Some(sim_triple)) {
+                xc_cmd.env(k, v);
+            }
         }
+        // Forward cargo features through to the Build Phase's
+        // `whisker build-ios` invocation as a space-separated list. The
+        // pbxproj's shell script expands each entry into `--features <feat>`
+        // before invoking the binary. `whisker run` puts `whisker/hot-reload`
+        // here so the user dylib carries the dev-runtime WebSocket client;
+        // without that the app never reports `aslr_reference` and every
+        // patch falls through to a full reload + relaunch.
+        if !features.is_empty() {
+            xc_cmd.env("WHISKER_FEATURES", features.join(" "));
+        }
+        let xc_status = run_filtered(xc_cmd, SimctlNoise::Xcodebuild)
+            .await
+            .context("spawn xcodebuild")?;
+        if !xc_status.success() {
+            xc_step.fail(format!("{xc_status}"));
+            anyhow::bail!("xcodebuild build failed ({xc_status})");
+        }
+        // Recorded after the build: xcodebuild itself rewrites files in the project.
+        match crate::ios_native_cache::fingerprint(&native_inputs) {
+            Ok(fp) => crate::ios_native_cache::record(&derived, &fp),
+            Err(e) => whisker_build::ui::debug(format!("native input fingerprint failed: {e:#}")),
+        }
+        xc_step.done("");
     }
-    // Forward cargo features through to the Build Phase's
-    // `whisker build-ios` invocation as a space-separated list. The
-    // pbxproj's shell script expands each entry into `--features <feat>`
-    // before invoking the binary. `whisker run` puts `whisker/hot-reload`
-    // here so the user dylib carries the dev-runtime WebSocket client;
-    // without that the app never reports `aslr_reference` and every
-    // patch falls through to a full reload + relaunch.
-    if !features.is_empty() {
-        xc_cmd.env("WHISKER_FEATURES", features.join(" "));
-    }
-    let xc_status = run_filtered(xc_cmd, SimctlNoise::Xcodebuild)
-        .await
-        .context("spawn xcodebuild")?;
-    if !xc_status.success() {
-        xc_step.fail(format!("{xc_status}"));
-        anyhow::bail!("xcodebuild build failed ({xc_status})");
-    }
-    xc_step.done("");
     whisker_build::ui::section("Launch");
 
     let app_path = derived
