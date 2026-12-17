@@ -18,6 +18,9 @@ import kotlin.math.ceil
 @RequiresApi(31)
 internal class HostBackdropBlurRenderer {
     private val backdrop = RenderNode("whisker-backdrop")
+
+    // The blurred recording in root space, so later captures that draw it survive a re-record at another crop or scale.
+    private val output = RenderNode("whisker-backdrop-output")
     private var appliedRadiusPx = 0f
     private var recordedCrop: IntArray? = null
     private var recordedScale = 1f
@@ -25,6 +28,9 @@ internal class HostBackdropBlurRenderer {
     private var recordedScaleY = 1f
     private var lastMoveUptime = Long.MIN_VALUE / 2
     private var movedBySelf = false
+
+    /** RenderNodes HWUI's prepareTree visits through [output], including nested recordings. */
+    private var recordedVisits = backdropRecordingVisits(0)
 
     fun invalidateCapture() {
         recordedCrop = null
@@ -130,13 +136,14 @@ internal class HostBackdropBlurRenderer {
                 recordedScaleY = recordedHeight.toFloat() / height
                 recordingCanvas.scale(recordedScaleX, recordedScaleY)
                 recordingCanvas.translate(-recordLeft.toFloat(), -recordTop.toFloat())
-                root.recordBackdrop(recordingCanvas, target)
+                recordedVisits = backdropRecordingVisits(root.recordBackdrop(recordingCanvas, target))
             } finally {
                 if (tracing) Trace.endSection()
                 backdrop.endRecording()
             }
             recordedCrop = recordCrop
             recordedScale = scale
+            recordOutput(root, recordCrop)
         }
         val recorded = checkNotNull(recordedCrop)
         val effectRadius = scaledBackdropBlurRadius(radiusPx, scale)
@@ -153,6 +160,35 @@ internal class HostBackdropBlurRenderer {
         canvas.scale(1f / recordedScaleX, 1f / recordedScaleY)
         canvas.drawRenderNode(backdrop)
         canvas.restoreToCount(save)
+    }
+
+    /** Draws the last blurred recording into a later backdrop's capture; false when it draws nothing. */
+    fun drawIntoCapture(canvas: Canvas, root: WhiskerView, target: HostNode, clip: Path): Boolean {
+        if (recordedCrop == null || !output.hasDisplayList() || !canvas.isHardwareAccelerated) {
+            return false
+        }
+        // Each reference adds RenderNodes to prepareTree, so skip one the capture cannot show.
+        if (canvas.quickReject(0f, 0f, target.width.toFloat(), target.height.toFloat())) return false
+        if (!root.admitNestedBackdropRecording(recordedVisits)) return false
+        val offset = descendantOffset(root, target)
+        val save = canvas.save()
+        canvas.clipPath(clip)
+        canvas.translate(-offset[0], -offset[1])
+        canvas.drawRenderNode(output)
+        canvas.restoreToCount(save)
+        return true
+    }
+
+    private fun recordOutput(root: WhiskerView, crop: IntArray) {
+        output.setPosition(0, 0, root.width, root.height)
+        val canvas = output.beginRecording(root.width, root.height)
+        try {
+            canvas.translate(crop[0].toFloat(), crop[1].toFloat())
+            canvas.scale(1f / recordedScaleX, 1f / recordedScaleY)
+            canvas.drawRenderNode(backdrop)
+        } finally {
+            output.endRecording()
+        }
     }
 
     /** Two linear passes keep the software/screenshot fallback bounded. */

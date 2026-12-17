@@ -60,6 +60,9 @@ internal class BackdropRegistry<V : Any>(
     // re-parented, and detaching unregisters it), so the path is computed once per registration.
     private val nodes = LinkedHashMap<V, Entry<V>>()
 
+    // How many registered paths contain each view; every capture replays all of them inline.
+    private val inlineCounts = HashMap<V, Int>()
+
     val isEmpty: Boolean
         get() = nodes.isEmpty()
 
@@ -72,7 +75,11 @@ internal class BackdropRegistry<V : Any>(
 
     fun update(node: V, active: Boolean) {
         if (!active) {
-            nodes.remove(node)
+            val removed = nodes.remove(node) ?: return
+            for (view in removed.path) {
+                val count = checkNotNull(inlineCounts[view]) - 1
+                if (count == 0) inlineCounts.remove(view) else inlineCounts[view] = count
+            }
             return
         }
         if (node in nodes) return
@@ -80,6 +87,7 @@ internal class BackdropRegistry<V : Any>(
         val depthOf = HashMap<V, Int>(path.size * 2)
         path.forEachIndexed { index, view -> depthOf[view] = index }
         nodes[node] = Entry(path, depthOf)
+        for (view in path) inlineCounts[view] = (inlineCounts[view] ?: 0) + 1
     }
 
     /** Calls [action] for every backdrop whose output may depend on [target]. */
@@ -89,8 +97,14 @@ internal class BackdropRegistry<V : Any>(
         action: (V, BackdropDependency) -> Unit,
     ) {
         if (nodes.isEmpty()) return
+        val replayedInline = target in inlineCounts
         for ((backdrop, entry) in nodes) {
-            dependency(target, change, entry)?.let { action(backdrop, it) }
+            var dependency = dependency(target, change, entry) ?: continue
+            // An inline-replayed view's own paint, position, and opacity are baked into the recording.
+            if (dependency == BackdropDependency.Redraw && replayedInline) {
+                dependency = BackdropDependency.Recapture
+            }
+            action(backdrop, dependency)
         }
     }
 

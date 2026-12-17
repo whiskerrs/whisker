@@ -94,5 +94,34 @@ internal fun movingBackdropCropBounds(
     )
 }
 
+/** Root-space `[left, top, right, bottom]` covering [before] and [after], or null when either is unbounded. */
+internal fun unionPaintBounds(before: FloatArray?, after: FloatArray?): FloatArray? {
+    if (before == null || after == null) return null
+    return floatArrayOf(
+        minOf(before[0], after[0]),
+        minOf(before[1], after[1]),
+        maxOf(before[2], after[2]),
+        maxOf(before[3], after[3]),
+    )
+}
+
+/** True when a change painting only within root-space [bounds] cannot reach the recorded [crop]. */
+internal fun paintBoundsMissCrop(bounds: FloatArray?, crop: IntArray): Boolean =
+    bounds != null &&
+        (bounds[2] <= crop[0] || bounds[0] >= crop[2] || bounds[3] <= crop[1] || bounds[1] >= crop[3])
+
+/** RenderNodes prepareTree visits per draw of a recording: its output and capture plus [nestedVisits]. */
+internal fun backdropRecordingVisits(nestedVisits: Int): Int = 2 + nestedVisits
+
+/**
+ * True when a capture already spending [spentVisits] may also draw a recording costing [visits];
+ * unbounded, N mutually overlapping backdrops would cost prepareTree 2^N visits.
+ */
+internal fun fitsNestedBackdropBudget(spentVisits: Int, visits: Int): Boolean =
+    spentVisits + visits <= BACKDROP_NESTED_VISIT_BUDGET
+
+/** Nested visits one capture may reference: four fully stacked backdrops each see all below. */
+internal const val BACKDROP_NESTED_VISIT_BUDGET = 16
+
 /** How long after its last move a backdrop target keeps reusing an enlarged recording. */
 internal const val BACKDROP_SETTLE_MILLIS = 300L

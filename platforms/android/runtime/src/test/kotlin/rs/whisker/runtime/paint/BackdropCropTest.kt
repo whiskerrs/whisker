@@ -81,3 +81,73 @@ class BackdropRecordingScaleTest {
         )
     }
 }
+
+class BackdropRedrawFilterTest {
+    private val headerCrop = intArrayOf(0, 0, 1080, 330)
+
+    @Test
+    fun `a view leaving the crop redraws it through its old bounds`() {
+        val before = floatArrayOf(40f, 200f, 240f, 400f)
+        val after = floatArrayOf(40f, 500f, 240f, 700f)
+        // Only the new bounds would skip the frame where the view leaves the header.
+        assertTrue(paintBoundsMissCrop(after, headerCrop))
+        assertFalse(paintBoundsMissCrop(unionPaintBounds(before, after), headerCrop))
+    }
+
+    @Test
+    fun `a view entering the crop redraws it through its new bounds`() {
+        val before = floatArrayOf(40f, 500f, 240f, 700f)
+        val after = floatArrayOf(40f, 200f, 240f, 400f)
+        assertFalse(paintBoundsMissCrop(unionPaintBounds(before, after), headerCrop))
+    }
+
+    @Test
+    fun `a view moving entirely outside the crop still skips it`() {
+        val before = floatArrayOf(40f, 500f, 240f, 700f)
+        val after = floatArrayOf(40f, 900f, 240f, 1100f)
+        assertTrue(paintBoundsMissCrop(unionPaintBounds(before, after), headerCrop))
+    }
+
+    @Test
+    fun `unbounded paint before or after always redraws`() {
+        val bounds = floatArrayOf(40f, 900f, 240f, 1100f)
+        assertNull(unionPaintBounds(null, bounds))
+        assertNull(unionPaintBounds(bounds, null))
+        assertFalse(paintBoundsMissCrop(null, headerCrop))
+    }
+
+    @Test
+    fun `touching the crop edge does not reach it`() {
+        assertTrue(paintBoundsMissCrop(floatArrayOf(0f, 330f, 100f, 400f), headerCrop))
+        assertFalse(paintBoundsMissCrop(floatArrayOf(0f, 329f, 100f, 400f), headerCrop))
+    }
+}
+
+class NestedBackdropBudgetTest {
+    /** Visits of the top recording when each of [count] stacked backdrops draws all earlier ones. */
+    private fun stackVisits(count: Int): List<Int> {
+        val visits = ArrayList<Int>()
+        repeat(count) {
+            var spent = 0
+            for (earlier in visits) {
+                if (fitsNestedBackdropBudget(spent, earlier)) spent += earlier
+            }
+            visits += backdropRecordingVisits(spent)
+        }
+        return visits
+    }
+
+    @Test
+    fun `four stacked backdrops each see every blur below`() {
+        // 2, 2 + 2, 2 + 2 + 4, 2 + 2 + 4 + 8: every earlier output is drawn.
+        assertEquals(listOf(2, 4, 8, 16), stackVisits(4))
+    }
+
+    @Test
+    fun `deeper stacks stay bounded instead of doubling`() {
+        val visits = stackVisits(12)
+        assertTrue(visits.all { it <= backdropRecordingVisits(BACKDROP_NESTED_VISIT_BUDGET) })
+        // Without the budget the twelfth recording alone would be visited 2^12 times.
+        assertTrue(visits.sum() < 12 * backdropRecordingVisits(BACKDROP_NESTED_VISIT_BUDGET))
+    }
+}

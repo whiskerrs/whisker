@@ -30,6 +30,9 @@ import rs.whisker.runtime.module.HostModuleDispatcher
 import rs.whisker.runtime.module.PendingModuleEvent
 import rs.whisker.runtime.module.PendingModuleEvents
 import rs.whisker.runtime.paint.HostRasterResourceStore
+import rs.whisker.runtime.paint.fitsNestedBackdropBudget
+import rs.whisker.runtime.paint.paintBoundsMissCrop
+import rs.whisker.runtime.paint.unionPaintBounds
 import rs.whisker.runtime.resource.HostResourceAbiEvent
 import rs.whisker.runtime.resource.HostResourceChannel
 import rs.whisker.runtime.resource.HostRasterSource
@@ -110,6 +113,7 @@ class WhiskerView(context: Context) :
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
     private val backdropCaptureInlineNodes = HashSet<View>()
+    private var backdropCaptureNestedVisits = 0
     private val backdropNodes = BackdropRegistry<View>(
         parentOf = { it.parent as? View },
         drawsBefore = { parent, first, second ->
@@ -128,6 +132,8 @@ class WhiskerView(context: Context) :
     // a property change through onDescendantInvalidated synchronously from inside the setter.
     private var propertyChangeSource: View? = null
     private var propertyChangeKind = BackdropChange.Content
+    private var boundsChangeSource: View? = null
+    private var boundsBeforeChange: FloatArray? = null
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
     private val pendingModuleEvents = PendingModuleEvents()
@@ -173,11 +179,11 @@ class WhiskerView(context: Context) :
         return current === this
     }
 
-    /** Records only content painted before [target] in Host draw order. */
-    internal fun recordBackdrop(canvas: Canvas, target: HostNode) {
+    /** Records only content painted before [target] in Host draw order; returns the nested recordings' visits. */
+    internal fun recordBackdrop(canvas: Canvas, target: HostNode): Int {
         check(backdropCaptureTarget == null)
-        // Earlier backdrops replay inline too, so their own capture is skipped; referencing their
-        // RenderNodes makes N stacked backdrops a 2^N node DAG for HWUI's prepareTree every frame.
+        // Earlier backdrops replay inline because their View RenderNodes, which hold their own
+        // captures, would make N stacked backdrops a 2^N node DAG for HWUI's prepareTree.
         var current = target.parent
         while (current is HostNode) {
             backdropCaptureInlineNodes.add(current)
@@ -186,13 +192,23 @@ class WhiskerView(context: Context) :
         backdropNodes.collectAllPathsInto(backdropCaptureInlineNodes)
         backdropCaptureTarget = target
         backdropCaptureReached = false
+        backdropCaptureNestedVisits = 0
         try {
             super.draw(canvas)
+            return backdropCaptureNestedVisits
         } finally {
             backdropCaptureTarget = null
             backdropCaptureReached = false
+            backdropCaptureNestedVisits = 0
             backdropCaptureInlineNodes.clear()
         }
+    }
+
+    /** Reserves [visits] for an earlier recording drawn into the current capture, if they fit. */
+    internal fun admitNestedBackdropRecording(visits: Int): Boolean {
+        if (!fitsNestedBackdropBudget(backdropCaptureNestedVisits, visits)) return false
+        backdropCaptureNestedVisits += visits
+        return true
     }
 
     /** Replays target ancestors and earlier backdrop chains inline; null keeps the normal path. */
@@ -265,6 +281,22 @@ class WhiskerView(context: Context) :
         propertyChangeKind = BackdropChange.Content
     }
 
+    /**
+     * Notes where [node] paints before a setter moves it, so a crop it leaves still redraws. Only
+     * a true result must be paired with [endBackdropBoundsChange].
+     */
+    internal fun beginBackdropBoundsChange(node: View): Boolean {
+        if (boundsChangeSource != null || backdropNodes.isEmpty) return false
+        boundsChangeSource = node
+        boundsBeforeChange = clippedRootBounds(node)
+        return true
+    }
+
+    internal fun endBackdropBoundsChange() {
+        boundsChangeSource = null
+        boundsBeforeChange = null
+    }
+
     // Property-only changes (an ancestor's translation during a route transition) and repaints of
     // the content beneath do not re-record a backdrop node, so its baked offset and snapshot go stale.
     override fun onDescendantInvalidated(child: View, target: View) {
@@ -304,16 +336,15 @@ class WhiskerView(context: Context) :
                         if (crop != null) {
                             if (!targetBoundsComputed) {
                                 targetBoundsComputed = true
-                                targetBounds = clippedRootBounds(target)
+                                val after = clippedRootBounds(target)
+                                // A setter reports its change after applying it, hiding the bounds it left.
+                                targetBounds = if (target === boundsChangeSource) {
+                                    unionPaintBounds(boundsBeforeChange, after)
+                                } else {
+                                    after
+                                }
                             }
-                            val bounds = targetBounds
-                            if (
-                                bounds != null &&
-                                (bounds[2] <= crop[0] || bounds[0] >= crop[2] ||
-                                    bounds[3] <= crop[1] || bounds[1] >= crop[3])
-                            ) {
-                                return@forEachAffectedBy
-                            }
+                            if (paintBoundsMissCrop(targetBounds, crop)) return@forEachAffectedBy
                         }
                         backdropNode.invalidate()
                     }
@@ -341,7 +372,11 @@ class WhiskerView(context: Context) :
                 ancestor = ancestor.parent as? View
             }
         }
-        val bounded = host.hasOverflowClip() || (host.childCount <= 1 && host.boxShadows.isEmpty())
+        // A child Host node can be translated anywhere; a lone mounted view stays in the content box.
+        val bounded = host.hasOverflowClip() || (
+            host.boxShadows.isEmpty() &&
+                (host.childCount == 0 || (host.childCount == 1 && host.getChildAt(0) !is HostNode))
+            )
         if (!bounded || host.width <= 0 || host.height <= 0) return null
         var x = 0f
         var y = 0f

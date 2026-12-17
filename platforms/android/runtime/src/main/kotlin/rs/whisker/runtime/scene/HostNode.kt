@@ -76,6 +76,9 @@ internal class HostNode(
 
     /** False when the applied box paint has no visible background, border, or image layer. */
     var paintsBox: Boolean = true
+
+    /** Visible draws the box paint stacks; like [paintsBox], it assumes a paint until one is applied. */
+    var boxPaintLayers: Int = 1
     var clipPath: HostClipPath? = null
     var mountedElement: WhiskerMountedElement? = null
     var zOrder: Int = 0
@@ -360,6 +363,7 @@ internal class HostNode(
     fun setLayoutPosition(x: Float, y: Float) {
         layoutTranslationX = x
         layoutTranslationY = y
+        val noted = root?.beginBackdropBoundsChange(this) == true
         val marked = root?.beginBackdropPropertyChange(this, BackdropChange.Transform) == true
         try {
             translationX = x + nativeTransformTranslationX
@@ -368,6 +372,7 @@ internal class HostNode(
             if (backdropBlur > 0f) repositionBackdrop()
         } finally {
             if (marked) root?.endBackdropPropertyChange()
+            if (noted) root?.endBackdropBoundsChange()
         }
     }
 
@@ -416,12 +421,14 @@ internal class HostNode(
         // Scale is left to a full re-record, as the blur's offset math does not account for it.
         val translationOnly = isAxisAligned && values[0] == 1f && values[5] == 1f &&
             scaleX == 1f && scaleY == 1f && !drewWithCanvasTransform
+        val noted = root?.beginBackdropBoundsChange(this) == true
         val marked = translationOnly &&
             root?.beginBackdropPropertyChange(this, BackdropChange.Transform) == true
         try {
             applyLocalTransform(values, density, isAxisAligned, drewWithCanvasTransform)
         } finally {
             if (marked) root?.endBackdropPropertyChange()
+            if (noted) root?.endBackdropBoundsChange()
         }
     }
 
@@ -565,12 +572,19 @@ internal class HostNode(
     /** Lets HWUI apply a fading alpha per draw instead of through an offscreen layer when nothing overlaps. */
     override fun hasOverlappingRendering(): Boolean {
         if (backdropBlur > 0f || boxShadows.isNotEmpty()) return true
-        if (childCount == 0) return false
-        if (childCount > 1) return true
-        val child = getChildAt(0)
-        if (child is android.view.ViewGroup && child.childCount > 0) return true
-        val childIsEmptyContainer = child is WhiskerContainerView && child.childCount == 0
-        return !childIsEmptyContainer && paintsBox
+        val childDraws = when (childCount) {
+            0 -> 0
+            1 -> {
+                val child = getChildAt(0)
+                when {
+                    child is android.view.ViewGroup && child.childCount > 0 -> 2
+                    child is WhiskerContainerView -> 0
+                    else -> 1
+                }
+            }
+            else -> 2
+        }
+        return drawsOverlap(if (paintsBox) boxPaintLayers else 0, childDraws)
     }
 
     /** Redraws at a new offset into the existing recording, which a move does not change. */
@@ -593,12 +607,25 @@ internal class HostNode(
     private fun drawBackdropBlur(canvas: Canvas) {
         val captureRoot = root ?: return
         if (
-            backdropBlur <= 0f || captureRoot.isRecordingBackdrop || Build.VERSION.SDK_INT < 31 ||
+            backdropBlur <= 0f || Build.VERSION.SDK_INT < 31 ||
             !captureRoot.canRecordBackdrop(this)
         ) {
             return
         }
-        val geometry = resolvedBoxGeometry ?: return
+        val clip = backdropClipPath() ?: return
+        if (captureRoot.isRecordingBackdrop) {
+            // A later capture shows this blur as last recorded rather than nesting another capture.
+            backdropRenderer?.drawIntoCapture(canvas, captureRoot, this, clip)
+            return
+        }
+        val renderer = backdropRenderer ?: HostBackdropBlurRenderer().also {
+            backdropRenderer = it
+        }
+        renderer.draw(canvas, captureRoot, this, backdropBlur, clip)
+    }
+
+    private fun backdropClipPath(): Path? {
+        val geometry = resolvedBoxGeometry ?: return null
         // Each layout pass assigns a new geometry instance, so identity is enough to reuse the
         // clip across the redraws a moving backdrop causes.
         if (geometry !== backdropClipGeometry) {
@@ -613,11 +640,7 @@ internal class HostNode(
             )
             backdropClipGeometry = geometry
         }
-        val clip = backdropClip
-        val renderer = backdropRenderer ?: HostBackdropBlurRenderer().also {
-            backdropRenderer = it
-        }
-        renderer.draw(canvas, captureRoot, this, backdropBlur, clip)
+        return backdropClip
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -666,3 +689,7 @@ internal class HostNode(
  */
 internal fun isProjectableFlatPlaneTransform(values: FloatArray): Boolean =
     values.size == 16 && values.all(Float::isFinite)
+
+/** True when partial alpha must apply to the composited node, not per draw; a count of 2 means "several". */
+internal fun drawsOverlap(boxPaintLayers: Int, childDraws: Int): Boolean =
+    boxPaintLayers + childDraws > 1

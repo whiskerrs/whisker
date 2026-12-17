@@ -79,10 +79,20 @@ internal fun applyBoxPaint(
         borderWidths = borderWidths,
         cornerRadii = normalizedRadii,
     )
-    val hostNode = node as? HostNode
-    hostNode?.paintsBox = backgroundLayers != null ||
-        Color.alpha(background) != 0 ||
+    val uniformSolidBorder = backgroundLayers == null &&
+        borderStyles.all { it == BORDER_STYLE_SOLID } &&
+        borderWidths.all { it == borderWidths[0] } &&
+        borderColors.all { it == borderColors[0] }
+    val borderVisible =
         borderWidths.indices.any { borderWidths[it] > 0f && Color.alpha(borderColors[it]) != 0 }
+    val hostNode = node as? HostNode
+    hostNode?.paintsBox = backgroundLayers != null || Color.alpha(background) != 0 || borderVisible
+    hostNode?.boxPaintLayers = boxPaintLayerCount(
+        fillVisible = Color.alpha(background) != 0,
+        borderVisible = borderVisible,
+        borderIsOneStroke = uniformSolidBorder,
+        backgroundLayerCount = backgroundLayers?.layers?.size ?: 0,
+    )
     val key = AppliedBoxPaint(
         background, borderWidths, borderColors, borderStyles, normalizedRadii,
         physicalWidth, physicalHeight, backgroundLayers, imageRendering, contentBox,
@@ -93,10 +103,6 @@ internal fun applyBoxPaint(
         node.background = null
         return geometry
     }
-    val uniformSolidBorder = backgroundLayers == null &&
-        borderStyles.all { it == BORDER_STYLE_SOLID } &&
-        borderWidths.all { it == borderWidths[0] } &&
-        borderColors.all { it == borderColors[0] }
     node.background = if (uniformSolidBorder) {
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -152,6 +158,19 @@ internal class AppliedBoxPaint(
     /** True when the box has no fill, no border and no background layer, so it draws nothing. */
     fun paintsNothing(): Boolean =
         backgroundLayers == null && Color.alpha(background) == 0 && borderWidths.all { it <= 0f }
+}
+
+/** Visible draws a box paint stacks; a border drawn side by side, not as one stroke, counts as two. */
+internal fun boxPaintLayerCount(
+    fillVisible: Boolean,
+    borderVisible: Boolean,
+    borderIsOneStroke: Boolean,
+    backgroundLayerCount: Int,
+): Int {
+    var count = backgroundLayerCount
+    if (fillVisible) count += 1
+    if (borderVisible) count += if (borderIsOneStroke) 1 else 2
+    return count
 }
 
 private fun resolveLength(length: Float, fraction: Float, axis: Float): Float =
