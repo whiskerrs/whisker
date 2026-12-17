@@ -775,6 +775,7 @@ internal class HostScene(
             node.imageRendering,
             contentBox,
         )
+        node.refreshWillNotDraw()
         node.setOverflowClipGeometry(
             geometry,
             RectF(

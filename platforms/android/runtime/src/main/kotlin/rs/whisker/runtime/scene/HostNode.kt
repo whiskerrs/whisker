@@ -16,6 +16,7 @@ import rs.whisker.runtime.WhiskerView
 import rs.whisker.runtime.WhiskerChildPolicy
 import rs.whisker.runtime.WhiskerContainerView
 import rs.whisker.runtime.WhiskerMountedElement
+import rs.whisker.runtime.paint.AppliedBoxPaint
 import rs.whisker.runtime.paint.HostBoxPaint
 import rs.whisker.runtime.paint.HostBackgroundLayers
 import rs.whisker.runtime.paint.HostBoxShadow
@@ -67,6 +68,11 @@ internal class HostNode(
     var paint: HostBoxPaint? = null
     var backgroundLayers: HostBackgroundLayers? = null
     var boxShadows: List<HostBoxShadow> = emptyList()
+        set(value) {
+            field = value
+            refreshWillNotDraw()
+        }
+    internal var appliedBoxPaint: AppliedBoxPaint? = null
     var clipPath: HostClipPath? = null
     var mountedElement: WhiskerMountedElement? = null
     var zOrder: Int = 0
@@ -75,6 +81,7 @@ internal class HostNode(
         set(value) {
             field = value
             updateBackdropRegistration()
+            refreshWillNotDraw()
             invalidate()
         }
     internal var hitTestBehavior: Int = 0
@@ -90,6 +97,8 @@ internal class HostNode(
     private var needsCanvasTransformFallback = false
     private var needsSoftwareCanvasTransform = false
     private var overflowClipRect = RectF()
+    private var overflowClipContentBox = RectF()
+    private var overflowClipMounted: WhiskerMountedElement? = null
     private var overflowClipPath: Path? = null
     private var contentClipPath: Path? = null
     private var paintClipPath: Path? = null
@@ -98,7 +107,22 @@ internal class HostNode(
     private var whiskerVisible = true
 
     init {
-        setWillNotDraw(false)
+        setWillNotDraw(true)
+    }
+
+    /**
+     * A node that paints nothing of its own skips [draw] and only dispatches to
+     * its children. Call after anything [draw] reads changes.
+     */
+    fun refreshWillNotDraw() {
+        setWillNotDraw(
+            background == null &&
+                boxShadows.isEmpty() &&
+                paintClipPath == null &&
+                backdropBlur <= 0f &&
+                !needsCanvasTransformFallback &&
+                !needsSoftwareCanvasTransform,
+        )
     }
 
     fun setHitTestBehavior(value: Int) {
@@ -211,6 +235,22 @@ internal class HostNode(
         invalidate()
     }
 
+    /**
+     * Re-records this node when it crosses fully transparent: [draw] and
+     * [dispatchDraw] record nothing at alpha 0, and an alpha-only change does
+     * not dirty the display list on its own.
+     */
+    override fun setAlpha(alpha: Float) {
+        val wasTransparent = this.alpha == 0f
+        super.setAlpha(alpha)
+        if (wasTransparent != (alpha == 0f)) invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (alpha == 0f) return
+        super.dispatchDraw(canvas)
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (!whiskerVisible) return false
         return when (hitTestBehavior) {
@@ -225,7 +265,19 @@ internal class HostNode(
 
     /** [contentBox] is in physical pixels relative to this node's border box. */
     fun setOverflowClipGeometry(geometry: ResolvedBoxGeometry, contentBox: RectF) {
+        val previous = resolvedBoxGeometry
         resolvedBoxGeometry = geometry
+        if (
+            previous != null && overflowClipMounted === mountedElement &&
+            overflowClipContentBox == contentBox &&
+            previous.width == geometry.width && previous.height == geometry.height &&
+            previous.borderWidths.contentEquals(geometry.borderWidths) &&
+            previous.cornerRadii.contentEquals(geometry.cornerRadii)
+        ) {
+            return
+        }
+        overflowClipContentBox = RectF(contentBox)
+        overflowClipMounted = mountedElement
         val top = geometry.borderWidths[0].coerceIn(0f, geometry.height)
         val right = geometry.borderWidths[1].coerceIn(0f, geometry.width)
         val bottom = geometry.borderWidths[2].coerceIn(0f, geometry.height)
@@ -287,6 +339,7 @@ internal class HostNode(
 
     fun setPaintClipPath(path: Path?) {
         paintClipPath = path
+        refreshWillNotDraw()
         invalidate()
         (parent as? android.view.View)?.invalidate()
     }
@@ -339,6 +392,7 @@ internal class HostNode(
             needsCanvasTransformFallback = !applyNativeTransform(localTransform)
             needsSoftwareCanvasTransform = !needsCanvasTransformFallback
         }
+        refreshWillNotDraw()
         invalidate()
         (parent as? android.view.View)?.invalidate()
     }
@@ -383,6 +437,7 @@ internal class HostNode(
         root?.drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
     override fun draw(canvas: Canvas) {
+        if (alpha == 0f) return
         if (
             !needsCanvasTransformFallback &&
             (!needsSoftwareCanvasTransform || canvas.isHardwareAccelerated)
