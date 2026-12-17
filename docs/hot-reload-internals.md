@@ -94,6 +94,12 @@ wired in (`prepare_hot_reload_capture` in `lib.rs`):
   envelope as xcodebuild's Build Phase, so the two share one set of
   dependency artifacts.
 
+On iOS, when the generated Xcode project and the local Swift packages it
+references are unchanged since the last successful xcodebuild,
+`installer.rs` skips xcodebuild and re-embeds and re-signs the freshly
+built framework instead (`ios_native_cache.rs`;
+`WHISKER_NO_NATIVE_CACHE=1` always runs xcodebuild).
+
 After that build completes the caches are populated, and
 `Patcher::initialize` (`hotpatch/patcher.rs`) reads them plus the
 original on-device binary's symbol table (`HotpatchModuleCache`).
