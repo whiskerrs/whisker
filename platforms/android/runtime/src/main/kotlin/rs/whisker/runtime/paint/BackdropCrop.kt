@@ -21,6 +21,12 @@ internal fun backdropCropBounds(
     rootHeight: Int,
     radiusPx: Float,
 ): IntArray? {
+    if (targetWidth <= 0f || targetHeight <= 0f ||
+        targetLeft + targetWidth <= 0f || targetTop + targetHeight <= 0f ||
+        targetLeft >= rootWidth.toFloat() || targetTop >= rootHeight.toFloat()
+    ) {
+        return null
+    }
     // RenderEffect's blur radius maps to sigma ≈ 0.57735 * radius + 0.5; three sigmas cover the kernel.
     val reach = ceil(radiusPx * 1.75f + 1.5f)
     val left = floor(targetLeft - reach).toInt().coerceAtLeast(0)
@@ -71,6 +77,51 @@ internal fun reusesBackdropCrop(recorded: IntArray?, needed: IntArray, moving: B
     return recorded[0] <= needed[0] && recorded[1] <= needed[1] &&
         recorded[2] >= needed[2] && recorded[3] >= needed[3]
 }
+
+/** Root-space rectangle to record for a moving target: its travel when [restingCrop] is known, else the root. */
+internal fun movingBackdropCropBounds(
+    currentCrop: IntArray,
+    restingCrop: IntArray?,
+    rootWidth: Int,
+    rootHeight: Int,
+): IntArray {
+    if (restingCrop == null) return intArrayOf(0, 0, rootWidth, rootHeight)
+    return intArrayOf(
+        minOf(currentCrop[0], restingCrop[0]).coerceAtLeast(0),
+        minOf(currentCrop[1], restingCrop[1]).coerceAtLeast(0),
+        maxOf(currentCrop[2], restingCrop[2]).coerceAtMost(rootWidth),
+        maxOf(currentCrop[3], restingCrop[3]).coerceAtMost(rootHeight),
+    )
+}
+
+/** Root-space `[left, top, right, bottom]` covering [before] and [after], or null when either is unbounded. */
+internal fun unionPaintBounds(before: FloatArray?, after: FloatArray?): FloatArray? {
+    if (before == null || after == null) return null
+    return floatArrayOf(
+        minOf(before[0], after[0]),
+        minOf(before[1], after[1]),
+        maxOf(before[2], after[2]),
+        maxOf(before[3], after[3]),
+    )
+}
+
+/** True when a change painting only within root-space [bounds] cannot reach the recorded [crop]. */
+internal fun paintBoundsMissCrop(bounds: FloatArray?, crop: IntArray): Boolean =
+    bounds != null &&
+        (bounds[2] <= crop[0] || bounds[0] >= crop[2] || bounds[3] <= crop[1] || bounds[1] >= crop[3])
+
+/** RenderNodes prepareTree visits per draw of a recording: its output and capture plus [nestedVisits]. */
+internal fun backdropRecordingVisits(nestedVisits: Int): Int = 2 + nestedVisits
+
+/**
+ * True when a capture already spending [spentVisits] may also draw a recording costing [visits];
+ * unbounded, N mutually overlapping backdrops would cost prepareTree 2^N visits.
+ */
+internal fun fitsNestedBackdropBudget(spentVisits: Int, visits: Int): Boolean =
+    spentVisits + visits <= BACKDROP_NESTED_VISIT_BUDGET
+
+/** Nested visits one capture may reference: four fully stacked backdrops each see all below. */
+internal const val BACKDROP_NESTED_VISIT_BUDGET = 16
 
 /** How long after its last move a backdrop target keeps reusing an enlarged recording. */
 internal const val BACKDROP_SETTLE_MILLIS = 300L

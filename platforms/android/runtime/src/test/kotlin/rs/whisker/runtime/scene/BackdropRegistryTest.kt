@@ -72,8 +72,49 @@ class BackdropRegistryTest {
 
         assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(scrollingContent))
         assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(scrollingRow))
-        assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(backdrop))
         assertTrue(registry.affectedBy(floatingButton).isEmpty())
+    }
+
+    @Test
+    fun `an earlier backdrop's own change re-records a later backdrop`() {
+        val registry = registry()
+        registry.update(backdrop, active = true)
+        registry.update(floatingButton, active = true)
+
+        // The button's capture replays the earlier backdrop inline: its tint, position and opacity
+        // are baked into the recording, while its children are referenced.
+        assertEquals(listOf(floatingButton to Recapture), registry.affectedBy(backdrop))
+        assertEquals(
+            listOf(floatingButton to Recapture),
+            registry.affectedBy(backdrop, BackdropChange.Transform),
+        )
+        assertEquals(
+            listOf(floatingButton to Recapture),
+            registry.affectedBy(backdrop, BackdropChange.Opacity),
+        )
+        assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(backdropChild))
+
+        registry.update(backdrop, active = false)
+        assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(backdrop))
+    }
+
+    @Test
+    fun `an ancestor shared by two backdrop chains stays inline until both are gone`() {
+        val sheetHost = Node(underScreen)
+        val sheet = Node(sheetHost)
+        val header = Node(sheetHost)
+        val registry = registry()
+        registry.update(sheet, active = true)
+        registry.update(header, active = true)
+        registry.update(floatingButton, active = true)
+
+        registry.update(sheet, active = false)
+        assertEquals(
+            listOf(header to Recapture, floatingButton to Recapture),
+            registry.affectedBy(sheetHost),
+        )
+        registry.update(header, active = false)
+        assertEquals(listOf(floatingButton to Redraw), registry.affectedBy(sheetHost))
     }
 
     @Test
@@ -138,13 +179,34 @@ class BackdropRegistryTest {
             val registry = registry()
             val backdrops = nodes.shuffled(random).take(6)
             backdrops.forEach { registry.update(it, active = true) }
+            val inline = backdrops.flatMap { generateSequence(it, Node::parent).toList() }.toSet()
             for (target in nodes) {
                 val expected = backdrops.mapNotNull { backdrop ->
-                    referenceDependency(target, backdrop)?.let { backdrop to it }
+                    referenceDependency(target, backdrop)
+                        ?.let { if (it == Redraw && target in inline) Recapture else it }
+                        ?.let { backdrop to it }
                 }
                 assertEquals(expected.toSet(), registry.affectedBy(target).toSet())
             }
         }
+    }
+
+    @Test
+    fun `every active backdrop and its ancestors are collected`() {
+        val localRoot = Node(null)
+        val route = Node(localRoot)
+        val blur = Node(route)
+        val sibling = Node(route)
+        val sheet = Node(localRoot)
+        val registry = registry()
+        registry.update(blur, active = true)
+        registry.update(sheet, active = true)
+
+        val collected = HashSet<Node>()
+        registry.collectAllPathsInto(collected)
+
+        assertEquals(setOf(localRoot, route, blur, sheet), collected)
+        assertTrue(sibling !in collected)
     }
 
     /** The previous implementation, which compared full root paths. */
