@@ -113,6 +113,9 @@ class AudioModule : Module() {
                 if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             WhiskerValue.Null
         }
+        // TODO: honor both settings. Playback ignores the ringer mode and
+        // requests no audio focus, so it always mixes with other apps.
+        Function("setAudioMode") { _ -> WhiskerValue.Null }
         Function("release") { args ->
             args.getOrNull(0)?.asInt()?.let { id ->
                 tickRunnables.remove(id)?.let { positionTicker.removeCallbacks(it) }
