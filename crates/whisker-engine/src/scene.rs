@@ -1,6 +1,7 @@
 //! Retained scene state and coalescing frame journal.
 
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
@@ -277,7 +278,7 @@ enum DirtySlot {
 #[derive(Clone, Debug, Default)]
 struct ChangeJournal {
     operations: Vec<Operation>,
-    coalesced: HashMap<DirtySlot, usize>,
+    coalesced: FxHashMap<DirtySlot, usize>,
 }
 
 impl ChangeJournal {
@@ -379,6 +380,11 @@ impl Scene {
     /// Returns the node currently retaining one pointer capture.
     pub fn pointer_capture_target(&self, pointer: PointerId) -> Option<NodeId> {
         self.pointer_captures.get(&pointer).copied()
+    }
+
+    /// Returns whether any pointer capture is retained.
+    pub fn has_pointer_captures(&self) -> bool {
+        !self.pointer_captures.is_empty()
     }
 
     #[cfg(test)]
@@ -1765,10 +1771,12 @@ mod tests {
             .set_pointer_capture(child, pointer(2))
             .expect("capture second");
         present_and_accept(&mut scene, &mut renderer);
+        assert!(scene.has_pointer_captures());
 
         scene.release_pointer_captures().expect("release all");
         assert_eq!(scene.pointer_capture_target(pointer(1)), None);
         assert_eq!(scene.pointer_capture_target(pointer(2)), None);
+        assert!(!scene.has_pointer_captures());
         let packet = present_and_accept(&mut scene, &mut renderer);
         assert_eq!(
             packet.operations,

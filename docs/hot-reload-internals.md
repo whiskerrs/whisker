@@ -83,6 +83,22 @@ wired in (`prepare_hot_reload_capture` in `lib.rs`):
 - `-C linker=whisker-linker-shim` — records each linker invocation's
   argv (keyed by output basename) to the linker-args cache, then
   forwards to the real linker.
+- The envelope also adds `-Cdebug-assertions=on -Copt-level=0` and the
+  export-dynamic link flag to every crate of the target triple.
+  `-Csave-temps` is different: only the user crate's final link is ever
+  replayed, so Android, iOS and macOS pass it to that crate alone
+  (`cargo rustc -- -Csave-temps=y`) instead of leaving every
+  dependency's intermediates on disk. Linux, Windows and Web, which
+  build the user crate as a dependency of the generated host, keep it in
+  `RUSTFLAGS`. The dev-server's own iOS compile runs inside the same
+  envelope as xcodebuild's Build Phase, so the two share one set of
+  dependency artifacts.
+
+On iOS, when the generated Xcode project and the local Swift packages it
+references are unchanged since the last successful xcodebuild,
+`installer.rs` skips xcodebuild and re-embeds and re-signs the freshly
+built framework instead (`ios_native_cache.rs`;
+`WHISKER_NO_NATIVE_CACHE=1` always runs xcodebuild).
 
 After that build completes the caches are populated, and
 `Patcher::initialize` (`hotpatch/patcher.rs`) reads them plus the
@@ -443,6 +459,38 @@ Device log lines and stream names pass through `strip_controls` before
 reaching the TUI or plain terminal output: C0, DEL and C1 controls and
 bidirectional formatting characters are removed, and tabs are kept in
 the line.
+
+## On-screen status badge
+
+A Hot Reload build draws a small badge in the bottom-left corner of the
+app, so the state of the patch channel is visible without the terminal:
+
+| Badge | Meaning |
+|---|---|
+| green `hot reload ready` | authenticated to `whisker run`, no patch applied yet |
+| green `hot reload #N` | `N` patches applied in this process |
+| grey `hot reload offline` | nothing answers at the development address |
+| red `hot reload off: not launched by whisker run` | the process has no session secret |
+| red `hot reload rejected` | the server refused this app (another session's secret, or a protocol error) |
+| red `… · patch failed` | the latest patch could not be staged or applied |
+
+The receiver and `apply_pending_patch` publish those states through
+`whisker_dev_runtime::status`. On native Hosts
+`whisker::__main_runtime::call_user_app` appends the badge to the element the
+application returns (`whisker::dev_indicator`), so one implementation serves
+Android, iOS, macOS, Linux and Windows and a root remount rebuilds it. It is
+an absolutely positioned child that ignores pointer events: the root keeps
+its viewport sizing and taps pass through. A root that takes no element
+children shows no badge. On Web the development bootstrap `whisker run`
+injects into `index.html` draws the same badge as a DOM element; the Web
+Host reports each patch's outcome to it with a `whisker-hot-patch-applied`
+or `whisker-hot-patch-failed` window event once the patch has committed.
+
+Both exist only under the `hot-reload` feature, which `whisker run` enables
+and release builds never do (see [Release environment boundary](#release-environment-boundary)).
+
+`whisker run`'s plain output reports the same link from the host side: a
+`server  ws://… · N client(s)` line on every connect and disconnect.
 
 ## Known boundaries
 

@@ -11,12 +11,32 @@ use std::path::{Path, PathBuf};
 pub const TARGET: &str = "wasm32-unknown-unknown";
 pub const OUTPUT_STEM: &str = "whisker_app";
 const DEVELOPMENT_MARKER: &str = "// __WHISKER_DEVELOPMENT_BOOTSTRAP__";
-const DEVELOPMENT_BOOTSTRAP: &str = r#"const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+const DEVELOPMENT_BOOTSTRAP: &str = r##"const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      const badge = document.body.appendChild(document.createElement("div"));
+      badge.style.cssText = "position:fixed;left:30px;bottom:10px;z-index:2147483647;pointer-events:none;display:flex;align-items:center;height:15px;padding:0 7px 0 6px;border-radius:8px;background:rgba(20,20,20,.72);color:#fff;font:9px system-ui,sans-serif;white-space:nowrap";
+      const dot = badge.appendChild(document.createElement("span"));
+      dot.style.cssText = "width:6px;height:6px;margin-right:4px;border-radius:3px";
+      const label = badge.appendChild(document.createElement("span"));
+      let patches = 0;
+      const report = (color, text) => {
+        dot.style.background = color;
+        label.textContent = text;
+      };
+      const reportConnected = () =>
+        report("#34c759", patches ? `hot reload #${patches}` : "hot reload ready");
+      const reportFailed = () => report("#ff453a", `hot reload #${patches} · patch failed`);
+      report("#9a9a9a", "hot reload offline");
+      window.addEventListener("whisker-hot-patch-applied", () => {
+        patches += 1;
+        reportConnected();
+      });
+      window.addEventListener("whisker-hot-patch-failed", reportFailed);
       const connect = () => {
         const socket = new WebSocket(`${protocol}//${location.host}/whisker-dev`);
         socket.binaryType = "arraybuffer";
         socket.addEventListener("open", () => {
           socket.send(JSON.stringify({ kind: "hello", aslr_reference: 0 }));
+          reportConnected();
         });
         socket.addEventListener("message", (event) => {
           if (typeof event.data === "string") {
@@ -31,11 +51,19 @@ const DEVELOPMENT_BOOTSTRAP: &str = r#"const protocol = location.protocol === "h
             8,
           ).getBigUint64(0));
           const header = new TextDecoder().decode(frame.subarray(8, 8 + headerLength));
-          whisker.__whisker_apply_hot_patch(header, frame.subarray(8 + headerLength));
+          try {
+            whisker.__whisker_apply_hot_patch(header, frame.subarray(8 + headerLength));
+          } catch (error) {
+            reportFailed();
+            throw error;
+          }
         });
-        socket.addEventListener("close", () => setTimeout(connect, 500));
+        socket.addEventListener("close", () => {
+          report("#9a9a9a", "hot reload offline");
+          setTimeout(connect, 500);
+        });
       };
-      connect();"#;
+      connect();"##;
 
 #[derive(Debug, Clone)]
 pub struct WebBuild {
@@ -249,6 +277,12 @@ mod tests {
                 .replace(DEVELOPMENT_MARKER, DEVELOPMENT_BOOTSTRAP)
                 .contains("WebSocket")
         );
+        assert!(
+            !source
+                .replace(DEVELOPMENT_MARKER, "")
+                .contains("hot reload")
+        );
+        assert!(DEVELOPMENT_BOOTSTRAP.contains("hot reload ready"));
     }
 
     #[test]

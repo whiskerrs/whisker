@@ -7,6 +7,15 @@ private final class OverflowMaskLayer: CAShapeLayer {
     override func action(forKey event: String) -> CAAction? { nil }
 }
 
+/// A shape layer whose property changes apply immediately.
+///
+/// Layers outside a view's backing layer start an implicit 0.25 s animation for
+/// every property change. Shadows and masks follow the node's geometry, so those
+/// animations lag behind and keep Core Animation compositing after each update.
+final class HostActionlessShapeLayer: CAShapeLayer {
+    override func action(forKey event: String) -> CAAction? { nil }
+}
+
 private final class HostPaintLayer: CALayer {
     // A layer outside a view animates every property change unless told otherwise.
     override func action(forKey event: String) -> CAAction? { nil }
@@ -36,7 +45,7 @@ final class WhiskerNodeView: UIView {
     private var overflowMaskScrollOrigin = CGPoint.zero
     private var overflowMaskCompositionBounds = CGRect.zero
     private var ancestorScrollObservations: [NSKeyValueObservation] = []
-    private let clipPathMask = CAShapeLayer()
+    private let clipPathMask = HostActionlessShapeLayer()
     private let contentClipMask = OverflowMaskLayer()
     private var clipPath: HostClipPath?
     private var boxShadows: [HostBoxShadow] = []
@@ -290,14 +299,17 @@ final class WhiskerNodeView: UIView {
     }
 
     func setBoxShadows(_ shadows: [HostBoxShadow]) {
+        // Visual effects reach the host as one bundle, so an unrelated change
+        // resends the same shadows; rebuilding them would re-render every shadow.
+        guard shadows != boxShadows else { return }
         while boxShadowLayers.count > shadows.count {
             boxShadowLayers.removeLast().removeFromSuperlayer()
             boxShadowMaskLayers.removeLast()
         }
         while boxShadowLayers.count < shadows.count {
-            let shadowLayer = CAShapeLayer()
+            let shadowLayer = HostActionlessShapeLayer()
             boxShadowLayers.append(shadowLayer)
-            boxShadowMaskLayers.append(CAShapeLayer())
+            boxShadowMaskLayers.append(HostActionlessShapeLayer())
         }
         boxShadows = shadows
         boxShadowLayers.forEach { $0.removeFromSuperlayer() }
@@ -470,15 +482,19 @@ final class WhiskerNodeView: UIView {
             translationX: -layerFrame.minX,
             y: -layerFrame.minY
         )
+        // The filled caster sits one layer-width to the left, outside the mask, so only its offset
+        // shadow lands in the frame; drawing it in place would leave an unblurred copy of the shape.
+        var casterTranslation = translation.translatedBy(x: -layerFrame.width, y: 0)
+        let casterPath = shadowPath.copy(using: &casterTranslation)
         shadowLayer.frame = layerFrame
-        shadowLayer.path = shadowPath.copy(using: &translation)
+        shadowLayer.path = casterPath
         shadowLayer.fillColor = shadow.color.cgColor
         shadowLayer.fillRule = .nonZero
         shadowLayer.strokeColor = nil
-        shadowLayer.shadowPath = shadowPath.copy(using: &translation)
+        shadowLayer.shadowPath = casterPath
         shadowLayer.shadowColor = shadow.color.withAlphaComponent(1).cgColor
         shadowLayer.shadowOpacity = Float(shadow.color.cgColor.alpha)
-        shadowLayer.shadowOffset = .zero
+        shadowLayer.shadowOffset = CGSize(width: layerFrame.width, height: 0)
         shadowLayer.shadowRadius = shadow.blurRadius / 2
 
         let maskPath = CGMutablePath()

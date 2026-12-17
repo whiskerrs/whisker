@@ -101,6 +101,13 @@ fn apple_slices_never_let_rustc_strip() {
 }
 
 #[test]
+fn only_hot_reload_slices_compile_incrementally() {
+    let incremental = ("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    assert!(release_profile_env(true).contains(&incremental));
+    assert!(!release_profile_env(false).contains(&incremental));
+}
+
+#[test]
 fn only_production_slices_drop_local_symbols() {
     assert!(strip_link_args(false).contains(&"-Clink-arg=-Wl,-x"));
     assert!(!strip_link_args(true).contains(&"-Clink-arg=-Wl,-x"));
@@ -201,9 +208,9 @@ fn swift_call_sites_are_all_exported() {
         }
     }
 
-    // Monorepo layout only — a published crate has no CNG templates.
+    // Monorepo layout only — a published crate has no Swift Host sources.
     let ios = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../whisker-cng/src/templates/ios/Sources");
+        .join("../../platforms/ios/Sources/WhiskerRuntime");
     if !ios.is_dir() {
         return;
     }
@@ -255,6 +262,8 @@ fn xcodebuild_noise_drops_successful_diagnostic_framing() {
         "{ platform:macOS, arch:arm64, id:00008132-000221500EA3801C, name:My Mac }",
         "note: Run script build phase 'Whisker Build Rust App' will be run during every build",
         "/ws/BoxPaint.swift:759:34: warning: variable 'alpha' was never mutated",
+        "2026-12-02 09:09:42.934 xcodebuild[65032:23452713] [MT] IDESchemeActionsInvocationRecord: Device <DVTiPhonePlaceholder: 0x7c542626c0 (Any iOS Device | undefined_arch)> is missing operatingSystemVersion",
+        "2026-12-02 09:19:26.894 xcodebuild[72131:23496466] [MT] IDEDistribution: Command line name \"ad-hoc\" is deprecated. Use \"release-testing\" instead.",
     ] {
         assert!(super::is_xcodebuild_noise(line), "{line}");
     }
@@ -262,6 +271,9 @@ fn xcodebuild_noise_drops_successful_diagnostic_framing() {
         "/ws/BoxPaint.swift:759:34: error: cannot find 'x' in scope",
         "error: the following command failed with exit code 65",
         "** BUILD FAILED **",
+        "** ARCHIVE FAILED **",
+        "error: exportArchive No Team Found in Archive",
+        "** EXPORT FAILED **",
     ] {
         assert!(!super::is_xcodebuild_noise(line), "{line}");
     }

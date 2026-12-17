@@ -649,7 +649,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.0",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -1010,10 +1010,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "ecdsa"
-version = "0.17.0"
+name = "earcutr"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "79127ed59a85d7687c409e9978547cffb7dc79675355ed22da6b66fd5f6ead01"
+dependencies = [
+ "itertools 0.11.0",
+ "num-traits",
+]
+
+[[package]]
+name = "ecdsa"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1588,6 +1598,42 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
 ]
 
 [[package]]
@@ -2218,6 +2264,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
+
+[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2314,6 +2366,15 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
+name = "itertools"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1c173a5686ce8bfa551b3563d0c2170bf24ca44da99c7ca4bfdab5418c3fe57"
+dependencies = [
+ "either",
+]
 
 [[package]]
 name = "itertools"
@@ -3118,9 +3179,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"
@@ -3926,9 +3987,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3936,18 +3997,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3956,9 +4017,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -4320,7 +4381,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -5480,7 +5541,7 @@ dependencies = [
 
 [[package]]
 name = "whisker"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -5489,6 +5550,7 @@ dependencies = [
  "whisker-animation",
  "whisker-config",
  "whisker-css",
+ "whisker-dev-runtime",
  "whisker-driver",
  "whisker-engine",
  "whisker-macros",
@@ -5499,7 +5561,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-animation"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "whisker-css",
  "whisker-runtime",
@@ -5507,7 +5569,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-asset"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "anyhow",
  "serde",
@@ -5520,7 +5582,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-asset-macros"
-version = "0.13.8"
+version = "0.13.9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5529,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-audio"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "anyhow",
  "serde",
@@ -5549,7 +5611,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-audio-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
@@ -5559,7 +5621,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-build"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "indicatif",
@@ -5599,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-cli"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -5626,7 +5688,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-cng"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -5641,8 +5703,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "whisker-commitcity"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "whisker",
+ "whisker-cng",
+ "whisker-input",
+ "whisker-safe-area",
+ "whisker-scene",
+ "whisker-surface",
+]
+
+[[package]]
 name = "whisker-config"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -5652,7 +5732,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-credentials"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "age",
  "anyhow",
@@ -5663,7 +5743,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-css"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "whisker-macros",
  "whisker-style",
@@ -5671,7 +5751,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-dev-protocol"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "hmac 0.12.1",
  "serde",
@@ -5682,7 +5762,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-dev-runtime"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "futures-util",
  "libc",
@@ -5699,7 +5779,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-dev-server"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "ar",
@@ -5728,7 +5808,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-driver"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "whisker-dev-runtime",
  "whisker-driver-sys",
@@ -5738,15 +5818,16 @@ dependencies = [
 
 [[package]]
 name = "whisker-driver-sys"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "whisker-engine"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
+ "rustc-hash 2.1.3",
  "whisker-layout",
  "whisker-protocol",
  "whisker-style",
@@ -5754,7 +5835,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "plist",
@@ -5773,7 +5854,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-analytics"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "serde",
@@ -5785,15 +5866,19 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-auth"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
+ "anyhow",
+ "plist",
+ "serde",
  "whisker",
  "whisker-firebase-core",
+ "whisker-plugin",
 ]
 
 [[package]]
 name = "whisker-firebase-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "serde",
@@ -5803,7 +5888,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-crashlytics"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "serde",
@@ -5825,7 +5910,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-firestore"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "whisker",
@@ -5834,7 +5919,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-messaging"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "serde",
@@ -5846,7 +5931,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-firebase-storage"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "whisker",
  "whisker-firebase-core",
@@ -5854,7 +5939,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-fmt"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -5867,7 +5952,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-haptics"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "anyhow",
  "serde",
@@ -5877,7 +5962,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-haptics-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "js-sys",
  "web-sys",
@@ -5894,7 +5979,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-icons"
-version = "0.14.5"
+version = "0.14.6"
 dependencies = [
  "whisker",
  "whisker-svg",
@@ -5912,7 +5997,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-image"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -5934,7 +6019,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-image-linux"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
  "whisker-image",
@@ -5943,7 +6028,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-image-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "web-sys",
  "whisker-web",
@@ -5951,7 +6036,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-input"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "serde",
  "whisker",
@@ -5968,7 +6053,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-input-linux"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
  "whisker-linux",
@@ -5977,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-input-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "serde",
  "wasm-bindgen-test",
@@ -5988,14 +6073,14 @@ dependencies = [
 
 [[package]]
 name = "whisker-keyboard"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
 
 [[package]]
 name = "whisker-keyboard-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "web-sys",
  "whisker-web",
@@ -6003,8 +6088,9 @@ dependencies = [
 
 [[package]]
 name = "whisker-layout"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
+ "rustc-hash 2.1.3",
  "taffy",
  "whisker-protocol",
  "whisker-style",
@@ -6012,7 +6098,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-linux"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "csscolorparser",
  "gtk4",
@@ -6027,15 +6113,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "whisker-livecities"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "whisker",
+ "whisker-asset",
+ "whisker-cng",
+ "whisker-image",
+ "whisker-map",
+ "whisker-safe-area",
+ "whisker-scene",
+]
+
+[[package]]
 name = "whisker-local-store"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
 
 [[package]]
 name = "whisker-local-store-desktop"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "serde_json",
  "whisker",
@@ -6043,7 +6143,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-local-store-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "web-sys",
  "whisker-web",
@@ -6051,7 +6151,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-macro-syntax"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
@@ -6059,7 +6159,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-macros"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6067,6 +6167,40 @@ dependencies = [
  "serde_json",
  "syn 2.0.119",
  "whisker-macro-syntax",
+]
+
+[[package]]
+name = "whisker-map"
+version = "0.1.2"
+dependencies = [
+ "bytemuck",
+ "earcutr",
+ "flate2",
+ "glam",
+ "image",
+ "js-sys",
+ "pollster",
+ "serde_json",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "whisker",
+ "whisker-style",
+ "whisker-surface",
+ "whisker-wgpu",
+]
+
+[[package]]
+name = "whisker-map-example"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "whisker",
+ "whisker-cng",
+ "whisker-map",
+ "whisker-safe-area",
 ]
 
 [[package]]
@@ -6086,7 +6220,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-paths"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
@@ -6102,7 +6236,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-plugin"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -6111,14 +6245,14 @@ dependencies = [
 
 [[package]]
 name = "whisker-protocol"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "whisker-value",
 ]
 
 [[package]]
 name = "whisker-router"
-version = "0.14.7"
+version = "0.14.8"
 dependencies = [
  "anyhow",
  "serde",
@@ -6143,7 +6277,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-router-web"
-version = "0.14.7"
+version = "0.14.8"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -6153,12 +6287,13 @@ dependencies = [
 
 [[package]]
 name = "whisker-runtime"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
  "linkme",
+ "rustc-hash 2.1.3",
  "serde",
  "slotmap",
  "whisker-engine",
@@ -6169,19 +6304,23 @@ dependencies = [
 
 [[package]]
 name = "whisker-safe-area"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
 
 [[package]]
 name = "whisker-scene"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
+ "base64 0.22.1",
  "bytemuck",
  "glam",
+ "gltf",
  "image",
+ "naga",
  "pollster",
+ "serde_json",
  "whisker",
  "whisker-surface",
  "whisker-wgpu",
@@ -6199,7 +6338,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-secure-store"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
@@ -6234,11 +6373,11 @@ dependencies = [
 
 [[package]]
 name = "whisker-style"
-version = "0.19.1"
+version = "0.19.4"
 
 [[package]]
 name = "whisker-submit"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6273,15 +6412,16 @@ dependencies = [
 
 [[package]]
 name = "whisker-surface"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
+ "serde",
  "web-sys",
  "whisker",
 ]
 
 [[package]]
 name = "whisker-surface-linux"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "whisker",
  "whisker-linux",
@@ -6290,7 +6430,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-surface-web"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "web-sys",
  "whisker-surface",
@@ -6299,7 +6439,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-svg"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "base64 0.22.1",
  "csscolorparser",
@@ -6319,7 +6459,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-svg-linux"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
  "whisker-linux",
@@ -6328,7 +6468,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-svg-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "base64 0.22.1",
  "whisker-svg",
@@ -6337,7 +6477,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-value"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -6345,14 +6485,14 @@ dependencies = [
 
 [[package]]
 name = "whisker-video"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "whisker",
 ]
 
 [[package]]
 name = "whisker-video-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
@@ -6361,7 +6501,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-web"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "base64 0.22.1",
  "js-sys",
@@ -6384,7 +6524,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-web-browser"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "futures-channel",
  "whisker",
@@ -6392,7 +6532,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-web-browser-desktop"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "open",
  "whisker",
@@ -6400,7 +6540,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-web-browser-web"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "web-sys",
  "whisker",
@@ -6409,7 +6549,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-webview"
-version = "0.14.8"
+version = "0.14.10"
 dependencies = [
  "serde",
  "whisker",
@@ -6426,7 +6566,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-wgpu"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ash",
  "pollster",
@@ -6449,14 +6589,14 @@ dependencies = [
 
 [[package]]
 name = "whisker-windows"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "whisker",
 ]
 
 [[package]]
 name = "whisker-windows-host-conformance"
-version = "0.19.1"
+version = "0.19.4"
 dependencies = [
  "base64 0.22.1",
  "csscolorparser",

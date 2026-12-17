@@ -183,7 +183,7 @@ pub fn cargo_build_dylib(b: &CargoBuild<'_>) -> Result<PathBuf> {
     let vs_path = vs_dir.join("android-jni-exports.ver");
     std::fs::write(
         &vs_path,
-        b"{\n  global:\n    Java_*;\n    JNI_OnLoad;\n    whisker_view_create;\n    whisker_view_tick;\n    whisker_view_pause;\n    whisker_view_resume;\n    whisker_view_destroy;\n    whisker_view_dispatch_event;\n    whisker_view_dispatch_pointer;\n    whisker_view_dispatch_module_event;\n    whisker_view_dispatch_resource_event;\n};\n",
+        b"{\n  global:\n    Java_*;\n    JNI_OnLoad;\n    whisker_view_create;\n    whisker_view_tick;\n    whisker_view_drive_background;\n    whisker_view_pause;\n    whisker_view_resume;\n    whisker_view_destroy;\n    whisker_view_dispatch_event;\n    whisker_view_dispatch_pointer;\n    whisker_view_dispatch_wheel;\n    whisker_view_dispatch_module_event;\n    whisker_view_dispatch_resource_event;\n};\n",
     )
     .with_context(|| format!("write {}", vs_path.display()))?;
 
@@ -229,6 +229,9 @@ pub fn cargo_build_dylib(b: &CargoBuild<'_>) -> Result<PathBuf> {
         "-C".to_string(),
         "link-arg=-Wl,-z,max-page-size=16384".to_string(),
     ]);
+    if crate_type == "dylib" {
+        cmd.arg(crate::capture::SAVE_TEMPS);
+    }
 
     cmd.env(format!("CC_{triple_env}"), &b.toolchain.clang);
     cmd.env(format!("CXX_{triple_env}"), &b.toolchain.clang_cpp);
@@ -475,8 +478,7 @@ pub fn stage_jni_libs(
 /// envelope `cargo_build_dylib` would apply directly. The env vars
 /// inherit naturally to the gradle plugin's `whisker build-android`
 /// subprocess and then to cargo, so the gradle-built `.so` picks up
-/// the same `-Csave-temps` / `-Cdebug-assertions=on` / `--export-dynamic`
-/// flags. Without this the gradle-built `.so` lacks `--export-dynamic`
+/// the same `-Cdebug-assertions=on` / `--export-dynamic` flags. Without this the gradle-built `.so` lacks `--export-dynamic`
 /// and the patch dylib dlopen fails with `cannot locate symbol` for any
 /// inter-crate reference (`whisker_audio::runtime::NEXT_ID` in practice).
 pub fn run_gradle_assemble(
@@ -558,9 +560,14 @@ fn gradle_command(gen_android: &Path, task: &str) -> Result<Command> {
         ));
     }
     let mut cmd = Command::new(&gradlew);
-    cmd.arg(task)
-        .arg("--no-daemon")
-        .arg("--console=plain")
+    cmd.arg(task);
+    if gradle_daemon_enabled() {
+        // A warm daemon skips JVM start-up and plugin loading; idle ones exit after 30 minutes.
+        cmd.arg("-Dorg.gradle.daemon.idletimeout=1800000");
+    } else {
+        cmd.arg("--no-daemon");
+    }
+    cmd.arg("--console=plain")
         .current_dir(gen_android)
         .env("JAVA_HOME", &java_home)
         // Keep Gradle's nested `modules` / `build-android` calls on the
@@ -581,6 +588,16 @@ fn gradle_command(gen_android: &Path, task: &str) -> Result<Command> {
     }
     crate::ui::mark_nested(&mut cmd);
     Ok(cmd)
+}
+
+/// Set to `0` to start a fresh Gradle JVM for every build.
+pub const GRADLE_DAEMON_ENV: &str = "WHISKER_GRADLE_DAEMON";
+
+fn gradle_daemon_enabled() -> bool {
+    !matches!(
+        std::env::var(GRADLE_DAEMON_ENV).as_deref(),
+        Ok("0" | "false")
+    )
 }
 
 /// Release artifact kinds `whisker build` produces.

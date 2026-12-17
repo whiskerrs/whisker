@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import kotlin.math.min
+import rs.whisker.runtime.scene.HostNode
 
 /** Packed Android projection of one protocol `SetBoxPaint` payload. */
 internal data class HostBoxPaint(val values: FloatArray, val names: Array<String>)
@@ -66,6 +67,32 @@ internal fun applyBoxPaint(
     val physicalHeight = logicalHeight * density
     val normalizedRadii = normalizeRadii(radii, physicalWidth, physicalHeight)
     val borderStyles = IntArray(4) { index -> values[BORDER_STYLES_OFFSET + index].toInt() }
+    val contentBox = RectF(
+        logicalContentBox.left * density,
+        logicalContentBox.top * density,
+        logicalContentBox.right * density,
+        logicalContentBox.bottom * density,
+    )
+    val geometry = ResolvedBoxGeometry(
+        width = physicalWidth,
+        height = physicalHeight,
+        borderWidths = borderWidths,
+        cornerRadii = normalizedRadii,
+    )
+    val hostNode = node as? HostNode
+    hostNode?.paintsBox = backgroundLayers != null ||
+        Color.alpha(background) != 0 ||
+        borderWidths.indices.any { borderWidths[it] > 0f && Color.alpha(borderColors[it]) != 0 }
+    val key = AppliedBoxPaint(
+        background, borderWidths, borderColors, borderStyles, normalizedRadii,
+        physicalWidth, physicalHeight, backgroundLayers, imageRendering, contentBox,
+    )
+    if (hostNode != null && key.sameAs(hostNode.appliedBoxPaint)) return geometry
+    hostNode?.appliedBoxPaint = key
+    if (key.paintsNothing()) {
+        node.background = null
+        return geometry
+    }
     val uniformSolidBorder = backgroundLayers == null &&
         borderStyles.all { it == BORDER_STYLE_SOLID } &&
         borderWidths.all { it == borderWidths[0] } &&
@@ -90,20 +117,41 @@ internal fun applyBoxPaint(
             physicalHeight,
             backgroundLayers,
             imageRendering,
-            RectF(
-                logicalContentBox.left * density,
-                logicalContentBox.top * density,
-                logicalContentBox.right * density,
-                logicalContentBox.bottom * density,
-            ),
+            contentBox,
         )
     }
-    return ResolvedBoxGeometry(
-        width = physicalWidth,
-        height = physicalHeight,
-        borderWidths = borderWidths,
-        cornerRadii = normalizedRadii,
-    )
+    return geometry
+}
+
+/** The inputs of one [applyBoxPaint] call, kept to skip rebuilding an identical background. */
+internal class AppliedBoxPaint(
+    private val background: Int,
+    private val borderWidths: FloatArray,
+    private val borderColors: IntArray,
+    private val borderStyles: IntArray,
+    private val cornerRadii: FloatArray,
+    private val width: Float,
+    private val height: Float,
+    private val backgroundLayers: HostBackgroundLayers?,
+    private val imageRendering: HostImageRendering,
+    private val contentBox: RectF,
+) {
+    fun sameAs(other: AppliedBoxPaint?): Boolean =
+        other != null &&
+            background == other.background &&
+            width == other.width &&
+            height == other.height &&
+            backgroundLayers === other.backgroundLayers &&
+            imageRendering == other.imageRendering &&
+            contentBox == other.contentBox &&
+            borderWidths.contentEquals(other.borderWidths) &&
+            borderColors.contentEquals(other.borderColors) &&
+            borderStyles.contentEquals(other.borderStyles) &&
+            cornerRadii.contentEquals(other.cornerRadii)
+
+    /** True when the box has no fill, no border and no background layer, so it draws nothing. */
+    fun paintsNothing(): Boolean =
+        backgroundLayers == null && Color.alpha(background) == 0 && borderWidths.all { it <= 0f }
 }
 
 private fun resolveLength(length: Float, fraction: Float, axis: Float): Float =

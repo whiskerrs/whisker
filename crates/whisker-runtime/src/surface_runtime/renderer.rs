@@ -279,6 +279,14 @@ impl DynRenderer for SurfaceRuntime {
             .map(|entry| entry.specified.clone())
     }
 
+    fn accepts_element_children(&self, handle: Element) -> bool {
+        self.state
+            .borrow()
+            .elements
+            .get(&handle)
+            .is_some_and(|entry| entry.kind.accepts_elements())
+    }
+
     fn append_child(&self, parent: Element, child: Element) {
         let mut state = self.state.borrow_mut();
         let result = state.insert(parent, child, None);

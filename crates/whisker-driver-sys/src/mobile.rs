@@ -624,6 +624,7 @@ unsafe extern "C" {
         height: f32,
         scale: f32,
     ) -> bool;
+    pub fn whisker_view_drive_background(handle: *mut c_void);
     pub fn whisker_view_pause(handle: *mut c_void) -> bool;
     pub fn whisker_view_resume(handle: *mut c_void) -> bool;
     pub fn whisker_view_destroy(handle: *mut c_void);
@@ -645,6 +646,19 @@ unsafe extern "C" {
         y: f32,
         buttons: u32,
         changed_button: i16,
+        scroll_nodes: *const u64,
+        scroll_offsets: *const f32,
+        scroll_count: usize,
+    ) -> bool;
+    pub fn whisker_view_dispatch_wheel(
+        handle: *mut c_void,
+        timestamp_ms: f64,
+        x: f32,
+        y: f32,
+        delta_x: f64,
+        delta_y: f64,
+        ctrl_key: bool,
+        scroller: u64,
         scroll_nodes: *const u64,
         scroll_offsets: *const f32,
         scroll_count: usize,

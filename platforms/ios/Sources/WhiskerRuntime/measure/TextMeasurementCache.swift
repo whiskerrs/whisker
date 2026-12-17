@@ -80,16 +80,7 @@ final class TextMeasurementCache {
             if width <= layout.container.size.width {
                 return manager.usedRect(for: layout.container).maxX <= width
             }
-            let glyphs = manager.glyphRange(for: layout.container)
-            guard glyphs.length > 0 else { return false }
-            var lines = 0
-            manager.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, _, stop in
-                lines += 1
-                if lines > 1 { stop.pointee = true }
-            }
-            let shown = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            return lines == 1 && shown.length == layout.storage.length
-                && manager.truncatedGlyphRange(inLineFragmentForGlyphAt: NSMaxRange(glyphs) - 1).location == NSNotFound
+            return layout.keepsLines(atWiderWidth: width)
         }
     }
 

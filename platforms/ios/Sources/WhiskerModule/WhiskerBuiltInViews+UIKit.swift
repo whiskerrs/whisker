@@ -181,6 +181,13 @@ public final class WhiskerScrollContainerView: UIScrollView, UIScrollViewDelegat
         scrollToLogicalOffset(Double(current) + offset, smooth: smooth)
     }
 
+    /** Whether native scrolling can still move by a wheel delta, positive to the right and down. */
+    public func canScroll(byWheelDelta delta: CGPoint) -> Bool {
+        guard isScrollEnabled else { return false }
+        let (amount, offset) = horizontal ? (delta.x, contentOffset.x) : (delta.y, contentOffset.y)
+        return (amount > 0 && offset < maximumLogicalOffset - 1) || (amount < 0 && offset > 0)
+    }
+
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingLogicalOffset = nil
         scrollSequenceStart = contentOffset
@@ -438,11 +445,8 @@ public final class WhiskerTextLabel: UILabel, WhiskerEventSource {
         }
         let widest = lines.map(\.used.maxX).max() ?? 0
         guard widest <= rect.width + 0.5 else { return false }
-        if rect.width > layout.container.size.width + 0.5 {
-            let shown = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            let truncated = glyphs.length > 0
-                && manager.truncatedGlyphRange(inLineFragmentForGlyphAt: NSMaxRange(glyphs) - 1).location != NSNotFound
-            guard lines.count <= 1, shown.length == layout.storage.length, !truncated else { return false }
+        if rect.width > layout.container.size.width + 0.5, !layout.keepsLines(atWiderWidth: rect.width) {
+            return false
         }
         let flush: CGFloat = switch textAlignment {
         case .center: 0.5

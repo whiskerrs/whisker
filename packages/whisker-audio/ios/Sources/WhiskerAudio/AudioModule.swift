@@ -39,6 +39,7 @@ public final class AudioModule: Module {
     }
 
     private var players: [Int64: PlayerEntry] = [:]
+    private var audioMode = AudioMode()
 
     public override func definition() -> ModuleDefinition {
         ModuleDefinition {
@@ -97,6 +98,12 @@ public final class AudioModule: Module {
                 let looping = args.count > 1 ? (args[1].asBool ?? false) : false
                 entry.loop = looping
                 self.installEndObserver(for: entry, id: id)
+                return .null
+            }
+            Function("setAudioMode") { (args: [WhiskerValue]) -> WhiskerValue in
+                // Rust validates the mode first; this guard only keeps a
+                // malformed call from replacing a valid mode.
+                if let mode = AudioMode(args: args) { self.audioMode = mode }
                 return .null
             }
             Function("release") { (args: [WhiskerValue]) -> WhiskerValue in
@@ -195,14 +202,12 @@ public final class AudioModule: Module {
         players[id]?.progressTimer = nil
     }
 
-    /// Activate a `.playback` AVAudioSession so AVPlayer's render loop
-    /// actually pulls samples. `.playback` is the safe default absent any
-    /// recording or mixing requirement: it solo-routes audio to the device
-    /// speaker and survives a screen lock.
+    /// Activate an AVAudioSession so AVPlayer's render loop actually pulls
+    /// samples, using the category chosen by `setAudioMode`.
     private func ensureAudioSessionActive() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(audioMode.category, mode: .default, options: audioMode.options)
             try session.setActive(true, options: [])
         } catch {
             NSLog("[whisker-audio] AVAudioSession activate failed: \(error)")
@@ -249,5 +254,45 @@ public final class AudioModule: Module {
             "isPlaying": .bool(isPlaying),
         ])
         sendEvent("statusChanged", payload)
+    }
+}
+
+/// App-wide session settings sent by `whisker_audio::set_audio_mode`.
+/// The default keeps the original `.playback` session without mixing.
+private struct AudioMode {
+    enum Interruption: String {
+        case mixWithOthers
+        case doNotMix
+        case duckOthers
+    }
+
+    var playsInSilentMode = true
+    var interruption = Interruption.doNotMix
+
+    init() {}
+
+    init?(args: [WhiskerValue]) {
+        guard args.count > 1,
+              let playsInSilentMode = args[0].asBool,
+              let name = args[1].asString,
+              let interruption = Interruption(rawValue: name),
+              playsInSilentMode || interruption != .duckOthers
+        else { return nil }
+        self.playsInSilentMode = playsInSilentMode
+        self.interruption = interruption
+    }
+
+    var category: AVAudioSession.Category {
+        if playsInSilentMode { return .playback }
+        return interruption == .mixWithOthers ? .ambient : .soloAmbient
+    }
+
+    var options: AVAudioSession.CategoryOptions {
+        guard playsInSilentMode else { return [] }
+        switch interruption {
+        case .mixWithOthers: return .mixWithOthers
+        case .duckOthers: return .duckOthers
+        case .doNotMix: return []
+        }
     }
 }

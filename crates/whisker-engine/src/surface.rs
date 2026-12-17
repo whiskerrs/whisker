@@ -1,6 +1,7 @@
 //! Surface-level orchestration of retained scene and layout state.
 
-use std::{collections::HashMap, error::Error, fmt, rc::Rc};
+use rustc_hash::FxHashMap;
+use std::{error::Error, fmt, rc::Rc};
 
 use whisker_layout::{IntrinsicMeasurer, LayoutError, LayoutSize, LayoutSnapshot, LayoutTree};
 use whisker_protocol::{
@@ -210,19 +211,24 @@ pub struct SurfaceEngine {
     last_inputs: Option<LayoutInputs>,
     layout_dirty: bool,
     layout_provisional: bool,
-    transforms: Rc<HashMap<NodeId, ComputedTransformStyle>>,
-    radial_backgrounds: Rc<HashMap<NodeId, Vec<RadialBackgroundSource>>>,
+    transforms: Rc<FxHashMap<NodeId, ComputedTransformStyle>>,
+    radial_backgrounds: Rc<FxHashMap<NodeId, Vec<RadialBackgroundSource>>>,
     paragraph_visibility: Rc<crate::paragraph_visibility::ParagraphVisibility>,
     measurements: Rc<MeasurementCoordinator>,
+    last_retained_revision: Option<u64>,
 }
 
 impl SurfaceEngine {
     pub(crate) fn synchronize_prepared_content<P: crate::MeasurementProvider>(
-        &self,
+        &mut self,
         provider: &mut P,
     ) {
         let (revision, mut retained) = self.measurements.retained_content();
+        if self.last_retained_revision == Some(revision) {
+            return;
+        }
         provider.retain_prepared_content(self.surface(), revision, &mut retained);
+        self.last_retained_revision = Some(revision);
     }
 
     /// Creates an empty surface pipeline.
@@ -239,10 +245,11 @@ impl SurfaceEngine {
             last_inputs: None,
             layout_dirty: false,
             layout_provisional: false,
-            transforms: Rc::new(HashMap::new()),
-            radial_backgrounds: Rc::new(HashMap::new()),
+            transforms: Rc::new(FxHashMap::default()),
+            radial_backgrounds: Rc::new(FxHashMap::default()),
             paragraph_visibility: Rc::default(),
             measurements: Rc::new(MeasurementCoordinator::default()),
+            last_retained_revision: None,
         }
     }
 
@@ -345,6 +352,11 @@ impl SurfaceEngine {
     /// Returns the node currently retaining one pointer capture.
     pub fn pointer_capture_target(&self, pointer: PointerId) -> Option<NodeId> {
         self.scene.pointer_capture_target(pointer)
+    }
+
+    /// Returns whether any pointer capture is retained.
+    pub fn has_pointer_captures(&self) -> bool {
+        self.scene.has_pointer_captures()
     }
 
     /// Replaces one node's event subscription mask.
@@ -2144,8 +2156,10 @@ mod tests {
         );
         let pointer = PointerId::new(1).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), None);
+        assert!(!surface.has_pointer_captures());
         surface.set_pointer_capture(root, pointer).unwrap();
         assert_eq!(surface.pointer_capture_target(pointer), Some(root));
+        assert!(surface.has_pointer_captures());
         assert_eq!(
             surface.set_pointer_capture(missing, pointer),
             Err(SurfaceError::Scene(SceneError::UnknownNode {

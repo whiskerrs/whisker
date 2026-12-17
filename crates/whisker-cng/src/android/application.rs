@@ -58,6 +58,17 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         "Android application ID must contain valid package identifiers"
     );
 
+    anyhow::ensure!(
+        inputs.main_activity_url_schemes.iter().all(|scheme| {
+            !scheme.is_empty()
+                && scheme.bytes().enumerate().all(|(index, byte)| {
+                    byte.is_ascii_alphabetic()
+                        || index > 0
+                            && (byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.'))
+                })
+        }),
+        "registered Android URL schemes must follow URI scheme syntax"
+    );
     let mut vars = template_vars(inputs);
     // These substitutions occur inside Kotlin string literals in the Host
     // snippets; model-owned IDs/metadata are rendered separately below.
@@ -136,6 +147,30 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         );
     }
     build.statements.push("buildTypes {\n    getByName(\"release\") {\n        if (whiskerKeystore != null) { signingConfig = signingConfigs.getByName(\"whiskerRelease\") }\n    }\n}".into());
+    build.source_sets.insert(
+        "debug".into(),
+        AndroidSourceSet {
+            manifest: Some(element(
+                "manifest",
+                &[
+                    (
+                        "xmlns:android",
+                        "http://schemas.android.com/apk/res/android",
+                    ),
+                    ("xmlns:tools", "http://schemas.android.com/tools"),
+                ],
+                vec![element(
+                    "application",
+                    &[
+                        ("android:usesCleartextTraffic", "true"),
+                        ("tools:replace", "android:usesCleartextTraffic"),
+                    ],
+                    vec![],
+                )],
+            )),
+            ..Default::default()
+        },
+    );
     build.source_sets.insert(
         "main".into(),
         AndroidSourceSet {
@@ -364,7 +399,7 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
         "application",
         &[
             ("android:label", &i.app_name),
-            ("android:usesCleartextTraffic", "true"),
+            ("android:usesCleartextTraffic", "false"),
             (
                 "android:theme",
                 i.android_theme.as_deref().unwrap_or("@style/Theme.Whisker"),
