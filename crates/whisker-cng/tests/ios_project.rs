@@ -303,6 +303,42 @@ fn application_adopts_single_scene_lifecycle_through_scene_delegate() {
     );
 }
 #[test]
+fn iphone_only_app_targets_the_iphone_device_family() {
+    let mut config = Config::default();
+    config
+        .name("NativeFixture")
+        .bundle_id("test.whisker.fixture")
+        .orientations([whisker_cng::Orientation::Portrait])
+        .ios(|ios| {
+            ios.devices([whisker_cng::IosDevice::Iphone]);
+        });
+    let inputs = inputs_from_with_engine(
+        &Engine::new(),
+        &config,
+        "whisker_modules".into(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        "native-fixture".into(),
+    )
+    .unwrap();
+    let result = ProjectEngine::with_ios_application(inputs)
+        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
+        .unwrap();
+    let ProjectIr::Ios(project) = result.project else {
+        panic!()
+    };
+    let app = &project.apple.targets["app"];
+    assert_eq!(app.build_settings["TARGETED_DEVICE_FAMILY"], setting("1"));
+    assert!(
+        !app.info_plist
+            .contains_key("UISupportedInterfaceOrientations~ipad")
+    );
+    assert!(!app.info_plist.contains_key("UIRequiresFullScreen"));
+    assert!(
+        base().project.apple.targets["app"].build_settings["TARGETED_DEVICE_FAMILY"]
+            == setting("1,2")
+    );
+}
+#[test]
 fn configuration_and_plist_values_are_serialized_without_loss() {
     let mut input = base();
     let app = input.project.apple.targets.get_mut("app").unwrap();

@@ -9,10 +9,10 @@
 
 use crate::compose::EnabledTargets;
 use anyhow::{Result, anyhow};
-use whisker_config::Config;
+use whisker_config::{Config, IosDevice};
 use whisker_plugin::{
     AndroidManifest, AndroidProjectIr, AppMeta, GenerateContext, IosProjectIr, MutationJournal,
-    PlistValue,
+    PbxprojOp, PlistValue,
 };
 
 pub(crate) fn initial_context(app_config: &Config, enabled: EnabledTargets) -> GenerateContext {
@@ -50,11 +50,15 @@ pub(crate) fn initial_context(app_config: &Config, enabled: EnabledTargets) -> G
         bundle_id: app_meta.ios_bundle_id.clone(),
         scheme: app_config.ios.scheme.clone(),
         deployment_target: app_config.ios.deployment_target.clone(),
-        info_plist: seed_orientation_plist(if app_config.ios.orientations.is_empty() {
-            &app_config.orientations
-        } else {
-            &app_config.ios.orientations
-        }),
+        info_plist: seed_orientation_plist(
+            if app_config.ios.orientations.is_empty() {
+                &app_config.orientations
+            } else {
+                &app_config.ios.orientations
+            },
+            supports_ipad(&app_config.ios.devices),
+        ),
+        pbxproj_ops: seed_device_family(&app_config.ios.devices),
         ..Default::default()
     });
     let android = enabled.android.then(|| AndroidProjectIr {
@@ -85,11 +89,36 @@ pub(crate) fn initial_context(app_config: &Config, enabled: EnabledTargets) -> G
     }
 }
 
+fn supports_ipad(devices: &[IosDevice]) -> bool {
+    devices.is_empty() || devices.contains(&IosDevice::Ipad)
+}
+
+/// `TARGETED_DEVICE_FAMILY` for a restricted device set; the generated target
+/// already defaults to iPhone and iPad.
+fn seed_device_family(devices: &[IosDevice]) -> Vec<PbxprojOp> {
+    let mut families = Vec::new();
+    if devices.contains(&IosDevice::Iphone) {
+        families.push("1");
+    }
+    if devices.contains(&IosDevice::Ipad) {
+        families.push("2");
+    }
+    if families.is_empty() {
+        return Vec::new();
+    }
+    vec![PbxprojOp::SetBuildSetting {
+        key: "TARGETED_DEVICE_FAMILY".into(),
+        value: families.join(","),
+    }]
+}
+
 /// Apply the active Host's orientation policy to phone and iPad metadata.
-/// Restricted orientations also select the Host's full-screen configuration.
+/// Restricted orientations of an iPad-capable app also select the Host's
+/// full-screen configuration.
 /// These values are seeded before plugins, which can explicitly replace them.
 fn seed_orientation_plist(
     orientations: &[whisker_config::Orientation],
+    ipad: bool,
 ) -> std::collections::BTreeMap<String, PlistValue> {
     let restricted = !orientations.is_empty();
     let list = if restricted {
@@ -108,6 +137,9 @@ fn seed_orientation_plist(
         "UISupportedInterfaceOrientations".to_string(),
         value.clone(),
     );
+    if !ipad {
+        return seeded;
+    }
     seeded.insert("UISupportedInterfaceOrientations~ipad".to_string(), value);
     if restricted {
         seeded.insert(
@@ -239,7 +271,7 @@ mod tests {
     use super::*;
     #[test]
     fn default_orientation_policy_covers_phone_and_ipad() {
-        let seeded = seed_orientation_plist(&[]);
+        let seeded = seed_orientation_plist(&[], true);
         let PlistValue::Array(phone) = &seeded["UISupportedInterfaceOrientations"] else {
             panic!("expected an array");
         };
@@ -253,7 +285,7 @@ mod tests {
 
     #[test]
     fn restricted_orientation_policy_sets_fullscreen() {
-        let seeded = seed_orientation_plist(&[whisker_config::Orientation::Portrait]);
+        let seeded = seed_orientation_plist(&[whisker_config::Orientation::Portrait], true);
         assert_eq!(
             seeded["UISupportedInterfaceOrientations"],
             PlistValue::Array(vec![PlistValue::String(
@@ -264,6 +296,52 @@ mod tests {
             seeded["UIRequiresFullScreen"],
             PlistValue::Boolean(true),
             "the active Host policy pairs restricted orientations with fullscreen"
+        );
+    }
+
+    #[test]
+    fn iphone_only_app_declares_no_ipad_orientation_policy() {
+        let seeded = seed_orientation_plist(&[whisker_config::Orientation::Portrait], false);
+        assert!(seeded.contains_key("UISupportedInterfaceOrientations"));
+        assert!(!seeded.contains_key("UISupportedInterfaceOrientations~ipad"));
+        assert!(!seeded.contains_key("UIRequiresFullScreen"));
+    }
+
+    #[test]
+    fn device_set_selects_targeted_device_family() {
+        let family = |devices: &[IosDevice]| match seed_device_family(devices).as_slice() {
+            [] => None,
+            [PbxprojOp::SetBuildSetting { key, value }] => {
+                assert_eq!(key, "TARGETED_DEVICE_FAMILY");
+                Some(value.clone())
+            }
+            ops => panic!("unexpected ops {ops:?}"),
+        };
+        assert_eq!(family(&[]), None);
+        assert_eq!(family(&[IosDevice::Iphone]).as_deref(), Some("1"));
+        assert_eq!(family(&[IosDevice::Ipad]).as_deref(), Some("2"));
+        assert_eq!(
+            family(&[IosDevice::Ipad, IosDevice::Iphone]).as_deref(),
+            Some("1,2")
+        );
+    }
+
+    #[test]
+    fn ios_devices_reach_the_initial_ios_ir() {
+        let mut config = Config::default();
+        config.ios(|ios| {
+            ios.devices([IosDevice::Iphone]);
+        });
+        let ctx = initial_context(&config, EnabledTargets::ios_only());
+        let ios = ctx.ios.expect("iOS is enabled");
+        assert!(matches!(
+            ios.pbxproj_ops.as_slice(),
+            [PbxprojOp::SetBuildSetting { key, value }]
+                if key == "TARGETED_DEVICE_FAMILY" && value == "1"
+        ));
+        assert!(
+            !ios.info_plist
+                .contains_key("UISupportedInterfaceOrientations~ipad")
         );
     }
 }
