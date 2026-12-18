@@ -23,3 +23,8 @@ violated:
   of an unrelated edit.
 - `SAFETY:` comments on `unsafe` are mandatory and exempt from the
   brevity pressure.
+
+## Pull request reviews
+
+Follow [docs/reviewing.md](docs/reviewing.md): scope first, the review
+tiers, the review format, and merging through the merge queue.
