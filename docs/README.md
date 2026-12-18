@@ -13,6 +13,8 @@ Whisker itself**.
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — the practical "how do I build
   from source, run an example on a device, and submit a change" guide.
   **Read this first if you're new.**
+- [`reviewing.md`](reviewing.md) — how pull requests are reviewed and
+  merged: scope first, review tiers, the review format, and the merge queue.
 - [`architecture.md`](architecture.md) — how Rust and each platform Host
   share the work, how an input becomes a frame, who owns runtime state,
   and where to find the implementation. **Start here for the overall design.**
