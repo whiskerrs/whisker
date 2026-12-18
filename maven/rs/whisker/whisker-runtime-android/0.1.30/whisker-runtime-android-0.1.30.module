@@ -1,0 +1,117 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "rs.whisker",
+    "module": "whisker-runtime-android",
+    "version": "0.1.30",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.10.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "rs.whisker",
+          "module": "whisker-module-android",
+          "version": {
+            "requires": "0.1.30"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "whisker-runtime-android-0.1.30.aar",
+          "url": "whisker-runtime-android-0.1.30.aar",
+          "size": 304938,
+          "sha512": "423698c5211efd40f3f8a53bc2b5d4d2d611ddfcd4c6b6c3f5bf2f248689580153be40f354cface66d85f2d8836fd97c9fd554d3b5a2c9b11e3acdc5b73a7f91",
+          "sha256": "2e21c967543adc36c428a85f7388c1fd61fe5042db5f74cfbb77ea9f25c0e400",
+          "sha1": "c61ee8356c0ed3982a1a31fe1124fb67834a8c70",
+          "md5": "8d103355975ebbf53fb0d183f6456aab"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.lifecycle",
+          "module": "lifecycle-runtime",
+          "version": {
+            "requires": "2.8.7"
+          }
+        },
+        {
+          "group": "rs.whisker",
+          "module": "whisker-module-android",
+          "version": {
+            "requires": "0.1.30"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "whisker-runtime-android-0.1.30.aar",
+          "url": "whisker-runtime-android-0.1.30.aar",
+          "size": 304938,
+          "sha512": "423698c5211efd40f3f8a53bc2b5d4d2d611ddfcd4c6b6c3f5bf2f248689580153be40f354cface66d85f2d8836fd97c9fd554d3b5a2c9b11e3acdc5b73a7f91",
+          "sha256": "2e21c967543adc36c428a85f7388c1fd61fe5042db5f74cfbb77ea9f25c0e400",
+          "sha1": "c61ee8356c0ed3982a1a31fe1124fb67834a8c70",
+          "md5": "8d103355975ebbf53fb0d183f6456aab"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "whisker-runtime-android-0.1.30-sources.jar",
+          "url": "whisker-runtime-android-0.1.30-sources.jar",
+          "size": 76020,
+          "sha512": "cb5cd051201e6b73cff4e422dda159af0379d9807cadeb075c7b8a0174eefb7a751615ae44ed1c45a146a9f46252016635417da351f49313579797fbda72f772",
+          "sha256": "7a45f699b616e9a7aaab0142238d3b117810221a5155379f983325f5b16f0625",
+          "sha1": "aed47262e1bd1e529af3ebacbc77dcca916dea4f",
+          "md5": "c8112b5719585e42b0f4dd9c96a75695"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "rs.whisker",
+    "module": "ksp",
+    "version": "0.1.30",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.10.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "ksp-0.1.30.jar",
+          "url": "ksp-0.1.30.jar",
+          "size": 9788,
+          "sha512": "fcbc64ff4d9e43763ce50844b3233dfa993e4b0c10c1c334f006f6c40c17a6a50969a4b902eca55470d441475c3a8f7676d755108d5cc944080bee84b09f14ad",
+          "sha256": "f498348bac2f3662278b448cd48b3a6fdf983598dd8364822f72eae0b7a97de8",
+          "sha1": "1bd9d599bb75490b35406e85f0d6e8156fcc562e",
+          "md5": "179a1cb6df86c51d579f4070cf09cd2e"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "com.google.devtools.ksp",
+          "module": "symbol-processing-api",
+          "version": {
+            "requires": "2.0.21-1.0.27"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.0.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "ksp-0.1.30.jar",
+          "url": "ksp-0.1.30.jar",
+          "size": 9788,
+          "sha512": "fcbc64ff4d9e43763ce50844b3233dfa993e4b0c10c1c334f006f6c40c17a6a50969a4b902eca55470d441475c3a8f7676d755108d5cc944080bee84b09f14ad",
+          "sha256": "f498348bac2f3662278b448cd48b3a6fdf983598dd8364822f72eae0b7a97de8",
+          "sha1": "1bd9d599bb75490b35406e85f0d6e8156fcc562e",
+          "md5": "179a1cb6df86c51d579f4070cf09cd2e"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "ksp-0.1.30-sources.jar",
+          "url": "ksp-0.1.30-sources.jar",
+          "size": 4371,
+          "sha512": "19739f0aa8f1d69851c35c1285263bf0463608d81550cadfbf10fc20c37bf343bcbade4f39aaa99b7bc2067e13a98556b03f256c74a0785654c94434afbc8430",
+          "sha256": "590f847874f2f041c83dde8e2511ee8d7756ce8225ec591860fb41bf7b1cb2ec",
+          "sha1": "e1ef6793c4117c50e4c9f7d81ead476cf8fa7bae",
+          "md5": "c4febcd80845fa39b4becabc2b2ced70"
+        }
+      ]
+    },
+    {
+      "name": "javadocElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "javadoc",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "ksp-0.1.30-javadoc.jar",
+          "url": "ksp-0.1.30-javadoc.jar",
+          "size": 261,
+          "sha512": "6b45073bc079f04a67578021cbc4c6bcffcbb9897a9b70327346ee74681572b2fa05107cf0193aa826d27b57b232214d9a8aa248620fbf16385347d0bd7306de",
+          "sha256": "cdd7449fec05cc874c1b6eeb1d4ff637219701987191e9ad34bf585fadad9935",
+          "sha1": "908680881d7b392c6caef22f675ebc4b93fe5d99",
+          "md5": "a72b6109e048352da93514ec36d37c04"
+        }
+      ]
+    }
+  ]
+}
