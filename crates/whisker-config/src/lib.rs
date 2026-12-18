@@ -289,6 +289,10 @@ pub struct IosConfig {
     /// iOS-only override of [`Config::orientations`]; non-empty wins.
     #[serde(default)]
     pub orientations: Vec<Orientation>,
+    /// Devices the app runs on natively. Empty (the default) means iPhone
+    /// and iPad — see [`IosConfig::devices`].
+    #[serde(default)]
+    pub devices: Vec<IosDevice>,
 }
 
 impl IosConfig {
@@ -312,6 +316,22 @@ impl IosConfig {
         self.orientations = o.into_iter().collect();
         self
     }
+
+    /// Restrict the devices the app runs on natively (`TARGETED_DEVICE_FAMILY`).
+    ///
+    /// The App Store still offers an iPhone-only app on iPad, where it runs
+    /// scaled in compatibility mode.
+    pub fn devices(&mut self, d: impl IntoIterator<Item = IosDevice>) -> &mut Self {
+        self.devices = d.into_iter().collect();
+        self
+    }
+}
+
+/// An Apple device family an iOS app can run on natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IosDevice {
+    Iphone,
+    Ipad,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

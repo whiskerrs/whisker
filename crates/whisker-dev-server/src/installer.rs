@@ -652,7 +652,7 @@ async fn ios_install_and_launch(
     let device = p
         .device_override
         .clone()
-        .or_else(pick_available_iphone)
+        .or_else(|| pick_available_simulator("iPhone "))
         .unwrap_or_else(|| "iPhone 17 Pro".into());
     let boot_step = whisker_build::ui::step(whisker_build::ui::OperationKind::Boot, device.clone());
     let mut boot_cmd = Command::new("xcrun");
@@ -666,7 +666,7 @@ async fn ios_install_and_launch(
     );
     let mut install_cmd = Command::new("xcrun");
     install_cmd
-        .args(["simctl", "install", "booted"])
+        .args(["simctl", "install", simulator_target(p)])
         .arg(&app_path);
     let install = run_filtered(install_cmd, SimctlNoise::Other)
         .await
@@ -700,7 +700,7 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
             "simctl",
             "launch",
             "--terminate-running-process",
-            "booted",
+            simulator_target(p),
             &p.bundle_id,
         ])
         // The Simulator shares the host loopback, so it dials the
@@ -740,7 +740,13 @@ fn use_current_whisker_cli(command: &mut Command) -> Result<()> {
 /// machine. `pick_available_iphone()` returns `None` if simctl isn't
 /// available or the output doesn't parse; the caller substitutes a
 /// hard-coded default.
-fn pick_available_iphone() -> Option<String> {
+/// The overridden device, or whichever simulator is booted.
+fn simulator_target(p: &IosParams) -> &str {
+    p.device_override.as_deref().unwrap_or("booted")
+}
+
+/// First available simulator whose name starts with `family` (`"iPhone "`, `"iPad "`).
+pub fn pick_available_simulator(family: &str) -> Option<String> {
     let out = std::process::Command::new("xcrun")
         .args(["simctl", "list", "devices", "available"])
         .output()
@@ -748,18 +754,16 @@ fn pick_available_iphone() -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        // Lines look like:  iPhone 17 Pro (UDID...) (Shutdown)
-        let Some((name, _rest)) = trimmed.split_once(" (") else {
-            continue;
-        };
-        if name.starts_with("iPhone ") {
-            return Some(name.to_string());
-        }
-    }
-    None
+    first_simulator_named(&String::from_utf8(out.stdout).ok()?, family)
+}
+
+fn first_simulator_named(simctl_list: &str, family: &str) -> Option<String> {
+    simctl_list.lines().find_map(|line| {
+        // `iPad Pro 13-inch (M5) (<UDID>) (Shutdown)`: names can hold parentheses too.
+        let (rest, _state) = line.trim().rsplit_once(" (")?;
+        let (name, _udid) = rest.rsplit_once(" (")?;
+        name.starts_with(family).then(|| name.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -835,6 +839,20 @@ mod tests {
             .block_on(async { android_install_and_launch(&p, 9876, None).await })
             .unwrap_err();
         assert!(err.to_string().contains("APK missing"), "got: {err:#}");
+    }
+
+    #[test]
+    fn simulator_names_keep_their_parentheses() {
+        let list = "== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro (C21C6F65-13BD-45A0-A12A-E1361CBA4109) (Booted) \n    iPad Pro 13-inch (M5) (D586676F-B52F-4E60-A830-33ACDF433D90) (Shutdown) \n";
+        assert_eq!(
+            first_simulator_named(list, "iPad ").as_deref(),
+            Some("iPad Pro 13-inch (M5)")
+        );
+        assert_eq!(
+            first_simulator_named(list, "iPhone ").as_deref(),
+            Some("iPhone 17 Pro")
+        );
+        assert_eq!(first_simulator_named(list, "Apple Watch "), None);
     }
 
     #[test]

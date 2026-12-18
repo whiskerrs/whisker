@@ -555,13 +555,31 @@ fn ios_params_from(m: &manifest::ResolvedManifest, project_dir: &Path) -> Result
         project_dir: project_dir.to_path_buf(),
         scheme,
         bundle_id,
-        device_override: std::env::var("WHISKER_IOS_SIMULATOR").ok(),
+        device_override: std::env::var("WHISKER_IOS_SIMULATOR").ok().or_else(|| {
+            ipad_only(&i.devices)
+                .then(|| whisker_dev_server::installer::pick_available_simulator("iPad "))
+                .flatten()
+        }),
     })
+}
+
+/// An iPad-only app does not install on the iPhone the installer boots by default.
+fn ipad_only(devices: &[whisker_config::IosDevice]) -> bool {
+    !devices.is_empty() && !devices.contains(&whisker_config::IosDevice::Iphone)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ipad_only_app_picks_an_ipad_simulator() {
+        use whisker_config::IosDevice::{Ipad, Iphone};
+        assert!(!ipad_only(&[]));
+        assert!(!ipad_only(&[Iphone]));
+        assert!(!ipad_only(&[Iphone, Ipad]));
+        assert!(ipad_only(&[Ipad]));
+    }
 
     #[test]
     fn cli_target_maps_to_dev_server_target() {
