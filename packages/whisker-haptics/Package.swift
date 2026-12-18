@@ -20,7 +20,7 @@ let package = Package(
         .library(name: "WhiskerHaptics", targets: ["WhiskerHaptics"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.24"),
+        .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.25"),
     ],
     targets: [
         .target(
