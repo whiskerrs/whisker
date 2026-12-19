@@ -18,6 +18,7 @@ package rs.whisker.elements.input
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.text.Editable
 import android.text.InputFilter
@@ -25,6 +26,10 @@ import android.text.InputType
 import android.text.SpannableString
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.TouchDelegate
+import android.view.View
+import android.view.ViewConfiguration
 import android.view.autofill.AutofillValue
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -34,6 +39,8 @@ import rs.whisker.runtime.WhiskerCustomEvent
 import rs.whisker.runtime.WhiskerUI
 import rs.whisker.runtime.WhiskerTextAlignment
 import rs.whisker.runtime.WhiskerTextStyle
+import kotlin.math.abs
+import kotlin.math.max
 
 open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.EditText>(context) {
 
@@ -104,6 +111,48 @@ open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.
     /** Line box of the current CSS `line-height`, or null for `normal`. */
     private var lineBox: InputLineBox? = null
     private var placeholderText: String = ""
+
+    // The Host sizes this view to the element's content box, so a touch on
+    // the element's padding lands on the parent and never reaches the field.
+    private val paddingTouches = object : TouchDelegate(Rect(), view()) {
+        private var forwarding = false
+        private var offsetX = 0f
+        private var offsetY = 0f
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val field = view()
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val fieldX = event.x - this@WhiskerInputView.x - field.x
+                val fieldY = event.y - this@WhiskerInputView.y - field.y
+                val intoFieldX = offsetIntoBounds(fieldX, field.width)
+                val intoFieldY = offsetIntoBounds(fieldY, field.height)
+                forwarding = intoFieldX != 0f || intoFieldY != 0f
+                offsetX = fieldX + intoFieldX - event.x
+                offsetY = fieldY + intoFieldY - event.y
+            }
+            if (!forwarding) return false
+            // The Host reads the original event's coordinates after this dispatch.
+            val forwarded = MotionEvent.obtain(event)
+            forwarded.offsetLocation(offsetX, offsetY)
+            val handled = field.dispatchTouchEvent(forwarded)
+            forwarded.recycle()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> forwarding = handled
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> forwarding = false
+            }
+            return handled
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        (parent as? View)?.touchDelegate = paddingTouches
+    }
+
+    override fun onDetachedFromWindow() {
+        (parent as? View)?.let { if (it.touchDelegate === paddingTouches) it.touchDelegate = null }
+        super.onDetachedFromWindow()
+    }
 
     // -------------------------------------------------------------------------
     // View creation
@@ -218,6 +267,42 @@ open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.
             val layout = layout ?: return
             val maxScroll = (layout.height + totalPaddingTop + totalPaddingBottom - h).coerceAtLeast(0)
             if (scrollY > maxScroll) scrollTo(scrollX, maxScroll)
+        }
+
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var ownsDrag = false
+        private var dragStepX = 0f
+        private var dragStepY = 0f
+
+        // A scrolling ancestor intercepts every vertical drag past its touch
+        // slop, so overflowing text would never scroll under the finger.
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    ownsDrag = isEnabled && (canScrollVertically(-1) || canScrollVertically(1))
+                    if (ownsDrag) {
+                        dragStepX = event.x
+                        dragStepY = event.y
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> if (ownsDrag) {
+                    val deltaX = event.x - dragStepX
+                    val deltaY = event.y - dragStepY
+                    if (max(abs(deltaX), abs(deltaY)) > touchSlop) {
+                        dragStepX = event.x
+                        dragStepY = event.y
+                        ownsDrag = textConsumesDrag(
+                            deltaX = deltaX,
+                            deltaY = deltaY,
+                            canScrollUp = canScrollVertically(-1),
+                            canScrollDown = canScrollVertically(1),
+                        )
+                        if (!ownsDrag) parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+            }
+            return super.onTouchEvent(event)
         }
 
         override fun onTextContextMenuItem(id: Int): Boolean {
@@ -559,6 +644,21 @@ open class WhiskerInputView(context: WhiskerContext) : WhiskerUI<android.widget.
 
 internal fun inputTextSizePixels(logicalPixels: Float, density: Float): Float =
     logicalPixels * density
+
+/** How far [position] has to move to land inside `0 until size`. */
+internal fun offsetIntoBounds(position: Float, size: Int): Float =
+    position.coerceIn(0f, (size - 1).coerceAtLeast(0).toFloat()) - position
+
+/** Positive [deltaY] is the finger moving down, which scrolls the text up. */
+internal fun textConsumesDrag(
+    deltaX: Float,
+    deltaY: Float,
+    canScrollUp: Boolean,
+    canScrollDown: Boolean,
+): Boolean {
+    if (abs(deltaX) > abs(deltaY)) return false
+    return if (deltaY < 0f) canScrollDown else canScrollUp
+}
 
 internal fun inputTypeWithManagedFlags(
     inputType: Int,
