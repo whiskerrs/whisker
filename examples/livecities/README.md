@@ -67,6 +67,3 @@ python3 -I faces.py ../assets/faces
 ```
 
 An avatar costs about 44 Meshy credits across the four steps.
-
-The models are stored with Git LFS; run `git lfs install` before cloning, or
-`git lfs pull` after, or the build fails to parse them.
