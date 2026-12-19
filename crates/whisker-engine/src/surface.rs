@@ -687,6 +687,20 @@ impl SurfaceEngine {
         Ok(impacts)
     }
 
+    /// Applies only the input-facing values of a computed style: hit testing
+    /// and cursor. Use it when every other computed value is unchanged.
+    pub fn update_input_style(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) -> Result<(), SurfaceError> {
+        self.ensure_mutable()?;
+        self.scene
+            .set_hit_test(node, lower_hit_test(style.pointer_events()))?;
+        self.scene.set_cursor(node, lower_cursor(style.cursor()))?;
+        Ok(())
+    }
+
     /// Updates retained background image layers independently from computed
     /// box paint. Resource identity is assigned by the runtime boundary, not
     /// by the layout/style engine.

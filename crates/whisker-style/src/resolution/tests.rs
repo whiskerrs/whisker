@@ -66,6 +66,39 @@ fn root_uses_documented_initial_text_context() {
 }
 
 #[test]
+fn only_an_inherited_input_change_is_reported_as_input_only() {
+    let environment = StyleEnvironment::default();
+    let resolve_under = |parent: &SpecifiedStyle, child: &SpecifiedStyle| {
+        let parent = resolve_style(parent, None, environment).unwrap();
+        resolve_style(child, Some(parent.inherited_for_children()), environment).unwrap()
+    };
+    let none = SpecifiedStyle::new().push(
+        StyleProperty::PointerEvents,
+        StyleValue::PointerEvents(PointerEventsValue::None),
+    );
+    let blue = SpecifiedStyle::new().push(
+        StyleProperty::Color,
+        StyleValue::Color(ColorValue::Named("blue".into())),
+    );
+    let plain = SpecifiedStyle::new();
+    let child = SpecifiedStyle::new();
+
+    let auto = resolve_under(&plain, &child);
+    let hidden = resolve_under(&none, &child);
+    assert!(hidden.computed().differs_only_in_input(auto.computed()));
+    assert!(auto.computed().differs_only_in_input(hidden.computed()));
+    assert!(auto.computed().differs_only_in_input(auto.computed()));
+
+    let tinted = resolve_under(&blue, &child);
+    assert!(!tinted.computed().differs_only_in_input(auto.computed()));
+    let faded = resolve_under(
+        &plain,
+        &SpecifiedStyle::new().push(StyleProperty::Opacity, StyleValue::Number(number(0.5))),
+    );
+    assert!(!faded.computed().differs_only_in_input(auto.computed()));
+}
+
+#[test]
 fn cursor_and_pointer_events_resolve_and_inherit_as_typed_input_values() {
     let environment = StyleEnvironment::default();
     let parent = resolve_style(
