@@ -1,6 +1,6 @@
 [package]
 name = "whisker-input"
-version = "0.14.10"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -44,5 +44,5 @@ linux = { manifest = "linux/Cargo.toml" }
 windows = { sources = "windows" }
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.5" }
+whisker = { path = "../../crates/whisker", version = "0.19.6" }
 serde = { workspace = true }

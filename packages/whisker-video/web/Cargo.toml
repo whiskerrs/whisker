@@ -1,6 +1,6 @@
 [package]
 name = "whisker-video-web"
-version = "0.14.10"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ readme = "../../../README.md"
 
 [dependencies]
 wasm-bindgen-futures = "0.4"
-whisker-web = { path = "../../../platforms/web", version = "0.19.5" }
+whisker-web = { path = "../../../platforms/web", version = "0.19.6" }
 web-sys = { version = "0.3", features = [
     "CssStyleDeclaration",
     "Element",

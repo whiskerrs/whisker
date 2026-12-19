@@ -1,6 +1,6 @@
 [package]
 name = "whisker-local-store-desktop"
-version = "0.14.10"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,4 +10,4 @@ readme = "../../../README.md"
 
 [dependencies]
 serde_json = { workspace = true }
-whisker = { path = "../../../crates/whisker", version = "0.19.5" }
+whisker = { path = "../../../crates/whisker", version = "0.19.6" }
