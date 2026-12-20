@@ -95,7 +95,7 @@ pub fn run(args: Args) -> Result<()> {
         let status = if args.draft { "draft" } else { "completed" };
         client.set_track_release(&edit, track, version_code, status, &notes)?;
     }
-    client.commit_edit(&edit)?;
+    let review = client.commit_edit(&edit)?;
 
     if args.track.is_none() && !notes.is_empty() {
         ui::warn("store.rs release notes were not sent — they belong to a release; pass `--track`");
@@ -104,11 +104,17 @@ pub fn run(args: Args) -> Result<()> {
         Some(track) if args.draft => ui::info(format!(
             "versionCode {version_code} is a draft on `{track}` — roll it out from Play Console"
         )),
+        Some(track) if review == play::Review::Held => ui::info(format!(
+            "versionCode {version_code} is on `{track}`, not yet released"
+        )),
         Some(track) => ui::info(format!("versionCode {version_code} released on `{track}`")),
         None => ui::info(format!(
             "versionCode {version_code} uploaded — release it from Play Console, or re-run \
              with `--track`"
         )),
+    }
+    if review == play::Review::Held {
+        ui::warn(play::HELD_FOR_REVIEW);
     }
     Ok(())
 }
