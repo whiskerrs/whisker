@@ -253,13 +253,39 @@ impl<'a> Client<'a> {
         )
     }
 
-    pub fn commit_edit(&self, edit: &str) -> Result<()> {
-        self.call(
-            "POST",
-            &format!("{}/{edit}:commit", self.edits()),
-            Body::None,
-        )
-        .map(|_| ())
+    pub fn commit_edit(&self, edit: &str) -> Result<Review> {
+        commit(&format!("{}/{edit}:commit", self.edits()), |path| {
+            self.call("POST", path, Body::None).map(|_| ())
+        })
+    }
+}
+
+/// Whether a committed edit went to Play's review by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Review {
+    Sent,
+    /// Committed, but it reaches nobody until someone sends it for
+    /// review from Play Console's Publishing overview.
+    Held,
+}
+
+pub const HELD_FOR_REVIEW: &str = "Google Play could not send these changes for review by itself — \
+     send them from Play Console → Publishing overview";
+
+// Play names the parameter it wants in the 400 and rejects it with
+// another 400 on an app that does not need it, so it cannot be sent
+// up front.
+fn commit(path: &str, post: impl Fn(&str) -> Result<()>) -> Result<Review> {
+    match post(path) {
+        Ok(()) => Ok(Review::Sent),
+        Err(e)
+            if e.to_string()
+                .contains("set the query parameter changesNotSentForReview to true") =>
+        {
+            post(&format!("{path}?changesNotSentForReview=true"))?;
+            Ok(Review::Held)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -467,6 +493,54 @@ mod tests {
             body["releases"][0]["releaseNotes"],
             serde_json::json!([{ "language": "ja-JP", "text": "修正" }])
         );
+    }
+
+    #[test]
+    fn a_commit_play_cannot_send_for_review_is_retried_as_held() {
+        use std::cell::RefCell;
+        let refusal = translate_api_error(
+            400,
+            &serde_json::json!({ "error": { "message":
+                "Changes cannot be sent for review automatically. Please set the query \
+                 parameter changesNotSentForReview to true. Once committed, the changes in \
+                 this edit can be sent for review from the Google Play Console UI."
+            } })
+            .to_string(),
+            "sa@p.iam",
+            "com.example.app",
+        )
+        .to_string();
+
+        let posted = RefCell::new(Vec::new());
+        let review = commit("/edits/1:commit", |path| {
+            posted.borrow_mut().push(path.to_string());
+            if path.contains('?') {
+                Ok(())
+            } else {
+                Err(anyhow!(refusal.clone()))
+            }
+        })
+        .unwrap();
+        assert_eq!(review, Review::Held);
+        assert_eq!(
+            *posted.borrow(),
+            [
+                "/edits/1:commit",
+                "/edits/1:commit?changesNotSentForReview=true"
+            ]
+        );
+
+        assert_eq!(commit("/edits/1:commit", |_| Ok(())).unwrap(), Review::Sent);
+
+        let posts = RefCell::new(0);
+        let other = commit("/edits/1:commit", |_| {
+            *posts.borrow_mut() += 1;
+            Err(anyhow!(
+                "Google Play API error 400: Version code 3 has already been used."
+            ))
+        });
+        assert!(other.is_err());
+        assert_eq!(*posts.borrow(), 1);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use whisker_config::store::{PlayDetails, PlayImages, PlayListing, PlayStore};
 
 use crate::files;
-use crate::play::Client;
+use crate::play::{Client, Review};
 
 const TITLE_LIMIT: usize = 30;
 const SHORT_DESCRIPTION_LIMIT: usize = 80;
@@ -323,8 +323,9 @@ fn apply(edit: &impl Edit, config: &PlayStore, root: &Path) -> Result<Vec<String
 }
 
 /// Send `config`'s details, listings and images in one committed
-/// edit. Returns one line per resource written.
-pub fn push(client: &Client, config: &PlayStore, root: &Path) -> Result<Vec<String>> {
+/// edit. Returns one line per resource written, and how the commit
+/// was taken.
+pub fn push(client: &Client, config: &PlayStore, root: &Path) -> Result<(Vec<String>, Review)> {
     validate(config, root)?;
     if describe(config).is_empty() {
         bail!("store.rs declares no playstore details, listings or images — nothing to push");
@@ -338,7 +339,7 @@ pub fn push(client: &Client, config: &PlayStore, root: &Path) -> Result<Vec<Stri
         config,
         root,
     )
-    .and_then(|done| client.commit_edit(&id).map(|()| done));
+    .and_then(|done| client.commit_edit(&id).map(|review| (done, review)));
     if result.is_err() {
         // Best-effort: an abandoned edit expires on its own.
         client.delete_edit(&id).ok();

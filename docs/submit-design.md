@@ -100,6 +100,14 @@ data without an API version change, so a built-in list would go stale.
 Google Play changes go into one edit and appear only on commit, so a
 failed push leaves the store untouched.
 
+Play refuses to send a commit for review by itself for some apps (after
+a rejection, for one) and rejects the parameter that holds it back
+everywhere else, so the commit is retried with
+`changesNotSentForReview` only when Play asks for it. Such a commit
+reaches nobody until it is sent from Play Console's Publishing
+overview; `submit android` and `store push playstore` say so instead of
+reporting a release.
+
 App Store Connect has no transaction. A push therefore resolves
 everything it needs — the app, an editable app info, an editable
 version, the asset library — before its first write and refuses to

@@ -74,9 +74,15 @@ pub fn run(args: Args) -> Result<()> {
 
     let account = credential::require_playstore_service_account(&m.crate_dir, &application_id)?;
     let client = play::Client::connect(&account, &application_id)?;
-    for line in playstore::push(&client, &config, &m.crate_dir)? {
+    let (written, review) = playstore::push(&client, &config, &m.crate_dir)?;
+    for line in written {
         ui::info(line);
     }
-    ui::info("committed — Google Play reviews listing changes before they go live");
+    match review {
+        play::Review::Sent => {
+            ui::info("committed — Google Play reviews listing changes before they go live")
+        }
+        play::Review::Held => ui::warn(play::HELD_FOR_REVIEW),
+    }
     Ok(())
 }
