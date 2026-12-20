@@ -76,6 +76,7 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         "whisker_workspace_path",
         "whisker_host_sdk_path",
         "whisker_user_package",
+        "whisker_sdk_version",
         "whisker_gradle_plugin_version",
         "rust_lib_name",
     ] {
@@ -248,7 +249,10 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
                 plugin("com.android.library", Some("8.10.1"), false),
                 plugin("org.jetbrains.kotlin.android", Some("2.0.21"), false),
             ],
-            statements: vec![include_str!("../templates/android/host-root.gradle.kts").into()],
+            statements: vec![render(
+                include_str!("../templates/android/host-root.gradle.kts"),
+                &vars,
+            )?],
             ..Default::default()
         },
         properties: GRADLE_PROPERTIES
