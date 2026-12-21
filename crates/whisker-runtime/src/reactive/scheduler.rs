@@ -68,6 +68,12 @@ pub fn has_pending_work() -> bool {
     }) || crate::anim_hook::is_animating()
 }
 
+/// Identifies the flush in progress, or the next one when none is: work
+/// queued by an event handler and the flush that drains it see one value.
+pub(crate) fn flush_generation() -> u64 {
+    with_runtime(|rt| rt.flush_generation)
+}
+
 /// Drain the pending queue, re-running effects and computeds in the order
 /// they were scheduled. Skips entries whose node has been disposed.
 ///
@@ -98,7 +104,10 @@ pub fn flush() {
     struct FlushGuard;
     impl Drop for FlushGuard {
         fn drop(&mut self) {
-            with_runtime(|rt| rt.flushing = false);
+            with_runtime(|rt| {
+                rt.flushing = false;
+                rt.flush_generation = rt.flush_generation.wrapping_add(1);
+            });
         }
     }
     let _flush_guard = FlushGuard;

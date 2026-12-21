@@ -161,6 +161,7 @@ public class BuiltInElementModule : Module() {
                 view.scrollToLogicalOffset(
                     arguments["offset"]?.asDouble() ?: 0.0,
                     arguments["smooth"]?.asBool() ?: false,
+                    arguments["preserveMomentum"]?.asBool() ?: false,
                 )
             }
             Command("scrollBy") { view: WhiskerScrollContainerView, value ->

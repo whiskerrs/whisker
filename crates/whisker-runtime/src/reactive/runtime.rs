@@ -256,6 +256,8 @@ pub struct ReactiveRuntime {
     /// effect just enqueue; we keep draining the queue until empty
     /// rather than recursing).
     pub flushing: bool,
+    /// Count of completed outermost flushes.
+    pub flush_generation: u64,
     /// Component-fn-pointer → list of live owners that ran that fn.
     /// Populated by `register_component`; the hot-reload path reads it
     /// to find which owners to dispose when a fn body gets
@@ -298,6 +300,7 @@ impl ReactiveRuntime {
             pending: Vec::new(),
             deferred: Vec::new(),
             flushing: false,
+            flush_generation: 0,
             component_owners: HashMap::new(),
             pending_mounts: Vec::new(),
             mount_sites: HashMap::new(),

@@ -8,10 +8,13 @@ import android.view.View
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.OverScroller
 import android.widget.ScrollView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -147,6 +150,65 @@ public open class WhiskerContainerView(context: Context) : ViewGroup(context) {
     }
 }
 
+/**
+ * Tracks where a running framework fling will end, so the fling can be restarted
+ * after its offset is shifted without changing the distance it still covers.
+ */
+private class FlingMomentum(context: Context, private val maximumVelocity: Int) {
+    private val probe = OverScroller(context)
+    private var active = false
+    private var end = 0
+    private var position = 0
+    private var movedAt = 0L
+
+    fun start(position: Int, velocity: Int) {
+        active = true
+        end = position + distance(velocity)
+        this.position = position
+        movedAt = AnimationUtils.currentAnimationTimeMillis()
+    }
+
+    fun stop() {
+        active = false
+    }
+
+    fun sample(position: Int) {
+        if (!active) return
+        val now = AnimationUtils.currentAnimationTimeMillis()
+        if (position != this.position) {
+            this.position = position
+            movedAt = now
+        } else if (now - movedAt > STALE_MILLIS) {
+            active = false
+        }
+    }
+
+    /** Velocity of a fling from `position` that ends where the running one would, or 0. */
+    fun remainingVelocity(position: Int): Int {
+        if (!active) return 0
+        val remaining = end - position
+        var low = 0
+        var high = maximumVelocity
+        while (low < high) {
+            val middle = (low + high + 1) / 2
+            if (distance(middle) <= abs(remaining)) low = middle else high = middle - 1
+        }
+        return if (remaining < 0) -low else low
+    }
+
+    private fun distance(velocity: Int): Int {
+        probe.fling(0, 0, 0, velocity, 0, 0, -PROBE_RANGE, PROBE_RANGE)
+        val distance = probe.finalY
+        probe.abortAnimation()
+        return distance
+    }
+
+    private companion object {
+        const val STALE_MILLIS = 100L
+        const val PROBE_RANGE = 1_000_000_000
+    }
+}
+
 /** Native two-axis scroll container with a dedicated multi-child content host. */
 public class WhiskerScrollContainerView(context: Context) : FrameLayout(context), WhiskerEventSource {
     public val contentView: WhiskerContainerView = WhiskerContainerView(context).apply {
@@ -173,16 +235,47 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
     private var refreshEnabled = false
     private var refreshRequested = false
 
+    private val minimumFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+    private val maximumFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
+
     private val verticalScroller = object : ScrollView(context) {
-        fun scrollInstantlyTo(x: Int, y: Int) {
+        private val momentum = FlingMomentum(context, maximumFlingVelocity)
+        private var quietScrollBars = false
+
+        fun scrollInstantlyTo(x: Int, y: Int, preserveMomentum: Boolean) {
+            val previous = scrollY
             super.scrollTo(x, y)
             // scrollTo clamps the position but leaves the framework scroller running.
             // A clamped overscroll finishes its springBack immediately when already
             // in bounds, cancelling both flings and smooth scrolls at this position.
+            quietScrollBars = scrollY == previous
             super.onOverScrolled(scrollX, scrollY, false, true)
+            quietScrollBars = false
+            val velocity =
+                if (preserveMomentum && snapFactor == null) momentum.remainingVelocity(previous) else 0
+            momentum.stop()
+            if (abs(velocity) >= minimumFlingVelocity) {
+                super.fling(velocity)
+                momentum.start(scrollY, velocity)
+            }
+        }
+
+        // onOverScrolled awakens the scroll bars even when the offset did not change.
+        override fun awakenScrollBars(startDelay: Int, invalidate: Boolean): Boolean =
+            !quietScrollBars && super.awakenScrollBars(startDelay, invalidate)
+
+        fun animateTo(x: Int, y: Int) {
+            momentum.stop()
+            smoothScrollTo(x, y)
+        }
+
+        override fun computeScroll() {
+            super.computeScroll()
+            momentum.sample(scrollY)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) momentum.stop()
             val intercepted = userScrollEnabled && super.onInterceptTouchEvent(event)
             if (intercepted) beginDrag()
             return intercepted
@@ -212,6 +305,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
                 snapToAdjacentChild(velocityY.compareTo(0))
             } else {
                 super.fling(velocityY)
+                momentum.start(scrollY, velocityY)
                 scheduleSnap()
             }
         }
@@ -230,15 +324,42 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
     }
 
     private val horizontalScroller = object : HorizontalScrollView(context) {
-        fun scrollInstantlyTo(x: Int, y: Int) {
+        private val momentum = FlingMomentum(context, maximumFlingVelocity)
+        private var quietScrollBars = false
+
+        fun scrollInstantlyTo(x: Int, y: Int, preserveMomentum: Boolean) {
+            val previous = scrollX
             super.scrollTo(x, y)
             // Finish the framework scroller even when scrollTo did not change the
             // offset. Using the clamped position prevents a later spring-back frame
             // from overwriting the requested position.
+            quietScrollBars = scrollX == previous
             super.onOverScrolled(scrollX, scrollY, true, false)
+            quietScrollBars = false
+            val velocity =
+                if (preserveMomentum && snapFactor == null) momentum.remainingVelocity(previous) else 0
+            momentum.stop()
+            if (abs(velocity) >= minimumFlingVelocity) {
+                super.fling(velocity)
+                momentum.start(scrollX, velocity)
+            }
+        }
+
+        override fun awakenScrollBars(startDelay: Int, invalidate: Boolean): Boolean =
+            !quietScrollBars && super.awakenScrollBars(startDelay, invalidate)
+
+        fun animateTo(x: Int, y: Int) {
+            momentum.stop()
+            smoothScrollTo(x, y)
+        }
+
+        override fun computeScroll() {
+            super.computeScroll()
+            momentum.sample(scrollX)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) momentum.stop()
             val intercepted = userScrollEnabled && super.onInterceptTouchEvent(event)
             if (intercepted) beginDrag()
             return intercepted
@@ -268,6 +389,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
                 snapToAdjacentChild(velocityX.compareTo(0))
             } else {
                 super.fling(velocityX)
+                momentum.start(scrollX, velocityX)
                 scheduleSnap()
             }
         }
@@ -396,8 +518,14 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
     }
 
     public fun scrollToLogicalOffset(offset: Double, smooth: Boolean) {
-        val pixels = (offset * resources.displayMetrics.density).roundToInt()
+        scrollToLogicalOffset(offset, smooth, preserveMomentum = false)
+    }
+
+    /** `preserveMomentum` keeps a running fling going from the new offset. */
+    internal fun scrollToLogicalOffset(offset: Double, smooth: Boolean, preserveMomentum: Boolean) {
         val isHorizontal = horizontal
+        val requested = (offset * resources.displayMetrics.density).roundToInt()
+        val shift = requested - if (isHorizontal) horizontalScroller.scrollX else verticalScroller.scrollY
         val apply = {
             if (!smooth) {
                 // A settle check from the interrupted gesture must not start
@@ -406,11 +534,14 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
                 scrollSequenceStart = null
             }
             if (isHorizontal) {
-                if (smooth) horizontalScroller.smoothScrollTo(pixels, 0)
-                else horizontalScroller.scrollInstantlyTo(pixels, 0)
+                // The offset keeps moving until this deferred command runs.
+                val pixels = if (preserveMomentum) horizontalScroller.scrollX + shift else requested
+                if (smooth) horizontalScroller.animateTo(pixels, 0)
+                else horizontalScroller.scrollInstantlyTo(pixels, 0, preserveMomentum)
             } else {
-                if (smooth) verticalScroller.smoothScrollTo(0, pixels)
-                else verticalScroller.scrollInstantlyTo(0, pixels)
+                val pixels = if (preserveMomentum) verticalScroller.scrollY + shift else requested
+                if (smooth) verticalScroller.animateTo(0, pixels)
+                else verticalScroller.scrollInstantlyTo(0, pixels, preserveMomentum)
             }
         }
         // A FramePacket can resize the scroll content and issue scrollTo in
@@ -569,8 +700,8 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
         }) ?: return
         scrollSequenceStart = null
         if (target == current) return
-        if (horizontal) horizontalScroller.smoothScrollTo(target, 0)
-        else verticalScroller.smoothScrollTo(0, target)
+        if (horizontal) horizontalScroller.animateTo(target, 0)
+        else verticalScroller.animateTo(0, target)
     }
 
     private fun snapToAdjacentChild(direction: Int) {
@@ -584,8 +715,8 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
         } ?: return
         scrollSequenceStart = null
         settleGeneration += 1
-        if (horizontal) horizontalScroller.smoothScrollTo(target, 0)
-        else verticalScroller.smoothScrollTo(0, target)
+        if (horizontal) horizontalScroller.animateTo(target, 0)
+        else verticalScroller.animateTo(0, target)
     }
 
     private fun snapTargets(): List<Int> {

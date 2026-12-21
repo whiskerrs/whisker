@@ -20,10 +20,11 @@ use whisker_style::{
 use whisker_value::WhiskerValue;
 
 use crate::element::ElementTag;
+use crate::reactive::scheduler::flush_generation;
 use crate::reactive::{Owner, ReadSignal, RwSignal, effect, on_cleanup};
 
 use super::handle::Element;
-use super::list::{ListRef, ListScrollTarget, ScrollAlignment, ScrollAxis};
+use super::list::{ListRef, ListScrollTarget, ScrollAlignment, ScrollAxis, ScrollBehavior};
 use super::renderer::{
     BindType, append_child, children_of, create_element, insert_child_at, observe_layout,
     observe_layout_batch_end, remove_child, request_list_layout, set_event_listener,
@@ -128,7 +129,7 @@ struct MountedTrack<K> {
 
 struct LayoutIndex<T, K> {
     items: Vec<T>,
-    keys: Vec<K>,
+    keys: Rc<[K]>,
     /// Stable-key lookup kept in sync with `keys`. Hot measurement, anchor,
     /// and imperative-scroll paths must not linearly scan large data sets.
     key_to_index: HashMap<K, usize>,
@@ -139,6 +140,10 @@ struct LayoutIndex<T, K> {
     /// Measured main-axis content size keyed by the first item in a virtual
     /// track. Grid gaps are added separately from the measured content.
     measured_sizes: HashMap<K, f32>,
+    /// Per item: whether `sizes` holds a measurement instead of the estimate.
+    measured: Vec<bool>,
+    measured_total: f64,
+    measured_samples: usize,
     /// Automatically learned fallback for tracks that have not been mounted
     /// yet. A developer-provided estimate is deliberately not part of the
     /// public List API.
@@ -159,11 +164,14 @@ where
     fn new(items_per_track: usize, main_gap: f32) -> Self {
         Self {
             items: Vec::new(),
-            keys: Vec::new(),
+            keys: Rc::from(Vec::new()),
             key_to_index: HashMap::new(),
             offsets: vec![0.0],
             sizes: Vec::new(),
             measured_sizes: HashMap::new(),
+            measured: Vec::new(),
+            measured_total: 0.0,
+            measured_samples: 0,
             estimated_track_size: DEFAULT_ITEM_SIZE,
             header_extent: 0.0,
             footer_extent: 0.0,
@@ -176,22 +184,21 @@ where
     }
 
     fn replace(&mut self, items: Vec<T>, key: impl Fn(&T) -> K) {
-        let mut unique_keys = HashSet::with_capacity(items.len());
-        self.keys.clear();
-        self.keys.reserve(items.len());
+        let mut keys = Vec::with_capacity(items.len());
         self.key_to_index.clear();
         self.key_to_index.reserve(items.len());
         for (index, item) in items.iter().enumerate() {
             let key = key(item);
             assert!(
-                unique_keys.insert(key.clone()),
+                self.key_to_index.insert(key.clone(), index).is_none(),
                 "virtualized List keys must be unique"
             );
-            self.key_to_index.insert(key.clone(), index);
-            self.keys.push(key);
+            keys.push(key);
         }
+        self.keys = keys.into();
+        let key_to_index = &self.key_to_index;
         self.measured_sizes
-            .retain(|key, _| unique_keys.contains(key));
+            .retain(|key, _| key_to_index.contains_key(key));
         self.refresh_estimated_track_size();
         self.rebuild_sizes_and_offsets();
         self.items = items;
@@ -199,8 +206,15 @@ where
         self.source_generation = self.source_generation.wrapping_add(1);
     }
 
-    fn update_measurements(&mut self, measurements: impl IntoIterator<Item = (K, f32)>) -> bool {
+    /// Unmeasured tracks before `anchor_index` keep their size: re-estimating
+    /// them would move the anchored offset and force a scroll correction.
+    fn update_measurements(
+        &mut self,
+        measurements: impl IntoIterator<Item = (K, f32)>,
+        anchor_index: usize,
+    ) -> bool {
         let mut cache_changed = false;
+        let mut first_changed = None::<usize>;
         for (key, size) in measurements {
             if !size.is_finite() || size < 0.0 {
                 continue;
@@ -209,29 +223,42 @@ where
                 continue;
             };
             let index = self.track_start_item(self.track_for_item(item_index));
-            let track_key = self.keys[index].clone();
-            if self
-                .measured_sizes
-                .get(&track_key)
-                .is_some_and(|measured| (*measured - size).abs() < 0.5)
-            {
+            let previous = self.measured_sizes.get(&self.keys[index]).copied();
+            if previous.is_some_and(|measured| (measured - size).abs() < 0.5) {
                 continue;
             }
-            self.measured_sizes.insert(track_key, size);
+            if let Some(previous) = previous.filter(|measured| *measured > 0.0) {
+                self.measured_total -= f64::from(previous);
+                self.measured_samples -= 1;
+            }
+            if size > 0.0 {
+                self.measured_total += f64::from(size);
+                self.measured_samples += 1;
+            }
+            self.measured_sizes.insert(self.keys[index].clone(), size);
+            self.measured[index] = true;
             cache_changed = true;
+            let extent = self.track_extent(index, size);
+            if (self.sizes[index] - extent).abs() >= 0.5 {
+                self.sizes[index] = extent;
+                first_changed = Some(first_changed.map_or(index, |first| first.min(index)));
+            }
         }
         if !cache_changed {
             return false;
         }
 
-        self.refresh_estimated_track_size();
-        let mut first_changed = None::<usize>;
-        for index in (0..self.keys.len()).step_by(self.items_per_track) {
-            let size = self.track_extent(index);
-            if (self.sizes[index] - size).abs() < 0.5 {
+        self.apply_estimated_track_size();
+        let first_estimated = anchor_index.next_multiple_of(self.items_per_track);
+        for index in (first_estimated..self.keys.len()).step_by(self.items_per_track) {
+            if self.measured[index] {
                 continue;
             }
-            self.sizes[index] = size;
+            let extent = self.track_extent(index, self.estimated_track_size);
+            if (self.sizes[index] - extent).abs() < 0.5 {
+                continue;
+            }
+            self.sizes[index] = extent;
             first_changed = Some(first_changed.map_or(index, |first| first.min(index)));
         }
         let Some(first_changed) = first_changed else {
@@ -258,8 +285,14 @@ where
             total += f64::from(*size);
             samples += 1;
         }
-        self.estimated_track_size = if samples > 0 {
-            (total / samples as f64) as f32
+        self.measured_total = total;
+        self.measured_samples = samples;
+        self.apply_estimated_track_size();
+    }
+
+    fn apply_estimated_track_size(&mut self) {
+        self.estimated_track_size = if self.measured_samples > 0 {
+            (self.measured_total / self.measured_samples as f64) as f32
         } else {
             // Measurements only describe the source generation whose keys
             // produced them. When a placeholder/loading row is replaced by a
@@ -272,29 +305,34 @@ where
     }
 
     fn rebuild_sizes_and_offsets(&mut self) {
-        self.offsets.clear();
-        self.offsets.reserve(self.keys.len() + 1);
-        self.offsets.push(self.header_extent);
+        let count = self.keys.len();
+        self.measured.clear();
+        self.measured.resize(count, false);
         self.sizes.clear();
-        self.sizes.reserve(self.keys.len());
-        for index in 0..self.keys.len() {
-            let size = if index % self.items_per_track == 0 {
-                self.track_extent(index)
-            } else {
-                0.0
+        self.sizes.resize(count, 0.0);
+        for index in (0..count).step_by(self.items_per_track) {
+            self.sizes[index] = self.track_extent(index, self.estimated_track_size);
+        }
+        for (key, size) in &self.measured_sizes {
+            let Some(index) = self.key_to_index.get(key).copied() else {
+                continue;
             };
-            self.sizes.push(size);
-            self.offsets
-                .push(self.offsets.last().copied().unwrap_or(self.header_extent) + size);
+            if index % self.items_per_track == 0 {
+                self.measured[index] = true;
+                self.sizes[index] = self.track_extent(index, *size);
+            }
+        }
+        self.offsets.clear();
+        self.offsets.reserve(count + 1);
+        let mut offset = self.header_extent;
+        self.offsets.push(offset);
+        for size in &self.sizes {
+            offset += size;
+            self.offsets.push(offset);
         }
     }
 
-    fn track_extent(&self, index: usize) -> f32 {
-        let content_size = self
-            .measured_sizes
-            .get(&self.keys[index])
-            .copied()
-            .unwrap_or(self.estimated_track_size);
+    fn track_extent(&self, index: usize, content_size: f32) -> f32 {
         let has_successor = index + self.items_per_track < self.keys.len();
         content_size + if has_successor { self.main_gap } else { 0.0 }
     }
@@ -366,16 +404,6 @@ where
         (item < self.items.len()).then(|| self.track_end(self.track_for_item(item)))
     }
 
-    fn item_offsets(&self) -> (Vec<f32>, Vec<f32>) {
-        let mut starts = Vec::with_capacity(self.items.len());
-        let mut ends = Vec::with_capacity(self.items.len());
-        for item in 0..self.items.len() {
-            starts.push(self.item_start(item).expect("item is in range"));
-            ends.push(self.item_end(item).expect("item is in range"));
-        }
-        (starts, ends)
-    }
-
     fn first_track_with_end_after(&self, offset: f32) -> usize {
         let mut low = 0;
         let mut high = self.track_count();
@@ -405,12 +433,13 @@ where
     }
 
     fn anchor(&self, offset: f32) -> Option<(K, f32)> {
-        let track = self
-            .first_track_with_end_after(offset)
-            .min(self.track_count());
-        let index = self.track_start_item(track);
+        let index = self.anchor_index(offset);
         let key = self.keys.get(index)?.clone();
-        Some((key, offset - self.track_start(track)))
+        Some((key, offset - self.offsets[index]))
+    }
+
+    fn anchor_index(&self, offset: f32) -> usize {
+        self.track_start_item(self.first_track_with_end_after(offset))
     }
 
     /// The item an items change keeps in place, or `None` while the header
@@ -623,6 +652,7 @@ pub fn virtualize<T, K>(
     let pending_aux_measurements: Rc<RefCell<Vec<PendingAuxMeasurement>>> =
         Rc::new(RefCell::new(Vec::new()));
     let pending_layout_notification = Rc::new(Cell::new(false));
+    let source_flush_generation = Rc::new(Cell::new(u64::MAX));
     if let Some(list_ref) = &list_ref {
         list_ref.bind(scroll_view);
         list_ref.update_geometry(0.0, DEFAULT_VIEWPORT_SIZE);
@@ -979,6 +1009,7 @@ pub fn virtualize<T, K>(
         let alive = Rc::clone(&alive);
         let reconcile = Rc::clone(&reconcile);
         let list_ref = list_ref.clone();
+        let source_flush_generation = Rc::clone(&source_flush_generation);
         observe_layout_batch_end(
             scroll_view,
             Box::new(move || {
@@ -1031,16 +1062,39 @@ pub fn virtualize<T, K>(
                     .drain(..)
                     .collect::<Vec<_>>();
 
-                let (changed, corrected_offset) = {
+                let (changed, corrected_offset, anchored) = {
                     let mut layout = layout.borrow_mut();
                     let preserve_item_anchor = should_preserve_item_anchor(
                         &aux_measurements,
                         current_geometry,
                         layout.header_extent,
                     );
-                    let anchor = preserve_item_anchor
+                    let request =
+                        list_ref
+                            .as_ref()
+                            .and_then(ListRef::take_request)
+                            .filter(|request| {
+                                request.behavior == ScrollBehavior::Instant
+                                    && request.flush_generation == source_flush_generation.get()
+                                    && resolve_layout_target(
+                                        &layout,
+                                        &request.target,
+                                        current_geometry,
+                                    )
+                                    .is_some()
+                            });
+                    let requested = request.is_some();
+                    if let Some(request) = request {
+                        *pending_initial_scroll.borrow_mut() = Some(request.target);
+                    }
+                    let anchor = (preserve_item_anchor && !requested)
                         .then(|| layout.anchor(current_geometry.offset))
                         .flatten();
+                    let anchor_index = if anchor.is_some() {
+                        layout.anchor_index(current_geometry.offset)
+                    } else {
+                        0
+                    };
 
                     let mut changed = false;
                     for pending in aux_measurements {
@@ -1053,7 +1107,7 @@ pub fn virtualize<T, K>(
                             .into_iter()
                             .map(|(_track, key, size)| (key, size)),
                     );
-                    changed |= layout.update_measurements(measurements);
+                    changed |= layout.update_measurements(measurements, anchor_index);
 
                     let initial_offset = resolve_pending_initial_target(
                         &mut pending_initial_scroll.borrow_mut(),
@@ -1065,6 +1119,7 @@ pub fn virtualize<T, K>(
                             layout.total_extent(),
                         ),
                     );
+                    let anchored = initial_offset.is_none();
                     let corrected_offset = initial_offset.or_else(|| {
                         if changed {
                             anchor.and_then(|(key, within_item)| {
@@ -1075,10 +1130,9 @@ pub fn virtualize<T, K>(
                         }
                     });
                     if changed && let Some(list_ref) = &list_ref {
-                        let (starts, ends) = layout.item_offsets();
-                        list_ref.update_layout(&layout.keys, &starts, &ends, layout.total_extent());
+                        list_ref.update_offsets(&layout.offsets, layout.total_extent());
                     }
-                    (changed, corrected_offset)
+                    (changed, corrected_offset, anchored)
                 };
 
                 if let Some(offset) = corrected_offset
@@ -1094,6 +1148,7 @@ pub fn virtualize<T, K>(
                         WhiskerValue::map([
                             ("offset", WhiskerValue::Float(f64::from(offset))),
                             ("smooth", WhiskerValue::Bool(false)),
+                            ("preserveMomentum", WhiskerValue::Bool(anchored)),
                         ]),
                     );
                 }
@@ -1114,13 +1169,37 @@ pub fn virtualize<T, K>(
         let pending_initial_scroll = Rc::clone(&pending_initial_scroll);
         let viewport_ready = Rc::clone(&viewport_ready);
         let presented_scroll_extent = Rc::clone(&presented_scroll_extent);
+        let source_flush_generation = Rc::clone(&source_flush_generation);
         effect(move || {
             let items = each();
             let current_geometry = *geometry.borrow();
-            let corrected_offset = {
+            source_flush_generation.set(flush_generation());
+            let request = list_ref
+                .as_ref()
+                .and_then(ListRef::take_request)
+                .filter(|request| request.flush_generation == flush_generation());
+            let (corrected_offset, anchored) = {
                 let mut layout = layout.borrow_mut();
-                let anchor = layout.item_anchor(current_geometry.offset);
+                let mut anchor = layout.item_anchor(current_geometry.offset);
                 layout.replace(items, |item| key(item));
+                let requested_offset = request.as_ref().and_then(|request| {
+                    resolve_layout_target(&layout, &request.target, current_geometry)
+                });
+                if let (Some(request), Some(offset)) = (request, requested_offset) {
+                    anchor = None;
+                    if request.behavior == ScrollBehavior::Instant {
+                        *pending_initial_scroll.borrow_mut() = Some(request.target);
+                    } else {
+                        let _ = try_invoke_element_command(
+                            scroll_view,
+                            "scrollTo",
+                            WhiskerValue::map([
+                                ("offset", WhiskerValue::Float(f64::from(offset))),
+                                ("smooth", WhiskerValue::Bool(true)),
+                            ]),
+                        );
+                    }
+                }
                 let initial_offset = resolve_pending_initial_target(
                     &mut pending_initial_scroll.borrow_mut(),
                     &layout,
@@ -1131,9 +1210,11 @@ pub fn virtualize<T, K>(
                         layout.total_extent(),
                     ),
                 );
-                initial_offset.or_else(|| {
+                let anchored = initial_offset.is_none();
+                let corrected_offset = initial_offset.or_else(|| {
                     anchor.and_then(|(key, within_item)| layout.anchored_offset(&key, within_item))
-                })
+                });
+                (corrected_offset, anchored)
             };
             if let Some(offset) = corrected_offset
                 && (offset - current_geometry.offset).abs() >= 0.5
@@ -1145,13 +1226,14 @@ pub fn virtualize<T, K>(
                     WhiskerValue::map([
                         ("offset", WhiskerValue::Float(f64::from(offset))),
                         ("smooth", WhiskerValue::Bool(false)),
+                        ("preserveMomentum", WhiskerValue::Bool(anchored)),
                     ]),
                 );
             }
             if let Some(list_ref) = &list_ref {
                 let layout = layout.borrow();
-                let (starts, ends) = layout.item_offsets();
-                list_ref.update_layout(&layout.keys, &starts, &ends, layout.total_extent());
+                list_ref.update_source(&layout.keys, layout.items_per_track);
+                list_ref.update_offsets(&layout.offsets, layout.total_extent());
                 list_ref.update_geometry(
                     corrected_offset.unwrap_or(current_geometry.offset),
                     current_geometry.viewport,
@@ -1176,6 +1258,7 @@ pub fn virtualize<T, K>(
                 if let Some(next) = scroll_geometry(&event, axis) {
                     *geometry.borrow_mut() = next;
                     if let Some(list_ref) = &list_ref {
+                        list_ref.take_request();
                         list_ref.update_geometry(next.offset, next.viewport);
                     }
                     reconcile();
@@ -1836,7 +1919,7 @@ mod tests {
         index.replace((0_u32..5).collect(), |item| *item);
         let generation = index.generation;
 
-        assert!(index.update_measurements([(1, 20.0), (3, 80.0)]));
+        assert!(index.update_measurements([(1, 20.0), (3, 80.0)], 0));
 
         assert_eq!(index.generation, generation + 1);
         assert_eq!(index.estimated_track_size, 50.0);
@@ -1846,15 +1929,30 @@ mod tests {
     }
 
     #[test]
+    fn an_estimate_change_keeps_unmeasured_tracks_before_the_anchor() {
+        let mut index = LayoutIndex::new(1, 0.0);
+        index.replace((0..100).collect::<Vec<_>>(), |item| *item);
+        assert!(index.update_measurements([(0, 40.0)], 0));
+        assert_eq!(index.offsets[50], 2000.0);
+
+        assert!(index.update_measurements([(50, 100.0)], 50));
+        assert_eq!(index.estimated_track_size, 70.0);
+        assert_eq!(index.offsets[50], 2000.0);
+        assert_eq!(index.sizes[49], 40.0);
+        assert_eq!(index.sizes[51], 70.0);
+        assert_eq!(index.total_extent(), 2000.0 + 100.0 + 49.0 * 70.0);
+    }
+
+    #[test]
     fn zero_sized_tracks_do_not_collapse_the_unmeasured_estimate() {
         let mut index = LayoutIndex::new(1, 0.0);
         index.replace((0_u32..3).collect(), |item| *item);
 
-        assert!(index.update_measurements([(0, 0.0)]));
+        assert!(index.update_measurements([(0, 0.0)], 0));
         assert_eq!(index.estimated_track_size, DEFAULT_ITEM_SIZE);
         assert_eq!(index.sizes, vec![0.0, 44.0, 44.0]);
 
-        assert!(index.update_measurements([(1, 100.0)]));
+        assert!(index.update_measurements([(1, 100.0)], 0));
         assert_eq!(index.estimated_track_size, 100.0);
         assert_eq!(index.sizes, vec![0.0, 100.0, 100.0]);
     }
@@ -1863,7 +1961,7 @@ mod tests {
     fn source_replacement_drops_an_estimate_learned_from_removed_placeholders() {
         let mut index = LayoutIndex::new(1, 0.0);
         index.replace(vec!["loading".to_string()], String::clone);
-        assert!(index.update_measurements([("loading".to_string(), 640.0)]));
+        assert!(index.update_measurements([("loading".to_string(), 640.0)], 0));
         assert_eq!(index.estimated_track_size, 640.0);
 
         let rows = (0..800).map(|index| format!("row-{index}")).collect();
@@ -1922,7 +2020,7 @@ mod tests {
         let mut index = LayoutIndex::new(1, 0.0);
         index.replace(vec!["a", "b", "c"], |item| *item);
         index.update_aux_measurement(AuxContent::Header, 300.0);
-        index.update_measurements([("a", 100.0), ("b", 100.0), ("c", 100.0)]);
+        index.update_measurements([("a", 100.0), ("b", 100.0), ("c", 100.0)], 0);
 
         // Header on screen: nothing to anchor, so the offset stays put and
         // the new row appears under the header.
@@ -1934,7 +2032,7 @@ mod tests {
         let anchor = index.item_anchor(350.0);
         assert_eq!(anchor, Some(("a", 50.0)));
         index.replace(vec!["new", "a", "b", "c"], |item| *item);
-        index.update_measurements([("new", 100.0)]);
+        index.update_measurements([("new", 100.0)], 0);
         let (key, within_item) = anchor.unwrap();
         assert_eq!(index.anchored_offset(&key, within_item), Some(450.0));
     }
@@ -1943,7 +2041,7 @@ mod tests {
     fn without_a_header_an_items_change_anchors_from_the_first_row() {
         let mut index = LayoutIndex::new(1, 0.0);
         index.replace(vec!["a", "b"], |item| *item);
-        index.update_measurements([("a", 100.0), ("b", 100.0)]);
+        index.update_measurements([("a", 100.0), ("b", 100.0)], 0);
         assert_eq!(index.item_anchor(0.0), Some(("a", 0.0)));
     }
 
@@ -1953,7 +2051,7 @@ mod tests {
         index.replace((0_u32..6).collect(), |item| *item);
         assert_eq!(index.sizes, vec![52.0, 0.0, 52.0, 0.0, 44.0, 0.0]);
 
-        assert!(index.update_measurements([(0, 100.0), (2, 60.0)]));
+        assert!(index.update_measurements([(0, 100.0), (2, 60.0)], 0));
 
         assert_eq!(index.estimated_track_size, 80.0);
         assert_eq!(index.measured_sizes.get(&0), Some(&100.0));

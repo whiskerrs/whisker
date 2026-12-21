@@ -41,7 +41,11 @@ class ScrollCancellationActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         horizontal = intent.getBooleanExtra("horizontal", false)
-        scroll = WhiskerScrollContainerView(this)
+        host(WhiskerScrollContainerView(this))
+    }
+
+    fun host(view: WhiskerScrollContainerView) {
+        scroll = view
         scroll.setScrollOrientation(if (horizontal) "horizontal" else "vertical")
         scroll.contentView.addView(
             View(this),
