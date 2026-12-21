@@ -867,6 +867,68 @@ async fn wait_ms(milliseconds: i32) {
 }
 
 #[wasm_bindgen_test]
+async fn sleep_wakes_an_idle_runtime_once_its_duration_has_passed() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(1).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
+    );
+    let mut runtime = RuntimeInstance::new(
+        surface,
+        RuntimeWakeHandle::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let task_done = done.clone();
+    let performance = web_sys::window().unwrap().performance().unwrap();
+    let started = performance.now();
+    runtime
+        .mount(move || {
+            whisker::spawn_local(async move {
+                whisker::time::sleep(std::time::Duration::from_millis(50)).await;
+                task_done.set(true);
+            });
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    assert!(!done.get());
+
+    let wakes_while_waiting = wakes.load(Ordering::SeqCst);
+    while wakes.load(Ordering::SeqCst) == wakes_while_waiting {
+        assert!(
+            performance.now() - started < 10_000.0,
+            "the timer never woke the runtime"
+        );
+        wait_ms(5).await;
+    }
+    // `performance.now()` is coarsened, so allow the reading to fall a millisecond short.
+    assert!(performance.now() - started >= 49.0);
+    runtime.drive_background().unwrap();
+    assert!(done.get());
+}
+
+#[wasm_bindgen_test]
+async fn a_dropped_sleep_never_wakes_its_task() {
+    struct Wakes(AtomicUsize);
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut sleep = whisker::time::sleep(std::time::Duration::from_millis(20));
+    let polled = std::pin::Pin::new(&mut sleep).poll(&mut std::task::Context::from_waker(&waker));
+    assert_eq!(polled, Poll::Pending);
+    drop(sleep);
+    wait_ms(60).await;
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+}
+
+#[wasm_bindgen_test]
 fn padded_parent_preserves_child_border_box_coordinates() {
     let mut driver = Driver::new();
     let parent = NodeId::new(1).unwrap();

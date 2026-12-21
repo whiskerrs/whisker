@@ -31,8 +31,8 @@
 //!   [`on_cleanup`], [`on_mount`], [`provide_context`], [`use_context`],
 //!   [`resource()`], and their handle types ([`Signal`], [`ReadSignal`],
 //!   [`RwSignal`], [`Resource`], …).
-//! - **Async** — [`spawn_local`], [`run_blocking`], and the instance-aware
-//!   [`runtime_dispatcher()`].
+//! - **Async** — [`spawn_local`], [`run_blocking`], [`time::sleep`], and the
+//!   instance-aware [`runtime_dispatcher()`].
 //! - **Control flow** — [`ForEach`] (keyed list), [`Show`] (conditional).
 //!   Both are written as ordinary `#[component]` functions.
 //! - **CSS** — the [`css`] type-safe builder + the `css!` macro.
@@ -177,6 +177,7 @@ pub mod error {
     pub use whisker_runtime::reactive::error::{catch, reset_on_hot_patch, set_error_boundary};
 }
 pub use whisker_runtime::tasks::{run_blocking, spawn_local};
+pub use whisker_runtime::time;
 pub use whisker_runtime::{RuntimeDispatcher, runtime_dispatcher};
 pub use whisker_runtime::{Viewport, viewport};
 // Frame-driving internal used by the host tick loop, not app code.

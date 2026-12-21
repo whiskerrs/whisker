@@ -161,6 +161,29 @@ non-async variant for a pre-computed value. (A `Suspense` boundary is not
 yet implemented — handle loading state explicitly via `loading()` /
 `get()`.)
 
+### Timers
+
+`time::sleep(duration)` returns a future that completes once the duration
+has passed. Dropping it cancels the timer, so a task waiting in
+`spawn_local` stops waiting when its Owner is disposed:
+
+```rust
+spawn_local(async move {
+    copied.set(true);
+    time::sleep(Duration::from_millis(1600)).await;
+    copied.set(false);
+});
+```
+
+Native Hosts share one timer thread, which wakes the waiting task's runtime
+instance; on the Web the timer is a `setTimeout`. No frame runs while a task
+waits.
+
+`sleep` is the only timer. A deadline, a timeout and a drift-free interval
+are built from it and a monotonic clock. `std::time::Instant::now()` panics
+on `wasm32-unknown-unknown`, so an app that also runs on the Web reads the
+clock through a crate such as `web-time`.
+
 ### `StoredValue<T>`
 
 A `Copy`, owner-bound, **non-reactive** arena slot — the role

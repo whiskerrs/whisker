@@ -36,6 +36,7 @@ mod surface_runtime;
 pub mod tasks;
 #[doc(hidden)]
 pub mod text_query;
+pub mod time;
 mod transform_interpolation;
 pub mod value;
 pub mod view;

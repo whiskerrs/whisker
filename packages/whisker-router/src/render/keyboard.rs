@@ -37,7 +37,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use whisker::{ElementRef, WhiskerValue, run_blocking, spawn_local};
+use whisker::{ElementRef, WhiskerValue, spawn_local};
 
 /// Below this interaction length, defer a cancel's refocus to dodge the
 /// keyboard-dismiss tail. Matches RN's 100ms guard.
@@ -99,7 +99,7 @@ pub(crate) fn on_page_change_cancel() {
         let wait = KEYBOARD_FLASH_GUARD - elapsed;
         let generation = GENERATION.with(Cell::get);
         spawn_local(async move {
-            run_blocking(move || std::thread::sleep(wait)).await;
+            whisker::time::sleep(wait).await;
             if GENERATION.with(Cell::get) == generation {
                 focus(el);
             }
