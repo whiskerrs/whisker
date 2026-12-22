@@ -6296,6 +6296,7 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde",
  "slotmap",
+ "wasm-bindgen",
  "whisker-engine",
  "whisker-protocol",
  "whisker-style",
