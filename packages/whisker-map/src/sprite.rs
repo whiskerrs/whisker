@@ -65,7 +65,7 @@ impl SpriteStore {
             let (weak, store, settled) =
                 (Rc::downgrade(self), Rc::downgrade(self), on_change.clone());
             self.loading.set(self.loading.get() + 1);
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 load_sheet(weak, prefix, json_url, png_url).await;
                 if let Some(store) = store.upgrade() {
                     store.loading.set(store.loading.get() - 1);

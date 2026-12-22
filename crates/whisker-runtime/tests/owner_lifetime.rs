@@ -4,7 +4,7 @@ use std::{
 };
 use whisker_runtime::module::{ModuleHost, PlatformModule, with_module_host};
 use whisker_runtime::reactive::{Owner, RwSignal, on_cleanup, resource};
-use whisker_runtime::tasks::run_until_stalled;
+use whisker_runtime::task::run_until_stalled;
 use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
@@ -149,7 +149,7 @@ fn pending_and_unpolled_tasks_release_captures_immediately() {
             let drops = Rc::new(Cell::new(0));
             let capture = Dropped(drops.clone());
             owner.with(|| {
-                whisker_runtime::tasks::spawn_local(async move {
+                whisker_runtime::task::spawn_local(async move {
                     let _capture = capture;
                     std::future::pending::<()>().await;
                 })
@@ -173,9 +173,9 @@ fn polls_restore_owner_for_nested_tasks_and_pause_does_not_cancel_them() {
         let drops = Rc::new(Cell::new(0));
         let capture = Dropped(drops.clone());
         owner.with(|| {
-            whisker_runtime::tasks::spawn_local(async move {
+            whisker_runtime::task::spawn_local(async move {
                 assert_eq!(Owner::current(), Some(owner));
-                whisker_runtime::tasks::spawn_local(async move {
+                whisker_runtime::task::spawn_local(async move {
                     assert_eq!(Owner::current(), Some(owner));
                     let _capture = capture;
                     std::future::pending::<()>().await;
@@ -199,7 +199,7 @@ fn disposal_inside_a_poll_waits_until_that_poll_returns() {
         let finished = Rc::new(Cell::new(false));
         let result = finished.clone();
         owner.with(|| {
-            whisker_runtime::tasks::spawn_local(async move {
+            whisker_runtime::task::spawn_local(async move {
                 owner.dispose();
                 assert_eq!(value.get(), 42);
                 result.set(true);
@@ -359,7 +359,7 @@ fn a_parent_task_must_use_try_reads_for_a_shorter_lived_child_signal() {
         let ran = Rc::new(Cell::new(false));
         let result = ran.clone();
         parent.with(|| {
-            whisker_runtime::tasks::spawn_local(async move {
+            whisker_runtime::task::spawn_local(async move {
                 assert_eq!(value.try_get(), None);
                 result.set(true);
             })
@@ -373,7 +373,7 @@ fn a_parent_task_must_use_try_reads_for_a_shorter_lived_child_signal() {
 
 #[test]
 fn spawning_without_a_runtime_is_rejected() {
-    assert!(std::panic::catch_unwind(|| whisker_runtime::tasks::spawn_local(async {})).is_err());
+    assert!(std::panic::catch_unwind(|| whisker_runtime::task::spawn_local(async {})).is_err());
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn closing_owners_reject_new_work_before_the_current_callback_returns() {
             whisker_runtime::lifetime::Scoped::new(move || {
                 owner.dispose();
                 assert!(
-                    std::panic::catch_unwind(|| whisker_runtime::tasks::spawn_local(async {}))
+                    std::panic::catch_unwind(|| whisker_runtime::task::spawn_local(async {}))
                         .is_err()
                 );
                 assert!(std::panic::catch_unwind(|| Owner::new(None)).is_err());

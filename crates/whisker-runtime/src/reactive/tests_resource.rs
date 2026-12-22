@@ -1,21 +1,21 @@
 //! Unit tests for `resource_sync` + the async `resource()`.
 //!
 //! `resource()` polls its `async` fetcher on the runtime's task pool
-//! ([`crate::tasks`]); tests drive the pool with
-//! [`crate::tasks::run_until_stalled`] to make the async path
+//! ([`crate::task`]); tests drive the pool with
+//! [`crate::task::run_until_stalled`] to make the async path
 //! observable without needing an active main-thread dispatcher (for
-//! purely-async fetchers; `run_blocking`-using fetchers do require
-//! the dispatcher and are exercised in `tasks::tests`).
+//! purely-async fetchers; `spawn_blocking`-using fetchers do require
+//! the dispatcher and are exercised in `task::tests`).
 
 use crate::reactive::RwSignal;
 use crate::reactive::{__reset_for_tests, Owner, ResourceState, flush, resource, resource_sync};
-use crate::tasks;
+use crate::task;
 
 fn with_test_owner<R>(f: impl FnOnce() -> R) -> R {
     let runtime = crate::RuntimeContext::new(crate::RuntimeWakeHandle::new(|| {}));
     runtime.enter(|| {
         __reset_for_tests();
-        tasks::__reset_for_tests();
+        task::__reset_for_tests();
         let owner = Owner::new(None);
         owner.with(f)
     })
@@ -63,7 +63,7 @@ fn async_resource_transitions_to_ready_after_tick() {
     // resolves on first poll should have written its value.
     with_test_owner(|| {
         let r = resource::<i32, _, _>(|| async { Ok(99) });
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert!(matches!(r.state(), ResourceState::Ready(99)));
         assert_eq!(r.get(), Some(99));
         assert!(!r.loading());
@@ -74,7 +74,7 @@ fn async_resource_transitions_to_ready_after_tick() {
 fn async_resource_transitions_to_error_on_err_result() {
     with_test_owner(|| {
         let r = resource::<i32, _, _>(|| async { Err("boom".to_string()) });
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert!(matches!(r.state(), ResourceState::Error(_)));
         assert_eq!(r.error().as_deref(), Some("boom"));
         assert!(!r.loading());
@@ -99,7 +99,7 @@ fn async_resource_with_pending_future_stays_loading() {
 
     with_test_owner(|| {
         let r = resource::<i32, _, _>(|| NeverReady);
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert!(r.loading(), "never-ready future must keep resource Loading");
     });
 }
@@ -128,7 +128,7 @@ fn async_resource_multi_step_future_completes_within_one_tick() {
 
     with_test_owner(|| {
         let r = resource::<i32, _, _>(|| OneYield(false));
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(r.get(), Some(123));
     });
 }
@@ -156,13 +156,13 @@ fn async_resource_tracks_signal_read_in_sync_prefix_and_refetches() {
         });
 
         // Initial fetch: empty query → empty result.
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(r.get().as_deref(), Some(""));
 
         // Change the tracked signal → effect re-runs → fetcher re-fires.
         query.set("Slime".to_string());
         flush(); // drain the effect re-run (spawns the new fetch)
-        tasks::run_until_stalled(); // drive the new fetch to completion
+        task::run_until_stalled(); // drive the new fetch to completion
         assert_eq!(
             r.get().as_deref(),
             Some("SLIME"),
@@ -172,7 +172,7 @@ fn async_resource_tracks_signal_read_in_sync_prefix_and_refetches() {
         // And again, to prove it keeps tracking across re-runs.
         query.set("Goo".to_string());
         flush();
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(r.get().as_deref(), Some("GOO"));
     });
 }
@@ -213,7 +213,7 @@ fn async_resource_tracks_signal_read_after_await_and_refetches() {
             Ok(m * 10)
         });
 
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(
             r.get(),
             Some(20),
@@ -223,7 +223,7 @@ fn async_resource_tracks_signal_read_after_await_and_refetches() {
         // Change the post-await-tracked signal → must re-fetch.
         multiplier.set(5);
         flush();
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(
             r.get(),
             Some(50),
@@ -262,7 +262,7 @@ fn async_resource_returns_to_loading_during_refetch() {
                 Ok(v)
             }
         });
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(r.get(), Some(1));
 
         // Re-run the effect (spawns a new, suspending fetch) but do NOT
@@ -274,28 +274,29 @@ fn async_resource_returns_to_loading_during_refetch() {
             r.loading(),
             "resource should be Loading during an in-flight re-fetch"
         );
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         assert_eq!(r.get(), Some(2));
     });
 }
 
 /// A reactive resource whose fetcher reads a signal AND does blocking IO
-/// via `run_blocking` must still land its result after the tracked
+/// via `spawn_blocking` must still land its result after the tracked
 /// signal changes.
 ///
 /// ## What makes this hard
 ///
 /// The Host render loop pauses whenever a drive reports idle and resumes only
-/// on a frame request. A `run_blocking` result arrives through the awaiting
+/// on a frame request. A `spawn_blocking` result arrives through the awaiting
 /// task's waker, which must wake the Host even while vsync is parked.
 ///
 /// ## How the harness models the worker→main-thread post
 ///
 /// The worker wakes the stored task waker. The callback records a pending Host
 /// drive, and the test thread consumes it before polling thread-local state.
+#[cfg(not(target_arch = "wasm32"))]
 mod cross_thread_wake {
     use super::*;
-    use crate::tasks::run_blocking;
+    use crate::task::spawn_blocking;
     use std::ffi::c_void;
     use std::sync::MutexGuard;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -349,7 +350,7 @@ mod cross_thread_wake {
     /// completes its dispatched work synchronously.
     fn tick() -> bool {
         flush();
-        tasks::run_until_stalled();
+        task::run_until_stalled();
         flush();
         true // dispatch completed; idle. NO `!has_pending_tasks()`.
     }
@@ -386,7 +387,7 @@ mod cross_thread_wake {
     }
 
     #[test]
-    fn reactive_resource_reading_signal_with_run_blocking_completes_after_refetch() {
+    fn reactive_resource_reading_signal_with_spawn_blocking_completes_after_refetch() {
         let runtime = crate::RuntimeContext::new(crate::RuntimeWakeHandle::new(|| {
             DRIVE_REQUESTED.store(true, Ordering::Release)
         }));
@@ -396,7 +397,7 @@ mod cross_thread_wake {
 
             let _g = lock();
             __reset_for_tests();
-            tasks::__reset_for_tests();
+            task::__reset_for_tests();
             install_host();
 
             let runs = Rc::new(Cell::new(0u32));
@@ -416,11 +417,12 @@ mod cross_thread_wake {
                         // sleep makes the worker outlive the spawning frame
                         // so the cross-thread wake (not an inline poll) is
                         // what resumes the fetch — as on device.
-                        let v = run_blocking(move || {
+                        let v = spawn_blocking(move || {
                             std::thread::sleep(Duration::from_millis(15));
                             q * 10
                         })
-                        .await;
+                        .await
+                        .unwrap();
                         Ok::<i32, String>(v)
                     }
                 });
@@ -441,7 +443,7 @@ mod cross_thread_wake {
                 assert_eq!(
                     r.get(),
                     Some(10),
-                    "initial reactive+run_blocking fetch must complete (query=1 → 10)"
+                    "initial reactive+spawn_blocking fetch must complete (query=1 → 10)"
                 );
 
                 // Deliberately no inline flush: let the tick loop pick up
@@ -454,7 +456,7 @@ mod cross_thread_wake {
                 assert_eq!(
                     r.get(),
                     Some(70),
-                    "reactive resource + run_blocking must finish the re-fetch \
+                    "reactive resource + spawn_blocking must finish the re-fetch \
                  after the tracked signal changes (query=7 → 70), not stay Loading"
                 );
                 assert_eq!(
@@ -473,17 +475,17 @@ mod cross_thread_wake {
     }
 
     /// After-`.await` variant: the tracked signal is read AFTER the
-    /// `run_blocking().await` resumes, so the read happens during a
+    /// `spawn_blocking().await` resumes, so the read happens during a
     /// cross-thread-woken poll, inside `with_observer`.
     #[test]
-    fn reactive_resource_signal_read_after_run_blocking_await_refetches() {
+    fn reactive_resource_signal_read_after_spawn_blocking_await_refetches() {
         let runtime = crate::RuntimeContext::new(crate::RuntimeWakeHandle::new(|| {
             DRIVE_REQUESTED.store(true, Ordering::Release)
         }));
         runtime.enter(|| {
             let _g = lock();
             __reset_for_tests();
-            tasks::__reset_for_tests();
+            task::__reset_for_tests();
             install_host();
 
             let owner = Owner::new(None);
@@ -492,11 +494,12 @@ mod cross_thread_wake {
                 let r = resource::<i32, _, _>(move || async move {
                     // Blocking IO FIRST (a real cross-thread suspension),
                     // then read the tracked signal AFTER resuming.
-                    let base = run_blocking(|| {
+                    let base = spawn_blocking(|| {
                         std::thread::sleep(Duration::from_millis(15));
                         10_i32
                     })
-                    .await;
+                    .await
+                    .unwrap();
                     let m = multiplier.get();
                     Ok::<i32, String>(base * m)
                 });
@@ -509,7 +512,7 @@ mod cross_thread_wake {
                 assert_eq!(
                     r.get(),
                     Some(50),
-                    "after-await tracked read + run_blocking must re-fetch (10*5=50)"
+                    "after-await tracked read + spawn_blocking must re-fetch (10*5=50)"
                 );
             });
 
@@ -535,7 +538,7 @@ mod cross_thread_wake {
 
             let _g = lock();
             __reset_for_tests();
-            tasks::__reset_for_tests();
+            task::__reset_for_tests();
             install_host();
 
             let owner = Owner::new(None);
@@ -544,13 +547,14 @@ mod cross_thread_wake {
                 let r = resource::<i32, _, _>(move || {
                     let q = query.get();
                     async move {
-                        let v = run_blocking(move || {
+                        let v = spawn_blocking(move || {
                             // Long enough that the second change lands while
                             // this worker is still asleep.
                             std::thread::sleep(Duration::from_millis(40));
                             q * 10
                         })
-                        .await;
+                        .await
+                        .unwrap();
                         Ok::<i32, String>(v)
                     }
                 });

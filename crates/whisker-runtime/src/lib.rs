@@ -33,7 +33,7 @@ pub mod runtime_local;
 pub mod runtime_wake;
 mod standard_ui;
 mod surface_runtime;
-pub mod tasks;
+pub mod task;
 #[doc(hidden)]
 pub mod text_query;
 pub mod time;

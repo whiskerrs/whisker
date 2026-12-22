@@ -31,8 +31,8 @@
 //!   [`on_cleanup`], [`on_mount`], [`provide_context`], [`use_context`],
 //!   [`resource()`], and their handle types ([`Signal`], [`ReadSignal`],
 //!   [`RwSignal`], [`Resource`], …).
-//! - **Async** — [`spawn_local`], [`run_blocking`], [`time::sleep`], and the
-//!   instance-aware [`runtime_dispatcher()`].
+//! - **Async** — [`task::spawn_local`], [`task::spawn_blocking`],
+//!   [`time::sleep`], and the instance-aware [`runtime_dispatcher()`].
 //! - **Control flow** — [`ForEach`] (keyed list), [`Show`] (conditional).
 //!   Both are written as ordinary `#[component]` functions.
 //! - **CSS** — the [`css`] type-safe builder + the `css!` macro.
@@ -176,13 +176,23 @@ pub mod error {
     #[doc(hidden)]
     pub use whisker_runtime::reactive::error::{catch, reset_on_hot_patch, set_error_boundary};
 }
-pub use whisker_runtime::tasks::{run_blocking, spawn_local};
+/// Async tasks, shaped after `tokio::task`.
+///
+/// [`spawn_local`](task::spawn_local) runs a future on the UI thread and
+/// [`spawn_blocking`](task::spawn_blocking) runs a blocking closure on a worker
+/// thread. Both return a [`JoinHandle`](task::JoinHandle). To wait inside a
+/// task, see [`time::sleep`].
+pub mod task {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use whisker_runtime::task::spawn_blocking;
+    pub use whisker_runtime::task::{JoinError, JoinHandle, spawn_local};
+}
 pub use whisker_runtime::time;
 pub use whisker_runtime::{RuntimeDispatcher, runtime_dispatcher};
 pub use whisker_runtime::{Viewport, viewport};
 // Frame-driving internal used by the host tick loop, not app code.
 #[doc(hidden)]
-pub use whisker_runtime::tasks::run_until_stalled;
+pub use whisker_runtime::task::run_until_stalled;
 mod control_flow;
 #[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
 mod dev_indicator;
@@ -448,8 +458,8 @@ pub mod __hot {
 ///   [`effect()`], [`on_cleanup`], [`on_mount`], context APIs,
 ///   [`resource()`] / [`resource_sync`], plus all the handle types
 ///   ([`Signal`], [`ReadSignal`], [`RwSignal`], …).
-/// - **Async** — [`spawn_local`], [`run_blocking`], and
-///   [`runtime_dispatcher()`].
+/// - **Async** — [`runtime_dispatcher()`]. Tasks are spawned through
+///   [`crate::task`], which the prelude leaves out.
 /// - **Control flow** — [`ForEach`], [`Show`], plus the
 ///   function-shaped prop types ([`EachFn`], [`KeyFn`], [`ItemFn`],
 ///   [`WhenFn`], [`Fallback`]).
@@ -478,8 +488,8 @@ pub mod prelude {
     pub use crate::{
         ArcReadSignal, ArcRwSignal, ArcWriteSignal, Callback, ReadSignal, Resource, ResourceState,
         RwSignal, Signal, StoredValue, WriteSignal, arc_signal, computed, effect, on_cleanup,
-        on_mount, provide_context, resource, resource_sync, run_blocking, runtime_dispatcher,
-        signal, spawn_local, use_context, with_context,
+        on_mount, provide_context, resource, resource_sync, runtime_dispatcher, signal,
+        use_context, with_context,
     };
     pub use crate::{EachFn, Fallback, ItemFn, KeyFn, WhenFn};
     pub use crate::{Element, ElementTag};

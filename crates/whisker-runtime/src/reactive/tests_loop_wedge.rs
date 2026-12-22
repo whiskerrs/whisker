@@ -30,7 +30,7 @@ use std::sync::MutexGuard;
 
 use crate::reactive::effect::effect;
 use crate::reactive::{__reset_for_tests, Owner, RwSignal, flush, has_pending_work};
-use crate::tasks;
+use crate::task;
 
 // These tests reach into process-global host state (the request-frame
 // callback). Serialize on the shared host-test lock so sibling modules
@@ -64,7 +64,7 @@ fn install_host() {
 
 fn reset_all() {
     __reset_for_tests();
-    tasks::__reset_for_tests();
+    task::__reset_for_tests();
     crate::runtime_wake::__reset_for_tests();
     VSYNC_RUNNING.with(|v| v.set(false));
     WAKE_COUNT.with(|c| c.set(0));
@@ -87,7 +87,7 @@ const SETTLE_CAP: usize = 16;
 
 fn tick_frame_body(settle_signal: RwSignal<i32>, reentry: &Cell<u32>) {
     flush();
-    tasks::run_until_stalled();
+    task::run_until_stalled();
     flush();
     // "renderer_flush" commit: a native-view layout/measure callback
     // re-enters Rust and writes a signal. Fire the queued re-entries
@@ -120,7 +120,7 @@ fn tick_fixed(settle_signal: RwSignal<i32>, reentry: &Cell<u32>) -> bool {
 /// node a commit-time re-entry left in `rt.pending`.
 fn tick_unfixed(settle_signal: RwSignal<i32>, reentry: &Cell<u32>) {
     flush();
-    tasks::run_until_stalled();
+    task::run_until_stalled();
     flush();
     let pending_reentry = reentry.replace(0);
     for _ in 0..pending_reentry {

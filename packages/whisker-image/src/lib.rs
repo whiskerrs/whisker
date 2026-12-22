@@ -273,7 +273,7 @@ pub fn image(
 pub fn prefetch(urls: &[String], headers: &str) {
     let list = urls.to_vec();
     let headers = headers.to_string();
-    whisker::spawn_local(async move {
+    whisker::task::spawn_local(async move {
         let _ = whisker::module!("Image")
             .invoke_async(
                 "prefetch",

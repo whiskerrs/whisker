@@ -518,7 +518,7 @@ impl TileSource {
         let weak = Rc::downgrade(self);
         let layers = self.layers.borrow().clone();
         let future = self.load(id);
-        whisker::spawn_local(async move {
+        whisker::task::spawn_local(async move {
             let content = future.await;
             finish(&weak, id, generation, layers, content);
         });

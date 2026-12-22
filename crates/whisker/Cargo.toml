@@ -30,7 +30,7 @@ hot-reload = [
     "whisker-dev-runtime/hot-reload",
 ]
 # Hosts a process-lifetime tokio runtime so tokio-based async libraries
-# (reqwest, etc.) work inside `resource()`/`spawn_local()`.
+# (reqwest, etc.) work inside `resource()`/`task::spawn_local()`.
 # Off by default; tokio drops out of release builds when unused.
 tokio = ["dep:tokio"]
 

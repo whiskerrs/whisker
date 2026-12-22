@@ -206,15 +206,15 @@ The implementation separates three responsibilities inside the runtime:
 
 UI code runs on a Host-owned UI thread. Local async tasks are polled there;
 waking a task from another thread requests a UI callback rather than polling
-UI code on the worker. Blocking work runs separately and returns its result to
-the UI task. A `RuntimeDispatcher` provides an instance-specific way to post
-work back to that thread.
+UI code on the worker. Blocking work runs on a worker thread pool and returns
+its result to the UI task. A `RuntimeDispatcher` provides an instance-specific
+way to post work back to that thread.
 
 Thread placement alone is not enough to call a native module. Module dispatch
 also needs the active runtime's module Host binding. Worker code must not
 assume it can use signals or native module APIs just because it has copied a
 handle. The relevant boundaries are in
-[`tasks.rs`](../crates/whisker-runtime/src/tasks.rs),
+[`task.rs`](../crates/whisker-runtime/src/task.rs),
 [`dispatch.rs`](../crates/whisker-runtime/src/dispatch.rs), and
 [`module`](../crates/whisker-runtime/src/module.rs).
 

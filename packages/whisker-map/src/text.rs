@@ -154,7 +154,7 @@ impl GlyphStore {
             .replace("{range}", &format!("{}-{}", range * 256, range * 256 + 255));
         let weak = Rc::downgrade(self);
         let font = font.clone();
-        whisker::spawn_local(async move {
+        whisker::task::spawn_local(async move {
             let fetched = crate::net::fetch(url.clone(), None).await;
             let Some(store) = weak.upgrade() else { return };
             store.in_flight.set(store.in_flight.get().saturating_sub(1));

@@ -1,20 +1,20 @@
 //! Async-data primitive — runs an `async` fetcher on Whisker's
-//! single-threaded task pool ([`crate::tasks`]) and exposes the
+//! single-threaded task pool ([`crate::task`]) and exposes the
 //! loading / ready / error state through a `ReadSignal`-shaped
 //! handle.
 //!
 //! The fetcher runs on the Host UI thread under
 //! [`futures_executor::LocalPool`]. For blocking sync IO (`ureq`,
 //! `std::fs`, …) inside the fetcher, wrap the call in
-//! [`crate::tasks::run_blocking`] which offloads to a fresh worker
+//! [`crate::task::spawn_blocking`] which offloads to a worker
 //! thread. Completion wakes the owning runtime instance and the future is
 //! polled again on the next Host drive:
 //!
 //! ```ignore
-//! use whisker::runtime::tasks::run_blocking;
+//! use whisker::task::spawn_blocking;
 //!
 //! let stories = resource(|| async {
-//!     run_blocking(|| {
+//!     let body = spawn_blocking(|| {
 //!         ureq::get("https://hn.algolia.com/...")
 //!             .call()
 //!             .map_err(|e| e.to_string())?
@@ -22,13 +22,14 @@
 //!             .map_err(|e| e.to_string())
 //!     })
 //!     .await
-//!     .and_then(|body| parse(&body))
+//!     .map_err(|e| e.to_string())??;
+//!     parse(&body)
 //! });
 //! ```
 //!
 //! For purely-async fetchers (a non-blocking HTTP client, a
 //! pre-computed value, etc.) you can just write `async move { ... }`
-//! and skip the `run_blocking` step.
+//! and skip the `spawn_blocking` step.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -36,7 +37,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
-use crate::tasks::spawn_cancelable;
+use crate::task::spawn_cancelable;
 
 use super::runtime::NodeId;
 use super::signal::RwSignal;
@@ -149,8 +150,8 @@ impl<T: Clone + 'static> Resource<T> {
 /// resolves, the stale result is discarded rather than clobbering the
 /// fresh state. In-flight stale fetches are abandoned *cooperatively*
 /// (the superseded future stops at its next `poll` boundary) — there is
-/// no hard cancellation, and any worker thread spawned via
-/// [`crate::tasks::run_blocking`] runs to completion with its result
+/// no hard cancellation, and any closure started via
+/// [`crate::task::spawn_blocking`] runs to completion with its result
 /// dropped.
 ///
 /// Dynamic-dependency caveat: dependencies are rebuilt on every run, so
@@ -161,7 +162,7 @@ impl<T: Clone + 'static> Resource<T> {
 ///
 /// For blocking sync work inside the fetcher (e.g. `ureq::get(...)`,
 /// `std::fs::read(...)`), wrap the call in
-/// [`crate::tasks::run_blocking`] which moves it to a worker thread
+/// [`crate::task::spawn_blocking`] which moves it to a worker thread
 /// and resumes the awaiting task on the main thread once the result
 /// is back.
 ///

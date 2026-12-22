@@ -35,7 +35,7 @@ fn status_error(status: u16) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn get(url: String) -> Result<String, String> {
-    whisker::run_blocking(move || {
+    whisker::task::spawn_blocking(move || {
         match ureq::get(&url)
             .set("User-Agent", "whisker-commitcity")
             .timeout(std::time::Duration::from_secs(20))
@@ -47,6 +47,7 @@ async fn get(url: String) -> Result<String, String> {
         }
     })
     .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(target_arch = "wasm32")]

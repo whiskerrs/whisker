@@ -21,7 +21,7 @@
 //! Deliberately **not async**: the native module DSL only supports
 //! synchronous `Function`s today (no `AsyncFunction` yet). Firing a
 //! haptic is already effectively instant on both platforms, so no
-//! `resource()`/`run_blocking()` wrapping is needed at call sites.
+//! `resource()`/`spawn_blocking()` wrapping is needed at call sites.
 //!
 //! ## Usage
 //!

@@ -38,9 +38,11 @@ async fn fetch_uncached(url: String, range: Option<(u64, u64)>, key: String) -> 
     {
         if let Some(path) = url.strip_prefix("file://") {
             let path = path.to_string();
-            return whisker::run_blocking(move || read_file(&path, range)).await;
+            return whisker::task::spawn_blocking(move || read_file(&path, range))
+                .await
+                .unwrap_or_else(|error| Err(FetchError(error.to_string())));
         }
-        whisker::run_blocking(move || {
+        whisker::task::spawn_blocking(move || {
             use crate::cache::disk;
             let cached = disk::read(&key);
             if let Some((bytes, true)) = cached {
@@ -59,6 +61,7 @@ async fn fetch_uncached(url: String, range: Option<(u64, u64)>, key: String) -> 
             }
         })
         .await
+        .unwrap_or_else(|error| Err(FetchError(error.to_string())))
     }
     #[cfg(target_arch = "wasm32")]
     {

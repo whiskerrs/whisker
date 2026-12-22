@@ -278,7 +278,7 @@ pub fn app() -> Element {
             Some((id, LatLng::new(at[1].as_f64()?, at[0].as_f64()?)))
         });
         if let Some((id, center)) = cluster {
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 if let Some(zoom) = map_ref.cluster_expansion_zoom("points", id).await {
                     let target = MapCamera {
                         center,
