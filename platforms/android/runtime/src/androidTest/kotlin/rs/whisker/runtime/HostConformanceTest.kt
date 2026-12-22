@@ -182,7 +182,7 @@ class HostConformanceTest {
         @JvmStatic
         @BeforeClass
         fun registerBuiltIns() {
-            WhiskerModuleKernel.install(BuiltInElementModule())
+            BuiltInElementsFixture.install()
         }
     }
 
