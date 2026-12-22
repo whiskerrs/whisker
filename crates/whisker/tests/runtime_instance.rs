@@ -2056,14 +2056,15 @@ fn background_completion_parks_while_paused_and_resumes_on_host_drive() {
 
     runtime
         .mount(move || {
-            whisker::spawn_local(async move {
-                let value = whisker::run_blocking(move || {
+            whisker::task::spawn_local(async move {
+                let value = whisker::task::spawn_blocking(move || {
                     started_tx.send(()).unwrap();
                     finish_rx.recv().unwrap();
                     completed_tx.send(()).unwrap();
                     42
                 })
-                .await;
+                .await
+                .unwrap();
                 task_result.set(value);
             });
             render! { View(style: css!(width: px(100), height: px(100))) }

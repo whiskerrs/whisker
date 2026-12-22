@@ -1,6 +1,7 @@
 use super::theme::{self, size, space};
 use whisker::css::{Cursor, FontStyle, FontWeight, TextDecorationLine, TextDecorationStyle};
 use whisker::prelude::*;
+use whisker::task::spawn_local;
 
 mod highlight;
 mod model;

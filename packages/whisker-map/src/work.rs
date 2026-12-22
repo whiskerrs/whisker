@@ -119,7 +119,10 @@ where
 {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        whisker::run_blocking(job).await
+        match whisker::task::spawn_blocking(job).await {
+            Ok(value) => value,
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {

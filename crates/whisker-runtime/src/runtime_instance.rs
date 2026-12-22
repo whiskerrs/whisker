@@ -90,7 +90,7 @@ mod tests {
                         *subscription.borrow_mut() =
                             Some(PlatformModule::named("demo").on_event("command", move |_| {
                                 let receiver = receiver.borrow_mut().take().unwrap();
-                                crate::tasks::spawn_local(async move {
+                                crate::task::spawn_local(async move {
                                     signal.set(receiver.await.unwrap());
                                 });
                             }));
@@ -1605,7 +1605,7 @@ impl RuntimeInstance {
                 self.drain_pending_host_events()?;
                 surface.begin_mutation_batch();
                 reactive::flush();
-                crate::tasks::run_until_stalled();
+                crate::task::run_until_stalled();
                 reactive::flush();
                 reactive::flush_mounts();
                 surface
@@ -1662,7 +1662,7 @@ impl RuntimeInstance {
                 surface.begin_mutation_batch();
                 crate::anim_hook::step(timestamp_ms);
                 reactive::flush();
-                crate::tasks::run_until_stalled();
+                crate::task::run_until_stalled();
                 reactive::flush();
                 reactive::flush_mounts();
                 surface

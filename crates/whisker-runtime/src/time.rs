@@ -2,7 +2,7 @@
 //!
 //! [`sleep`] is the one primitive: a future that completes after a duration.
 //! The timer wakes its task's runtime instance from outside the frame loop, so
-//! no frame runs while a task waits. Spawning tasks lives in [`crate::tasks`];
+//! no frame runs while a task waits. Spawning tasks lives in [`crate::task`];
 //! the clock animations advance on is [`crate::anim_hook`].
 
 use std::future::Future;
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// Waits until `duration` has passed since this call
 ///
-/// Await it in a [`spawn_local`](crate::tasks::spawn_local) task to do
+/// Await it in a [`spawn_local`](crate::task::spawn_local) task to do
 /// something later on the UI thread: revert a label, dismiss a toast, debounce
 /// an input. The task is parked while it waits, so no thread blocks and no
 /// frame runs. The future completes no earlier than `duration`, and later when
@@ -21,7 +21,7 @@ use std::time::Duration;
 /// # Example
 ///
 /// ```ignore
-/// spawn_local(async move {
+/// whisker::task::spawn_local(async move {
 ///     copied.set(true);
 ///     whisker::time::sleep(Duration::from_millis(1600)).await;
 ///     copied.set(false);
@@ -420,18 +420,18 @@ mod tests {
         let done = Rc::new(Cell::new(false));
         runtime.enter(|| {
             let done = done.clone();
-            crate::tasks::spawn_local(async move {
+            crate::task::spawn_local(async move {
                 sleep(Duration::from_millis(30)).await;
                 done.set(true);
             });
-            crate::tasks::run_until_stalled();
+            crate::task::run_until_stalled();
         });
         assert!(!done.get());
         let deadline = Instant::now() + PATIENCE;
         while !done.get() {
             let left = deadline.saturating_duration_since(Instant::now());
             drive.recv_timeout(left).expect("runtime wake");
-            runtime.enter(crate::tasks::run_until_stalled);
+            runtime.enter(crate::task::run_until_stalled);
         }
         assert_eq!(imp::pending(), 0);
     }
@@ -442,11 +442,11 @@ mod tests {
         let runtime = crate::RuntimeContext::new(crate::RuntimeWakeHandle::new(|| {}));
         runtime.enter(|| {
             let owner = crate::reactive::Owner::new(None);
-            owner.with(|| crate::tasks::spawn_local(sleep(LONG)));
-            crate::tasks::run_until_stalled();
+            owner.with(|| crate::task::spawn_local(sleep(LONG)));
+            crate::task::run_until_stalled();
             assert_eq!(imp::pending(), 1);
             owner.dispose();
-            crate::tasks::run_until_stalled();
+            crate::task::run_until_stalled();
             assert_eq!(imp::pending(), 0);
         });
     }

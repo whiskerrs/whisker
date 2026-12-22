@@ -141,15 +141,16 @@ signal-shaped handle:
 
 ```rust
 let stories = resource(|| async {
-    run_blocking(|| ureq::get(url).call()?.into_string())
+    let body = task::spawn_blocking(|| ureq::get(url).call()?.into_string())
         .await
-        .and_then(parse)
+        .map_err(|e| e.to_string())??;
+    parse(body)
 });
 ```
 
 `resource(fetcher)` spawns the `async` fetcher on the instance's
 single-threaded local pool (the Host UI thread). Blocking IO inside the
-fetcher should be wrapped in `tasks::run_blocking`, which offloads to a
+fetcher should be wrapped in `task::spawn_blocking`, which offloads to a
 worker thread; the task waker requests that specific instance from the Host.
 
 `Resource<T>` is `Copy` and exposes `state() -> ResourceState<T>`
@@ -161,14 +162,50 @@ non-async variant for a pre-computed value. (A `Suspense` boundary is not
 yet implemented — handle loading state explicitly via `loading()` /
 `get()`.)
 
+### Tasks
+
+`whisker::task` follows `tokio::task` in names and types:
+
+| API | Runs on | Takes |
+|---|---|---|
+| `task::spawn_local` | the UI thread (the instance's local pool) | a `!Send` future |
+| `task::spawn_blocking` | a blocking thread pool | a sync closure |
+
+Both start the task at once and return a `JoinHandle<T>`. Awaiting the
+handle gives `Result<T, JoinError>`; dropping it detaches the task, which
+keeps running.
+
+```rust
+let handle = task::spawn_blocking(move || std::fs::read(path));
+match handle.await {
+    Ok(bytes) => show(bytes),
+    Err(error) => report(error), // the closure panicked
+}
+```
+
+A `spawn_local` task belongs to the Owner it was spawned under and is
+dropped at its current `.await` when that Owner is disposed.
+`JoinHandle::abort` does the same on demand, from any thread. Either way the
+handle gives a `JoinError` with `is_cancelled()` set. A panic in the task
+goes to the nearest error boundary, which cancels the task.
+
+`spawn_blocking` closures run on a process-wide pool. A closure goes to an
+idle worker when there is one; otherwise the pool starts a worker, up to 64,
+and past that closures queue. A worker idle for 10 seconds exits. A panic in
+the closure is caught and reaches the handle as a `JoinError` with
+`is_panic()` set. `abort` cancels a closure only while it is still queued.
+
+`spawn_blocking` does not exist on `wasm32`, which has no threads: on the
+Web, await the browser's async APIs from `spawn_local`.
+
 ### Timers
 
 `time::sleep(duration)` returns a future that completes once the duration
 has passed. Dropping it cancels the timer, so a task waiting in
-`spawn_local` stops waiting when its Owner is disposed:
+`task::spawn_local` stops waiting when its Owner is disposed:
 
 ```rust
-spawn_local(async move {
+task::spawn_local(async move {
     copied.set(true);
     time::sleep(Duration::from_millis(1600)).await;
     copied.set(false);

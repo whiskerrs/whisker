@@ -637,7 +637,7 @@ impl ScrollView {
     ///         refreshing: refreshing,
     ///         on_refresh: move || {
     ///             refreshing.set(true);
-    ///             spawn_local(async move {
+    ///             whisker::task::spawn_local(async move {
     ///                 reload().await;
     ///                 refreshing.set(false);
     ///             });

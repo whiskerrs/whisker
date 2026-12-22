@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use whisker::prelude::*;
 use whisker::runtime::view::Element;
+use whisker::task::spawn_local;
 
 type SmokeResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

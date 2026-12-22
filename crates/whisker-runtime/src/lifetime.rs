@@ -235,10 +235,10 @@ mod tests {
             let owner = Owner::new(None);
             owner.with(|| {
                 for _ in 0..1000 {
-                    crate::tasks::spawn_local(async {});
+                    crate::task::spawn_local(async {});
                 }
             });
-            crate::tasks::run_until_stalled();
+            crate::task::run_until_stalled();
             assert_eq!(with_runtime(|rt| rt.owners[owner].registrations.len()), 0);
             owner.with(|| {
                 for _ in 0..1000 {
@@ -255,10 +255,10 @@ mod tests {
         let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
         runtime.enter(|| {
             let owner = Owner::new(None);
-            let task = owner.with(|| crate::tasks::spawn_cancelable(std::future::pending()));
-            crate::tasks::run_until_stalled();
+            let task = owner.with(|| crate::task::spawn_cancelable(std::future::pending()));
+            crate::task::run_until_stalled();
             owner.dispose();
-            crate::tasks::run_until_stalled();
+            crate::task::run_until_stalled();
             assert!(!task.is_live());
         });
     }

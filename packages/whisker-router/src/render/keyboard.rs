@@ -37,7 +37,8 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use whisker::{ElementRef, WhiskerValue, spawn_local};
+use whisker::task::spawn_local;
+use whisker::{ElementRef, WhiskerValue};
 
 /// Below this interaction length, defer a cancel's refocus to dodge the
 /// keyboard-dismiss tail. Matches RN's 100ms guard.

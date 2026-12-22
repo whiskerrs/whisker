@@ -8,9 +8,9 @@ use crate::dispatch::RuntimeDispatcher;
 use crate::reactive::runtime::ReactiveRuntime;
 use crate::runtime_local::RuntimeLocalState;
 use crate::runtime_wake::RuntimeWakeHandle;
-use crate::tasks::TaskState;
+use crate::task::TaskState;
 use crate::view::renderer::ViewRuntimeState;
-use crate::{anim_hook, dispatch, reactive, runtime_wake, tasks, view};
+use crate::{anim_hook, dispatch, reactive, runtime_wake, task, view};
 
 struct ContextState {
     reactive: ReactiveRuntime,
@@ -42,7 +42,7 @@ impl ContextState {
         reactive::swap_runtime(&mut self.reactive);
         view::renderer::swap_runtime_state(&mut self.view);
         reactive::component::swap_pending_mounts(&mut self.pending_mounts);
-        tasks::swap_state(&mut self.tasks);
+        task::swap_state(&mut self.tasks);
         anim_hook::swap_state(&mut self.animation);
         runtime_wake::swap_active_wake(&mut self.wake);
         dispatch::swap_active(&mut self.dispatcher);
@@ -174,7 +174,7 @@ impl RuntimeContext {
             for owner in owners {
                 owner.dispose();
             }
-            tasks::clear();
+            task::clear();
             crate::runtime_local::dispose_caches();
             if let Some(owner) = crate::reactive::with_runtime(|rt| rt.service_owner) {
                 owner.dispose();
@@ -207,7 +207,7 @@ mod tests {
 
     use super::*;
     use crate::reactive::{RwSignal, effect};
-    use crate::tasks::{run_until_stalled, spawn_local};
+    use crate::task::{run_until_stalled, spawn_local};
 
     fn context() -> RuntimeContext {
         RuntimeContext::new(RuntimeWakeHandle::new(|| {}))

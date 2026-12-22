@@ -886,7 +886,7 @@ async fn sleep_wakes_an_idle_runtime_once_its_duration_has_passed() {
     let started = performance.now();
     runtime
         .mount(move || {
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 whisker::time::sleep(std::time::Duration::from_millis(50)).await;
                 task_done.set(true);
             });
@@ -908,6 +908,33 @@ async fn sleep_wakes_an_idle_runtime_once_its_duration_has_passed() {
     assert!(performance.now() - started >= 49.0);
     runtime.drive_background().unwrap();
     assert!(done.get());
+}
+
+#[wasm_bindgen_test]
+async fn a_join_handle_gives_a_task_output_and_abort_cancels_a_waiting_task() {
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(1).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
+    );
+    let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+    let handles = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let spawned = handles.clone();
+    runtime
+        .mount(move || {
+            let finished = whisker::task::spawn_local(async { 7 });
+            let waiting = whisker::task::spawn_local(std::future::pending::<()>());
+            *spawned.borrow_mut() = Some((finished, waiting));
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    let (finished, waiting) = handles.borrow_mut().take().unwrap();
+    assert_eq!(finished.await.ok(), Some(7));
+
+    assert!(!waiting.is_finished());
+    waiting.abort();
+    runtime.drive_background().unwrap();
+    assert!(waiting.await.unwrap_err().is_cancelled());
 }
 
 #[wasm_bindgen_test]
