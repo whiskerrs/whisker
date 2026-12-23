@@ -97,6 +97,11 @@ pub fn current_runtime_context() -> Option<WeakRuntimeContext> {
     ACTIVE_CONTEXT.with_borrow(|active| active.clone().map(WeakRuntimeContext))
 }
 
+/// Whether a context is entered on this thread.
+pub(crate) fn is_active() -> bool {
+    ACTIVE_CONTEXT.with_borrow(Option::is_some)
+}
+
 impl ContextInner {
     fn enter<R>(this: &Rc<Self>, f: impl FnOnce() -> R) -> R {
         assert!(
@@ -304,6 +309,33 @@ mod tests {
             }),
             7
         );
+    }
+
+    #[test]
+    fn writing_a_signal_off_its_thread_panics() {
+        let signal = context().enter(|| RwSignal::new(0));
+        let write = |f: fn(RwSignal<i32>)| std::thread::spawn(move || f(signal)).join();
+
+        assert!(write(|signal| signal.set(1)).is_err());
+        assert!(write(|signal| signal.update(|value| *value = 1)).is_err());
+        assert!(write(|signal| signal.update_untracked(|value| *value = 1)).is_err());
+        assert!(write(|signal| assert!(!signal.try_set(1))).is_ok());
+    }
+
+    #[test]
+    fn writing_a_disposed_signal_in_its_context_does_nothing() {
+        let context = context();
+        let signal = context.enter(|| {
+            let owner = crate::reactive::Owner::new(None);
+            let signal = owner.with(|| RwSignal::new(0));
+            owner.dispose();
+            signal
+        });
+
+        context.enter(|| {
+            signal.set(1);
+            assert!(signal.is_disposed());
+        });
     }
 
     #[test]
