@@ -72,8 +72,10 @@ fn update_untracked(self, f: impl FnOnce(&mut T));   // no subscriber notify
 `get` / `with` register the currently-running effect (or computed) as a
 subscriber. The `_untracked` variants read without subscribing — used
 inside an effect when you want to *read* a value but not *react* to it.
-`RwSignal` additionally has `try_set` / `try_update` (no-op + `false`
-when the slot has been disposed).
+Writing a disposed signal does nothing. Writing one outside the Whisker
+runtime, such as on a worker thread, panics; go through
+`RuntimeDispatcher::post` instead. `RwSignal` additionally has `try_set` /
+`try_update`, which return `false` in both cases.
 
 `update` is fully generic over the closure (`FnOnce(&mut T)`) — there is
 no numeric/`Add` constraint.

@@ -156,11 +156,22 @@ impl<T: 'static> Copy for WriteSignal<T> {}
 
 impl<T: 'static> WriteSignal<T> {
     /// Replace the value, notifying subscribers.
+    ///
+    /// Does nothing once the signal is disposed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the Whisker runtime, such as on a worker
+    /// thread. Write from there with
+    /// [`RuntimeDispatcher::post`](crate::RuntimeDispatcher::post).
+    #[track_caller]
     pub fn set(self, value: T) {
         self.update(move |slot| *slot = value);
     }
 
-    /// Mutate the value in place, notifying subscribers.
+    /// Mutate the value in place, notifying subscribers. Panics like
+    /// [`Self::set`].
+    #[track_caller]
     pub fn update(self, f: impl FnOnce(&mut T)) {
         write_and_notify(self.id, f, /* notify = */ true);
     }
@@ -168,7 +179,9 @@ impl<T: 'static> WriteSignal<T> {
     /// Mutate without notifying subscribers — escape hatch for cases
     /// where you want to update internal state without triggering a
     /// re-render. Use sparingly; the typical reason this is wrong is
-    /// that you actually do want subscribers to see the change.
+    /// that you actually do want subscribers to see the change. Panics like
+    /// [`Self::set`].
+    #[track_caller]
     pub fn update_untracked(self, f: impl FnOnce(&mut T)) {
         write_and_notify(self.id, f, /* notify = */ false);
     }
@@ -264,6 +277,8 @@ impl<T: 'static> RwSignal<T> {
         .with_untracked(f)
     }
 
+    /// Mutate the value in place. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn update(self, f: impl FnOnce(&mut T)) {
         WriteSignal::<T> {
             id: self.id,
@@ -272,6 +287,8 @@ impl<T: 'static> RwSignal<T> {
         .update(f);
     }
 
+    /// Mutate without notifying subscribers. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn update_untracked(self, f: impl FnOnce(&mut T)) {
         WriteSignal::<T> {
             id: self.id,
@@ -280,6 +297,8 @@ impl<T: 'static> RwSignal<T> {
         .update_untracked(f);
     }
 
+    /// Replace the value. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn set(self, value: T) {
         WriteSignal::<T> {
             id: self.id,
@@ -290,7 +309,8 @@ impl<T: 'static> RwSignal<T> {
 
     /// Non-panicking variant of [`Self::set`]. Returns `true` if the write
     /// happened, `false` if the underlying signal has already been
-    /// disposed (e.g. its owner was torn down). Used by callers that
+    /// disposed (e.g. its owner was torn down) or the runtime is not
+    /// active on this thread. Used by callers that
     /// legitimately race owner disposal — the canonical example is
     /// `ElementRef::__unbind`, called from an `on_cleanup` callback
     /// that may fire after the signal's owner has freed its nodes.
@@ -465,13 +485,17 @@ fn read_value<T: 'static, R>(id: NodeId, track: bool, f: impl FnOnce(&T) -> R) -
 }
 
 /// Mutate the value of signal `id` under `f`, optionally notifying
-/// subscribers afterwards.
+/// subscribers afterwards. A disposed signal is left alone.
+#[track_caller]
 fn write_and_notify<T: 'static>(id: NodeId, f: impl FnOnce(&mut T), notify: bool) {
-    let _ = try_write_and_notify(id, f, notify);
+    assert!(
+        try_write_and_notify(id, f, notify) || crate::runtime_context::is_active(),
+        "WriteSignal: written outside the Whisker runtime; use RuntimeDispatcher::post"
+    );
 }
 
-/// `write_and_notify` variant that returns `false` instead of
-/// panicking when the signal is disposed. Used by callers that
+/// `write_and_notify` variant that returns `false` when the signal is
+/// disposed or the runtime is not active. Used by callers that
 /// legitimately race owner disposal — `ElementRef::__unbind` runs from
 /// an `on_cleanup` callback that may fire after the underlying
 /// RwSignal's owner has freed its nodes.
