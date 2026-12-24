@@ -286,12 +286,25 @@ impl<K: 'static> ListRef<K> {
         })
     }
 
+    /// Drops the rows of a List that held the ref before, but keeps its pending
+    /// request, which a `scroll_to` in the same flush meant for this List.
     pub(crate) fn bind(&self, element: Element) {
-        self.state.borrow_mut().element = Some(element);
+        let mut state = self.state.borrow_mut();
+        *state = ListState {
+            element: Some(element),
+            request: state.request.take(),
+            ..ListState::default()
+        };
+        drop(state);
         let _ = self.bound.try_set(true);
     }
 
-    pub(crate) fn unbind(&self) {
+    /// Does nothing when a List mounted later has taken over the ref: a branch
+    /// swap mounts the new List before the old one's cleanup runs.
+    pub(crate) fn unbind(&self, element: Element) {
+        if self.state.borrow().element != Some(element) {
+            return;
+        }
         self.state.borrow_mut().element = None;
         let _ = self.bound.try_set(false);
     }
