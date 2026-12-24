@@ -649,10 +649,15 @@ pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
                 // The matching `on_cleanup` clears the binding on
                 // unmount so post-unmount calls surface as
                 // `RefError::NotBound` rather than dispatching against
-                // a recycled `Element` ID.
+                // a recycled `Element` ID. A deferred disposal can run it
+                // after a replacement element has bound the same ref.
                 if let ::std::option::Option::Some(__r) = props.__ref {
                     __r.__bind(__handle);
-                    ::whisker::on_cleanup(move || __r.__unbind());
+                    ::whisker::on_cleanup(move || {
+                        if __r.element() == ::std::option::Option::Some(__handle) {
+                            __r.__unbind();
+                        }
+                    });
                 }
                 __handle
             }

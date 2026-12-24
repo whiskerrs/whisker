@@ -4,8 +4,8 @@
 //! - `ElementRef::new()` allocates an unbound ref.
 //! - Passing `element_ref:` on a `#[module_element]` call site binds the
 //!   ref to the freshly-created element on mount.
-//! - Disposing the surrounding owner clears the binding (the macro
-//!   emits `on_cleanup(move || r.__unbind())`).
+//! - Disposing the surrounding owner clears the binding unless the
+//!   ref has since been bound to another element.
 //! - `bound()` is reactive: an `effect(...)` observing it re-runs on
 //!   mount and on unmount.
 //! - `RefError::NotBound` is returned by `command` when unbound.
@@ -132,6 +132,112 @@ fn disposing_owner_unbinds_ref() {
 
     outer.dispose();
     uninstall_renderer(prev);
+}
+
+#[test]
+fn show_swap_keeps_shared_ref_on_the_new_branch() {
+    with_test_env(|| {
+        let r = ElementRef::new();
+        let big = RwSignal::new(true);
+        let _h = render! {
+            Show(
+                when: move || big.get(),
+                fallback: move || render! { XRefTarget(element_ref: r, value: "small") },
+            ) {
+                XRefTarget(element_ref: r, value: "big")
+            }
+        };
+        flush();
+        let old = r.element().expect("bound to the first branch");
+        whisker::focus::note_focused(r);
+
+        big.set(false);
+        flush();
+
+        let new = r.element().expect("bound to the second branch");
+        assert_ne!(new, old);
+        assert_eq!(whisker::focus::focused_element(), None);
+    });
+}
+
+#[test]
+fn show_without_fallback_unbinds_ref() {
+    with_test_env(|| {
+        let r = ElementRef::new();
+        let shown = RwSignal::new(true);
+        let _h = render! {
+            Show(when: move || shown.get()) {
+                XRefTarget(element_ref: r, value: "x")
+            }
+        };
+        flush();
+        assert!(r.is_bound());
+        whisker::focus::note_focused(r);
+
+        shown.set(false);
+        flush();
+
+        assert!(!r.is_bound());
+        assert_eq!(whisker::focus::focused_element(), None);
+    });
+}
+
+#[test]
+fn for_each_row_replacement_keeps_shared_ref_on_the_new_row() {
+    with_test_env(|| {
+        let r = ElementRef::new();
+        let rows = RwSignal::new(vec![1u32]);
+        let _h = render! {
+            ForEach(
+                each: move || rows.get(),
+                key: |id: &u32| *id,
+                children: move |_: ReadSignal<u32>| render! {
+                    XRefTarget(element_ref: r, value: "row")
+                },
+            )
+        };
+        flush();
+        let old = r.element().expect("bound to the first row");
+        whisker::focus::note_focused(r);
+
+        rows.set(vec![2]);
+        flush();
+
+        let new = r.element().expect("bound to the replacement row");
+        assert_ne!(new, old);
+        assert_eq!(whisker::focus::focused_element(), None);
+
+        rows.set(vec![]);
+        flush();
+        assert!(!r.is_bound());
+    });
+}
+
+#[test]
+fn late_unmount_preserves_focus_of_the_rebound_element() {
+    with_test_env(|| {
+        let r = ElementRef::new();
+        let mount = || {
+            let owner = Owner::new(None);
+            owner.with(|| {
+                let _h = render! { XRefTarget(element_ref: r, value: "x") };
+            });
+            owner
+        };
+        let leaving = mount();
+        whisker::focus::note_focused(r);
+        let entering = mount();
+        assert_eq!(whisker::focus::focused_element(), None);
+        whisker::focus::note_focused(r);
+
+        leaving.dispose();
+        assert!(r.is_bound());
+        assert_eq!(whisker::focus::focused_element(), Some(r));
+
+        entering.dispose();
+        assert!(!r.is_bound());
+        assert_eq!(whisker::focus::focused_element(), None);
+    });
 }
 
 #[test]
