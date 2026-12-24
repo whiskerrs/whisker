@@ -1333,7 +1333,7 @@ pub fn virtualize<T, K>(
         }
         remove_child(scroll_view, content);
         if let Some(list_ref) = &list_ref {
-            list_ref.unbind();
+            list_ref.unbind(scroll_view);
         }
     });
 }

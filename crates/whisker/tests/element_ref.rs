@@ -8,6 +8,8 @@
 //!   ref has since been bound to another element.
 //! - `bound()` is reactive: an `effect(...)` observing it re-runs on
 //!   mount and on unmount.
+//! - Built-in elements unbind on unmount, and a branch swap leaves a shared
+//!   ref bound to the new branch.
 //! - `RefError::NotBound` is returned by `command` when unbound.
 //! - Primitive `WhiskerValue` conversions remain independently tested.
 //!
@@ -369,4 +371,79 @@ fn disposed_ref_rejects_commands_and_reports_unbound() {
         assert_eq!(whisker::focus::focused_element(), None);
         assert_eq!(format!("{input:?}"), "ElementRef { element: None }");
     });
+}
+
+/// Mounts one built-in element bound to the given ref.
+type Mount = fn(ElementRef) -> Element;
+
+fn builtin_mounts() -> [(&'static str, Mount); 3] {
+    [
+        ("View", |r| render! { View(element_ref: r) }),
+        ("Text", |r| render! { Text(element_ref: r, value: "x") }),
+        ("ScrollView", |r| render! { ScrollView(element_ref: r) }),
+    ]
+}
+
+#[test]
+fn unmounting_a_builtin_element_unbinds_its_ref() {
+    for (name, mount) in builtin_mounts() {
+        with_test_env(|| {
+            let r = ElementRef::new();
+            let bound = r.bound();
+            let shown = RwSignal::new(true);
+            let _root = render! {
+                View() {
+                    Show(when: move || shown.get()) { {mount(r)} }
+                }
+            };
+            flush();
+            assert!(r.is_bound(), "{name} binds on mount");
+
+            shown.set(false);
+            flush();
+            assert_eq!(r.element(), None, "{name} unbinds on unmount");
+            assert!(!bound.get(), "{name} reports the unmount reactively");
+            assert_eq!(
+                r.command("scrollTo", whisker::WhiskerValue::Null),
+                Err(RefError::NotBound)
+            );
+        });
+    }
+}
+
+#[test]
+fn swapping_builtin_branches_keeps_the_shared_ref_on_the_new_branch() {
+    for (name, mount) in builtin_mounts() {
+        with_test_env(|| {
+            let r = ElementRef::new();
+            let first = RwSignal::new(true);
+            let mounted = Rc::new(RefCell::new(Vec::new()));
+            let branch = {
+                let mounted = Rc::clone(&mounted);
+                move || {
+                    let element = mount(r);
+                    mounted.borrow_mut().push(element);
+                    element
+                }
+            };
+            let other = branch.clone();
+            let _root = render! {
+                View() {
+                    Show(when: move || first.get(), fallback: other) { {branch()} }
+                }
+            };
+            flush();
+            assert_eq!(r.element(), mounted.borrow().last().copied());
+
+            first.set(false);
+            flush();
+            assert_eq!(mounted.borrow().len(), 2, "{name} branch swapped");
+            assert_eq!(r.element(), mounted.borrow().last().copied(), "{name}");
+
+            first.set(true);
+            flush();
+            assert_eq!(mounted.borrow().len(), 3, "{name} branch swapped back");
+            assert_eq!(r.element(), mounted.borrow().last().copied(), "{name}");
+        });
+    }
 }

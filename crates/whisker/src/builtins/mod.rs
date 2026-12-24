@@ -3,7 +3,7 @@ use whisker_runtime::event::{
     AnimationEvent, ScrollEvent, SelectionChangeEvent, TextLayoutEvent, TouchEvent, WheelEvent,
     bind_typed, bind_unit,
 };
-use whisker_runtime::reactive::{Signal, effect};
+use whisker_runtime::reactive::{Signal, effect, on_cleanup};
 use whisker_runtime::view::{
     BindType, Element, append_child, apply_accessibility, apply_attr, apply_attr_bool,
     apply_dataset, apply_element_id, apply_text_max_lines, create_element, create_phantom_element,
@@ -340,7 +340,15 @@ pub trait ElementBuilder: Sized {
     /// its commands can be invoked after mount. `render!` routes the `element_ref:`
     /// kwarg here (`View(element_ref: my_ref) { … }`).
     fn element_ref(self, r: crate::ElementRef) -> Self {
-        r.__bind(self.__element());
+        let element = self.__element();
+        r.__bind(element);
+        // A branch swap mounts the new element before this cleanup runs, so a
+        // shared ref may already point at the new one.
+        on_cleanup(move || {
+            if r.element() == Some(element) {
+                r.__unbind();
+            }
+        });
         self
     }
 }
