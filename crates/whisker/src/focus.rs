@@ -18,11 +18,15 @@
 
 use std::cell::Cell;
 
+use whisker_runtime::view::Element;
+
 use crate::element_ref::ElementRef;
 
 #[derive(Default)]
 struct FocusState {
-    focused: Cell<Option<ElementRef>>,
+    /// Paired with the element that took focus, because a ref can be rebound
+    /// to a replacement element that never had it.
+    focused: Cell<Option<(ElementRef, Element)>>,
 }
 
 fn state() -> std::rc::Rc<std::cell::RefCell<FocusState>> {
@@ -32,8 +36,8 @@ fn state() -> std::rc::Rc<std::cell::RefCell<FocusState>> {
 /// Record `el` as the element that currently holds focus. Call from an
 /// input's focus handler.
 pub fn note_focused(el: ElementRef) {
-    if el.is_bound() {
-        state().borrow().focused.set(Some(el));
+    if let Some(element) = el.element() {
+        state().borrow().focused.set(Some((el, element)));
     }
 }
 
@@ -43,7 +47,11 @@ pub fn note_focused(el: ElementRef) {
 pub fn note_blurred(el: ElementRef) {
     let state = state();
     let state = state.borrow();
-    if state.focused.get() == Some(el) {
+    if state
+        .focused
+        .get()
+        .is_some_and(|(focused, _)| focused == el)
+    {
         state.focused.set(None);
     }
 }
@@ -52,9 +60,12 @@ pub fn note_blurred(el: ElementRef) {
 pub fn focused_element() -> Option<ElementRef> {
     let state = state();
     let state = state.borrow();
-    let focused = state.focused.get().filter(ElementRef::is_bound);
+    let focused = state
+        .focused
+        .get()
+        .filter(|(el, element)| el.element() == Some(*element));
     state.focused.set(focused);
-    focused
+    focused.map(|(el, _)| el)
 }
 
 #[cfg(test)]
