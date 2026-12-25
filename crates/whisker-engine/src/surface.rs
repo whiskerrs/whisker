@@ -1409,10 +1409,10 @@ mod tests {
         SurfaceId, TextMeasurePayload, TextMeasureStyle, UnsupportedMeasurementReason,
     };
     use whisker_style::{
-        Axes, ComputedLengthPercentage, ComputedSizeValue, ComputedTransformFunction,
-        ComputedTransformStyle, LengthPercentageValue, PositionValue, SpecifiedStyle,
-        StyleEnvironment, StyleNumber, StyleProperty, StyleValue, TransformFunctionValue,
-        TransformValue, resolve_style,
+        Axes, BorderStyleValue, ComputedLengthPercentage, ComputedSizeValue,
+        ComputedTransformFunction, ComputedTransformStyle, LengthPercentageValue, LengthUnit,
+        LengthValue, PositionValue, SpecifiedStyle, StyleEnvironment, StyleNumber, StyleProperty,
+        StyleValue, TransformFunctionValue, TransformValue, resolve_style,
     };
 
     use super::*;
@@ -1696,6 +1696,55 @@ mod tests {
             .unwrap();
         assert!(surface.node(root).unwrap().background_layers().is_empty());
         assert_eq!(snapshot.node(root).unwrap().background_layers().len(), 1);
+    }
+
+    #[test]
+    fn prepared_backgrounds_use_the_border_of_the_style_applied_before_them() {
+        let mut surface = SurfaceEngine::new(surface_id());
+        let root = surface
+            .create_node(element_type(), sized(200.0, 100.0))
+            .unwrap();
+        surface
+            .compute_layout(root, LayoutSize::new(200.0, 100.0), &mut zero_measure)
+            .unwrap();
+        let bordered = resolve_style(
+            &SpecifiedStyle::new()
+                .push(
+                    StyleProperty::BorderLeftWidth,
+                    StyleValue::LengthPercentage(LengthPercentageValue::Length(
+                        LengthValue::Dimension {
+                            value: StyleNumber::new(40.0),
+                            unit: LengthUnit::Px,
+                        },
+                    )),
+                )
+                .push(
+                    StyleProperty::BorderLeftStyle,
+                    StyleValue::BorderStyle(BorderStyleValue::Solid),
+                ),
+            None,
+            StyleEnvironment::default(),
+        )
+        .unwrap();
+        let mut layer = radial_background(
+            RadialGradientShape::Circle,
+            RadialGradientExtent::FarthestCorner,
+            None,
+        );
+        layer.origin = PaintBox::Padding;
+
+        let style = surface
+            .prepare_computed_style(root, bordered.computed())
+            .unwrap();
+        let background = surface
+            .prepare_background_layers(root, vec![layer], Some(&style))
+            .unwrap();
+        surface.apply_computed_style(style);
+        surface.apply_background_layers(background);
+
+        let (_, _, radii, _) =
+            radial_parts(&surface.node(root).unwrap().background_layers()[0].image).unwrap();
+        assert!((radii.unwrap().0.length - 80.0_f32.hypot(50.0)).abs() < 0.001);
     }
 
     #[test]
