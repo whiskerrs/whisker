@@ -262,8 +262,7 @@ impl Error for LayoutError {}
 #[derive(Clone, Debug)]
 struct RetainedNode {
     backend: taffy::NodeId,
-    // Shared so that cloning the tree, which every speculative style pass does,
-    // copies no per-node heap data.
+    // Shared so that cloning the tree copies no per-node heap data.
     style: Rc<ComputedLayoutStyle>,
     parent: Option<NodeId>,
     children: Rc<Vec<NodeId>>,

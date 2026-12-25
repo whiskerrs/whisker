@@ -53,5 +53,9 @@ whisker-driver = { workspace = true }
 whisker-dev-runtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "net", "io-util"] }
 
+[[bench]]
+name = "element_count"
+harness = false
+
 [dev-dependencies]
 trybuild = "1"

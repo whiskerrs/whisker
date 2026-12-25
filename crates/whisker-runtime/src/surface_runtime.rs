@@ -1,6 +1,7 @@
 //! Runtime ownership of one retained semantic surface.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
@@ -37,12 +38,15 @@ use whisker_engine::whisker_style::{
 };
 use whisker_engine::{
     DeferredMeasurementApply, FrameSink, LayoutError, LayoutOptions, LayoutProgress,
-    MeasurementProvider, PlainTextInput, SurfaceEngine, SurfaceError, SurfacePresentError,
-    lower_color, lower_paint, lower_transform,
+    MeasurementProvider, PlainTextInput, PreparedBackgroundLayers, PreparedStyle, PreparedText,
+    SceneError, SurfaceEngine, SurfaceError, SurfacePresentError, lower_color, lower_paint,
+    lower_text_style, lower_transform,
 };
 
 mod module_measurement;
 
+#[cfg(test)]
+mod failed_update_tests;
 #[cfg(test)]
 mod frame_applied_tests;
 
@@ -52,6 +56,29 @@ mod leaf_style_tests;
 const MAX_LIST_LAYOUT_PASSES: usize = 4;
 
 type LeafStyleUpdate = (Element, NodeId, ResolvedNodeStyle);
+
+/// Validated changes for a set of subtrees, not yet applied to the surface.
+struct SubtreePlan<'a> {
+    nodes: Vec<NodeUpdate>,
+    resolved: Vec<(Element, ResolvedNodeStyle)>,
+    background_resources: Cow<'a, BackgroundResourceManager>,
+    externally_used: Option<FxHashSet<ResourceId>>,
+    resource_commands: Vec<ResourceCommand>,
+}
+
+struct NodeUpdate {
+    node: NodeId,
+    style: PreparedStyle,
+    text_style: Option<whisker_protocol::TextStyleSnapshot>,
+    background: Option<PreparedBackgroundLayers>,
+    text: Option<TextUpdate>,
+}
+
+struct TextUpdate {
+    selectable: Option<bool>,
+    event_mask: u64,
+    content: PreparedText,
+}
 
 /// A mutation emitted by `render!` that could not enter the retained surface.
 #[derive(Clone, Debug, PartialEq)]
@@ -446,7 +473,7 @@ impl SurfaceRuntime {
                 base_resolutions: FxHashMap::default(),
                 initial_inherited: RefCell::new(None),
                 #[cfg(test)]
-                surface_snapshot_count: 0,
+                subtree_commit_count: 0,
                 #[cfg(test)]
                 style_resolution_count: std::cell::Cell::new(0),
                 #[cfg(test)]
@@ -499,13 +526,13 @@ impl SurfaceRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn reset_surface_snapshot_count(&self) {
-        self.state.borrow_mut().surface_snapshot_count = 0;
+    pub(crate) fn reset_subtree_commit_count(&self) {
+        self.state.borrow_mut().subtree_commit_count = 0;
     }
 
     #[cfg(test)]
-    pub(crate) fn surface_snapshot_count(&self) -> usize {
-        self.state.borrow().surface_snapshot_count
+    pub(crate) fn subtree_commit_count(&self) -> usize {
+        self.state.borrow().subtree_commit_count
     }
 
     /// Returns the environment used for viewport-relative style resolution.
@@ -1262,7 +1289,7 @@ struct BoundElement {
 }
 
 // One result per element. The base style is immutable; parent values and
-// environment are compared explicitly, including during speculative batches.
+// environment are compared explicitly.
 #[derive(Clone)]
 struct CachedStyleResolution {
     specified: SpecifiedStyle,
@@ -1418,7 +1445,7 @@ struct BindingState {
     base_resolutions: FxHashMap<ElementTypeId, (StyleEnvironment, ResolvedNodeStyle)>,
     initial_inherited: RefCell<Option<(StyleEnvironment, InheritedStyle)>>,
     #[cfg(test)]
-    surface_snapshot_count: usize,
+    subtree_commit_count: usize,
     #[cfg(test)]
     style_resolution_count: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -1672,16 +1699,20 @@ impl BindingState {
         if projections.is_empty() {
             return Ok(());
         }
-        let mut surface = self.surface.clone();
-        for BackgroundProjection { node, layers } in &projections {
+        let prepared = projections
+            .iter()
             // A node can be released between completion delivery and the next
             // safe boundary. `remove_nodes` normally removes its dirty bit,
             // while this guard keeps the boundary robust to duplicate release.
-            if surface.node(*node).is_some() {
-                surface.set_background_layers(*node, layers.clone())?;
-            }
+            .filter(|projection| self.surface.node(projection.node).is_some())
+            .map(|BackgroundProjection { node, layers }| {
+                self.surface
+                    .prepare_background_layers(*node, layers.clone(), None)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for layers in prepared {
+            self.surface.apply_background_layers(layers);
         }
-        self.surface = surface;
         self.background_resources
             .commit_dirty_projections(&projections);
         Ok(())
@@ -2144,15 +2175,17 @@ impl BindingState {
         }
         #[cfg(test)]
         {
-            self.surface_snapshot_count += 1;
+            self.subtree_commit_count += 1;
         }
-        // One speculative snapshot preserves the existing all-or-nothing
-        // lowering contract for every dirty root in this event.
-        let mut surface = self.surface.clone();
-        let mut background_resources = self.background_resources.clone();
-        let externally_used = self.externally_used_resource_ids();
-        let mut updates = Vec::new();
-        let mut resource_commands = Vec::new();
+        // Everything that can fail runs before the first retained mutation, so a
+        // rejected style leaves no part of the batch applied.
+        let mut plan = SubtreePlan {
+            nodes: Vec::new(),
+            resolved: Vec::new(),
+            background_resources: Cow::Borrowed(&self.background_resources),
+            externally_used: None,
+            resource_commands: Vec::new(),
+        };
         for element in &roots {
             let parent_style = self
                 .element(*element)?
@@ -2160,22 +2193,25 @@ impl BindingState {
                 .and_then(|parent| self.elements.get(&parent))
                 .and_then(|parent| parent.resolved.as_ref())
                 .map(|resolved| resolved.inherited_for_children().clone());
-            self.prepare_subtree(
-                *element,
-                parent_style.as_ref(),
-                &mut surface,
-                &mut background_resources,
-                &externally_used,
-                &mut updates,
-                &mut resource_commands,
-                &dirty_paths,
-            )?;
+            self.prepare_subtree(*element, parent_style.as_ref(), &mut plan, &dirty_paths)?;
         }
-        Self::reapply_active_transitions(&self.elements, &mut surface)?;
-
-        self.surface = surface;
-        self.background_resources = background_resources;
-        for (element, resolved) in updates {
+        let SubtreePlan {
+            nodes,
+            resolved,
+            background_resources,
+            resource_commands,
+            ..
+        } = plan;
+        if let Cow::Owned(background_resources) = background_resources {
+            self.background_resources = background_resources;
+        }
+        for update in nodes {
+            Self::apply_node_update(&mut self.surface, update)?;
+        }
+        // The styles are committed by now, so an animation that cannot be drawn
+        // must not undo them; `step_motion` reports it on the next frame.
+        let _ = Self::reapply_active_transitions(&self.elements, &mut self.surface);
+        for (element, resolved) in resolved {
             self.element_mut(element)?.resolved = Some(resolved);
         }
         self.enqueue_automatic_commands(resource_commands);
@@ -2183,7 +2219,7 @@ impl BindingState {
     }
 
     /// Resolves `roots` whose new style only changes their own retained
-    /// node's paint, or returns `None` when any root needs the snapshot path.
+    /// node's paint, or returns `None` when any root needs a subtree plan.
     ///
     /// The checks rule out every error `SurfaceEngine::update_computed_style`
     /// can return, so the caller applies the batch in place without losing
@@ -2254,16 +2290,11 @@ impl BindingState {
         Ok(Some(updates))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare_subtree(
         &self,
         element: Element,
         parent_style: Option<&InheritedStyle>,
-        surface: &mut SurfaceEngine,
-        background_resources: &mut BackgroundResourceManager,
-        externally_used: &FxHashSet<ResourceId>,
-        updates: &mut Vec<(Element, ResolvedNodeStyle)>,
-        resource_commands: &mut Vec<ResourceCommand>,
+        plan: &mut SubtreePlan<'_>,
         dirty_paths: &FxHashSet<Element>,
     ) -> Result<(), RuntimeBindingError> {
         let entry = self.element(element)?;
@@ -2273,43 +2304,68 @@ impl BindingState {
         let resolved =
             self.resolve_node_style(element, &entry.specified, parent_style, self.environment)?;
         if let Some(node) = entry.node {
-            surface.update_computed_style(node, resolved.computed())?;
-            if entry.kind.receives_text_style() {
-                surface.set_text_style(node, resolved.computed())?;
-            }
-            let background = background_resources.reconcile_node(
-                node,
-                &resolved.computed().paint().background_images,
-                &resolved.computed().paint().background_layers,
-                externally_used,
-            )?;
-            surface.set_background_layers(node, background.layers)?;
-            resource_commands.extend(background.commands);
-            if let Some(text) = &entry.text {
-                if let Some(selectable) = entry.text_selectable {
-                    surface.set_property(
-                        node,
-                        whisker_protocol::PropertyId::new(1).unwrap(),
-                        WhiskerValue::Bool(selectable),
-                    )?;
-                }
-                surface.set_event_mask(node, self.paragraph_event_mask(element))?;
-                let paragraph =
-                    self.compile_paragraph(element, text, &resolved, self.environment)?;
-                updates.extend(paragraph.resolved);
-                surface.set_rich_text(
+            let computed = resolved.computed();
+            let style = self.surface.prepare_computed_style(node, computed)?;
+            let text_style = entry
+                .kind
+                .receives_text_style()
+                .then(|| {
+                    let style = lower_text_style(computed);
+                    style
+                        .validate()
+                        .map_err(|error| SurfaceError::Scene(SceneError::InvalidText { error }))
+                        .map(|()| style)
+                })
+                .transpose()?;
+            let images = &computed.paint().background_images;
+            let background = if images.is_empty() && !plan.background_resources.tracks(node) {
+                None
+            } else {
+                let background = plan.background_resources.to_mut().reconcile_node(
                     node,
-                    &paragraph.input,
-                    resolved.computed(),
-                    &paragraph.runs,
-                    &paragraph.attachments,
+                    images,
+                    &computed.paint().background_layers,
+                    plan.externally_used
+                        .get_or_insert_with(|| self.externally_used_resource_ids()),
                 )?;
-            }
+                plan.resource_commands.extend(background.commands);
+                Some(self.surface.prepare_background_layers(
+                    node,
+                    background.layers,
+                    Some(&style),
+                )?)
+            };
+            let text = match &entry.text {
+                Some(text) => {
+                    let paragraph =
+                        self.compile_paragraph(element, text, &resolved, self.environment)?;
+                    plan.resolved.extend(paragraph.resolved);
+                    Some(TextUpdate {
+                        selectable: entry.text_selectable,
+                        event_mask: self.paragraph_event_mask(element),
+                        content: self.surface.prepare_rich_text(
+                            node,
+                            &paragraph.input,
+                            computed,
+                            &paragraph.runs,
+                            paragraph.attachments,
+                        )?,
+                    })
+                }
+                None => None,
+            };
+            plan.nodes.push(NodeUpdate {
+                node,
+                style,
+                text_style,
+                background,
+                text,
+            });
         }
         let inherited_changed = entry.resolved.as_ref().is_none_or(|previous| {
             previous.inherited_for_children() != resolved.inherited_for_children()
         });
-        updates.push((element, resolved.clone()));
+        plan.resolved.push((element, resolved.clone()));
         for child in &entry.children {
             if (entry.kind.is_rich_text() || inherited_changed || dirty_paths.contains(child))
                 && !self.element(*child)?.kind.is_raw_text()
@@ -2317,14 +2373,36 @@ impl BindingState {
                 self.prepare_subtree(
                     *child,
                     Some(resolved.inherited_for_children()),
-                    surface,
-                    background_resources,
-                    externally_used,
-                    updates,
-                    resource_commands,
+                    plan,
                     dirty_paths,
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    fn apply_node_update(
+        surface: &mut SurfaceEngine,
+        update: NodeUpdate,
+    ) -> Result<(), RuntimeBindingError> {
+        let node = update.node;
+        surface.apply_computed_style(update.style);
+        if let Some(style) = update.text_style {
+            surface.set_text_style_snapshot(node, style)?;
+        }
+        if let Some(background) = update.background {
+            surface.apply_background_layers(background);
+        }
+        if let Some(text) = update.text {
+            if let Some(selectable) = text.selectable {
+                surface.set_property(
+                    node,
+                    whisker_protocol::PropertyId::new(1).unwrap(),
+                    WhiskerValue::Bool(selectable),
+                )?;
+            }
+            surface.set_event_mask(node, text.event_mask)?;
+            surface.apply_rich_text(text.content);
         }
         Ok(())
     }
@@ -3004,7 +3082,7 @@ mod layout_observer_tests {
             })
             .unwrap();
 
-        surface.reset_surface_snapshot_count();
+        surface.reset_subtree_commit_count();
         runtime
             .with_context(|| {
                 surface.drive_layout(
@@ -3016,7 +3094,7 @@ mod layout_observer_tests {
             })
             .unwrap();
         assert_eq!(rows.borrow().len(), 24);
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
         runtime
             .with_context(|| {
                 surface.drive_layout(

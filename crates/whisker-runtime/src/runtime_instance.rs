@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn one_input_event_takes_one_surface_snapshot_for_text_and_style_updates() {
+    fn one_input_event_commits_once_for_text_and_style_updates() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
             SurfaceId::new(77).unwrap(),
@@ -191,7 +191,7 @@ mod tests {
             })
             .unwrap();
 
-        surface.reset_surface_snapshot_count();
+        surface.reset_subtree_commit_count();
         runtime
             .dispatch_input(&InputEvent {
                 presentation_revision: None,
@@ -204,17 +204,17 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
     }
 
     #[test]
-    fn mounting_many_styled_elements_takes_one_surface_snapshot() {
+    fn mounting_many_styled_elements_commits_once() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
             SurfaceId::new(83).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        surface.reset_surface_snapshot_count();
+        surface.reset_subtree_commit_count();
         let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
@@ -234,7 +234,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
     }
 
     #[test]
@@ -1878,8 +1878,7 @@ impl RuntimeInstance {
             return Ok(0);
         }
         // One re-entrant burst is one retained-scene transaction. Individual
-        // handlers nest into this batch, avoiding one speculative Surface
-        // snapshot per queued callback.
+        // handlers nest into this batch, avoiding one commit per queued callback.
         self.surface.begin_mutation_batch();
         let mut drained = 0;
         let result = (|| {

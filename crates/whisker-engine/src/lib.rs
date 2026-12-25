@@ -35,6 +35,8 @@ pub use paint::{LoweredPaint, lower_color, lower_paint, lower_transform};
 pub use recording::{FrameSink, RecordedFrame, RecordingRenderer};
 pub use scene::{Scene, SceneError, SceneNode};
 pub use surface::{LayoutUpdate, SurfaceEngine, SurfaceError, SurfacePresentError};
+#[doc(hidden)]
+pub use surface::{PreparedBackgroundLayers, PreparedStyle, PreparedText};
 pub use text::{
     InlineAttachmentInput, LoweredPlainText, PlainTextInput, ResolvedTextRun, lower_plain_text,
     lower_rich_text, lower_text_style,

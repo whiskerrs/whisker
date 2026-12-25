@@ -106,7 +106,7 @@ fn mount(surface: &SurfaceRuntime, leaf: &SpecifiedStyle) -> [Element; 3] {
     append_child(root, second);
     set_root(root);
     layout(surface);
-    surface.reset_surface_snapshot_count();
+    surface.reset_subtree_commit_count();
     [root, first, second]
 }
 
@@ -124,7 +124,7 @@ fn translated(x: f32) -> StyleValue {
 }
 
 #[test]
-fn leaf_paint_updates_skip_the_surface_snapshot() {
+fn leaf_paint_updates_skip_the_subtree_plan() {
     with_surface(|surface| {
         let [_, leaf, _] = mount(surface, &sized(40.0));
         set_specified_style(leaf, &sized(40.0).push(StyleProperty::Opacity, number(0.5)));
@@ -143,7 +143,7 @@ fn leaf_paint_updates_skip_the_surface_snapshot() {
                 .push(StyleProperty::Transform, translated(12.0)),
         );
         assert!(scene_node(surface, leaf).transform().is_some());
-        assert_eq!(surface.surface_snapshot_count(), 0);
+        assert_eq!(surface.subtree_commit_count(), 0);
         assert!(!surface.state.borrow().surface.needs_layout());
     });
 }
@@ -174,12 +174,12 @@ fn a_failing_update_leaves_earlier_leaf_updates_unapplied() {
 }
 
 #[test]
-fn background_changes_take_the_snapshot_path() {
+fn background_changes_take_the_subtree_plan() {
     with_surface(|surface| {
         let [_, leaf, _] = mount(surface, &sized(40.0));
         let gradient = sized(40.0).push(StyleProperty::BackgroundImage, radial_gradient());
         set_specified_style(leaf, &gradient);
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
         assert_eq!(scene_node(surface, leaf).background_layers().len(), 1);
 
         // Radial layers are canonicalized against the box paint.
@@ -189,12 +189,12 @@ fn background_changes_take_the_snapshot_path() {
                 .clone()
                 .push(StyleProperty::BorderTopLeftRadius, corner(8.0)),
         );
-        assert_eq!(surface.surface_snapshot_count(), 2);
+        assert_eq!(surface.subtree_commit_count(), 2);
     });
 }
 
 #[test]
-fn leaf_updates_render_like_the_snapshot_path() {
+fn leaf_updates_render_like_the_subtree_plan() {
     let updated = || {
         sized(40.0)
             .push(StyleProperty::Opacity, number(0.25))
@@ -210,16 +210,16 @@ fn leaf_updates_render_like_the_snapshot_path() {
             surface.present(1, &mut sink).unwrap();
             if fast {
                 set_specified_style(leaf, &updated());
-                assert_eq!(surface.surface_snapshot_count(), 0);
+                assert_eq!(surface.subtree_commit_count(), 0);
                 set_specified_style(other, &sized(60.0));
             } else {
-                // A layout change on a sibling forces the batch through the snapshot path.
+                // A layout change on a sibling forces the batch through the subtree plan.
                 surface.begin_mutation_batch();
                 set_specified_style(leaf, &updated());
                 set_specified_style(other, &sized(60.0));
                 surface.finish_mutation_batch().unwrap();
             }
-            assert_eq!(surface.surface_snapshot_count(), 1);
+            assert_eq!(surface.subtree_commit_count(), 1);
             layout(surface);
             surface.present(1, &mut sink).unwrap();
             let operations = sink.frames().last().unwrap().packet.operations.clone();
