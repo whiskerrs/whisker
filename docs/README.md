@@ -31,6 +31,9 @@ Whisker itself**.
 - [`module-api-design.md`](module-api-design.md) — how to choose the
   user-facing surface shape for a new `whisker-*` module crate. Read
   before writing a new module.
+- [`module-contract.md`](module-contract.md) — the agreed design for the
+  next module API: objects, methods, handlers, and Views shared by every
+  Host. Not implemented yet.
 - [`router-design.md`](router-design.md) — the router model: the static
   `RouteTree` (`routes!`) and the dynamic `NavState`, URL derivation,
   relative resolution, and the `navigate`/`back`/`replace`/`popTo`/`reset`
@@ -59,6 +62,8 @@ Whisker itself**.
 - These docs describe the **current** design, not historical plans.
   When you change a system, update its doc in the same PR (or delete the
   doc if it no longer applies). Git history keeps the past.
+  [`module-contract.md`](module-contract.md) is the exception until it is
+  implemented, and says so at the top.
 - User-facing material belongs on the website, not here.
 - Public Rust API contracts belong in Rustdoc. Internal docs may explain how
   those contracts compose, but should link to rather than duplicate signatures.
