@@ -122,6 +122,10 @@ impl BackgroundResourceManager {
         self.owned_ids.contains(&resource)
     }
 
+    pub(super) fn tracks(&self, node: NodeId) -> bool {
+        self.node_images.contains_key(&node)
+    }
+
     pub(super) fn reconcile_node(
         &mut self,
         node: NodeId,

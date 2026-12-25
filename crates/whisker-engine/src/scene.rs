@@ -2092,6 +2092,7 @@ mod tests {
             scene.delete_node(missing),
             scene.set_layout(missing, LayoutRect::default()),
             scene.set_box_paint(missing, box_paint("missing")),
+            scene.set_background_layers(missing, vec![resource_background(1)]),
             scene.set_visual_effects(missing, VisualEffects::default()),
             scene.set_clip(
                 missing,
@@ -2141,6 +2142,12 @@ mod tests {
         assert_eq!(
             scene.set_box_paint(root, invalid_paint),
             Err(SceneError::InvalidBoxPaint)
+        );
+        let mut invalid_background = resource_background(1);
+        invalid_background.position.x.length = f32::NAN;
+        assert_eq!(
+            scene.set_background_layers(root, vec![invalid_background]),
+            Err(SceneError::InvalidBackgroundLayers)
         );
         let invalid_effects = VisualEffects {
             backdrop_blur: Some(-1.0),

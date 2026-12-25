@@ -22,9 +22,9 @@ use crate::radial_gradient::{
     sources as radial_background_sources,
 };
 use crate::{
-    DeferredMeasurementApply, FrameSink, LayoutProgress, MeasurementApply, MeasurementError,
-    PlainTextInput, Scene, SceneError, SceneNode, lower_paint, lower_plain_text, lower_text_style,
-    lower_transform, measurement::MeasurementCoordinator,
+    DeferredMeasurementApply, FrameSink, LayoutProgress, LoweredPaint, MeasurementApply,
+    MeasurementError, PlainTextInput, Scene, SceneError, SceneNode, lower_paint, lower_plain_text,
+    lower_text_style, lower_transform, measurement::MeasurementCoordinator,
 };
 
 const fn lower_hit_test(value: PointerEventsValue) -> HitTestBehavior {
@@ -195,6 +195,37 @@ impl<SinkError: Error + 'static> Error for SurfacePresentError<SinkError> {
 struct LayoutInputs {
     root: NodeId,
     viewport: LayoutSize,
+}
+
+/// A computed style that [`SurfaceEngine::apply_computed_style`] cannot reject.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PreparedStyle {
+    node: NodeId,
+    lowered: LoweredPaint,
+    layout: Option<ComputedLayoutStyle>,
+    transform: Option<whisker_protocol::Transform>,
+    hit_test: HitTestBehavior,
+    cursor: Cursor,
+}
+
+/// Layers that [`SurfaceEngine::apply_background_layers`] cannot reject.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PreparedBackgroundLayers {
+    node: NodeId,
+    layers: Vec<BackgroundLayer>,
+    sources: Vec<RadialBackgroundSource>,
+}
+
+/// A paragraph that [`SurfaceEngine::apply_rich_text`] cannot reject.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PreparedText {
+    node: NodeId,
+    lowered: crate::LoweredPlainText,
+    paragraph: bool,
+    attachments: Vec<crate::InlineAttachmentInput>,
 }
 
 /// Host-independent rendering pipeline for one Whisker surface.
@@ -602,10 +633,20 @@ impl SurfaceEngine {
         node: NodeId,
         style: &ComputedStyle,
     ) -> Result<PropertyImpactSet, SurfaceError> {
+        let prepared = self.prepare_computed_style(node, style)?;
+        Ok(self.apply_computed_style(prepared))
+    }
+
+    /// Lowers a computed style and rules out every way applying it can fail.
+    #[doc(hidden)]
+    pub fn prepare_computed_style(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+    ) -> Result<PreparedStyle, SurfaceError> {
         self.ensure_mutable()?;
         let lowered = lower_paint(style.paint(), style.layout());
-        let transform_changed = self.transforms.get(&node) != Some(&lowered.transform);
-        let projected_transform = self
+        let transform = self
             .last_layout
             .as_ref()
             .and_then(|layout| layout.get(node))
@@ -618,12 +659,44 @@ impl SurfaceEngine {
                     geometry.border_box.height,
                 )
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
+        if self.scene.node(node).is_none() {
+            return Err(SceneError::UnknownNode { node }.into());
+        }
+        let layout = if self.layout.style(node) == Some(style.layout()) {
+            None
+        } else {
+            LayoutTree::validate_style(style.layout())?;
+            Some(style.layout().clone())
+        };
+        Ok(PreparedStyle {
+            node,
+            lowered,
+            layout,
+            transform,
+            hit_test: lower_hit_test(style.pointer_events()),
+            cursor: lower_cursor(style.cursor()),
+        })
+    }
+
+    /// Applies a style prepared since the last frame was presented.
+    #[doc(hidden)]
+    pub fn apply_computed_style(&mut self, prepared: PreparedStyle) -> PropertyImpactSet {
+        let PreparedStyle {
+            node,
+            lowered,
+            layout,
+            transform,
+            hit_test,
+            cursor,
+        } = prepared;
+        let transform_changed = self.transforms.get(&node) != Some(&lowered.transform);
         let paint_changed = {
             let current = self
                 .scene
                 .node(node)
-                .ok_or(SceneError::UnknownNode { node })?;
+                .expect("a prepared style names a retained scene node");
             current.box_paint() != Some(&lowered.box_paint)
                 || current.visual_effects() != &lowered.visual_effects
                 || current.clip() != Some(lowered.clip)
@@ -637,10 +710,12 @@ impl SurfaceEngine {
                 .scene
                 .node(node)
                 .expect("the retained scene node was validated above");
-            current.hit_test() != Some(lower_hit_test(style.pointer_events()))
-                || current.cursor() != Some(&lower_cursor(style.cursor()))
+            current.hit_test() != Some(hit_test) || current.cursor() != Some(&cursor)
         };
-        let mut impacts = self.update_layout_style(node, style.layout().clone())?;
+        let mut impacts = layout.map_or_else(PropertyImpactSet::default, |layout| {
+            self.update_layout_style(node, layout)
+                .expect("a prepared layout style was validated")
+        });
         self.scene
             .set_box_paint(node, lowered.box_paint)
             .expect("lowered paint is valid and the scene is mutable");
@@ -665,15 +740,15 @@ impl SurfaceEngine {
             .set_z_order(node, lowered.z_order)
             .expect("the retained scene node was validated above");
         self.scene
-            .set_hit_test(node, lower_hit_test(style.pointer_events()))
+            .set_hit_test(node, hit_test)
             .expect("the retained scene node was validated above");
         self.scene
-            .set_cursor(node, lower_cursor(style.cursor()))
+            .set_cursor(node, cursor)
             .expect("the retained scene node was validated above");
         if transform_changed {
             Rc::make_mut(&mut self.transforms).insert(node, lowered.transform);
         }
-        if let Some(transform) = projected_transform.flatten() {
+        if let Some(transform) = transform {
             self.scene
                 .set_transform(node, transform)
                 .expect("the transform was validated before retained style mutation");
@@ -684,7 +759,7 @@ impl SurfaceEngine {
         if input_changed {
             impacts |= PropertyImpactSet::INPUT;
         }
-        Ok(impacts)
+        impacts
     }
 
     /// Updates retained background image layers independently from computed
@@ -693,8 +768,23 @@ impl SurfaceEngine {
     pub fn set_background_layers(
         &mut self,
         node: NodeId,
-        mut layers: Vec<BackgroundLayer>,
+        layers: Vec<BackgroundLayer>,
     ) -> Result<(), SurfaceError> {
+        let prepared = self.prepare_background_layers(node, layers, None)?;
+        self.apply_background_layers(prepared);
+        Ok(())
+    }
+
+    /// Resolves background layers and rules out every way applying them can fail.
+    ///
+    /// `style` is the node's prepared style when it is applied before the layers.
+    #[doc(hidden)]
+    pub fn prepare_background_layers(
+        &self,
+        node: NodeId,
+        mut layers: Vec<BackgroundLayer>,
+        style: Option<&PreparedStyle>,
+    ) -> Result<PreparedBackgroundLayers, SurfaceError> {
         self.ensure_mutable()?;
         let sources = radial_background_sources(&layers);
         if let Some(geometry) = self
@@ -703,10 +793,34 @@ impl SurfaceEngine {
             .and_then(|layout| layout.get(node))
             .copied()
         {
-            let paint = self.scene.node(node).and_then(SceneNode::box_paint);
+            let paint = style.map(|style| &style.lowered.box_paint);
+            let paint = paint.or_else(|| self.scene.node(node).and_then(SceneNode::box_paint));
             canonicalize_radial_backgrounds(&mut layers, &sources, geometry, paint);
         }
-        self.scene.set_background_layers(node, layers)?;
+        if !layers.iter().all(BackgroundLayer::validate) {
+            return Err(SceneError::InvalidBackgroundLayers.into());
+        }
+        if self.scene.node(node).is_none() {
+            return Err(SceneError::UnknownNode { node }.into());
+        }
+        Ok(PreparedBackgroundLayers {
+            node,
+            layers,
+            sources,
+        })
+    }
+
+    /// Applies background layers prepared since the last frame was presented.
+    #[doc(hidden)]
+    pub fn apply_background_layers(&mut self, prepared: PreparedBackgroundLayers) {
+        let PreparedBackgroundLayers {
+            node,
+            layers,
+            sources,
+        } = prepared;
+        self.scene
+            .set_background_layers(node, layers)
+            .expect("prepared background layers are valid and the scene is mutable");
         if sources.is_empty() {
             if self.radial_backgrounds.contains_key(&node) {
                 Rc::make_mut(&mut self.radial_backgrounds).remove(&node);
@@ -714,7 +828,6 @@ impl SurfaceEngine {
         } else if self.radial_backgrounds.get(&node) != Some(&sources) {
             Rc::make_mut(&mut self.radial_backgrounds).insert(node, sources);
         }
-        Ok(())
     }
 
     /// Marks or unmarks a leaf as requiring intrinsic Host measurement.
@@ -778,7 +891,9 @@ impl SurfaceEngine {
         input: &PlainTextInput,
         style: &ComputedStyle,
     ) -> Result<bool, SurfaceError> {
-        self.set_lowered_text(node, lower_plain_text(input, style))
+        let lowered = lower_plain_text(input, style);
+        self.validate_text(node, &lowered)?;
+        Ok(self.apply_lowered_text(node, lowered))
     }
 
     /// Replaces a paragraph's inline content and intrinsic measurement inputs.
@@ -790,37 +905,75 @@ impl SurfaceEngine {
         runs: &[crate::ResolvedTextRun],
         attachments: &[crate::InlineAttachmentInput],
     ) -> Result<bool, SurfaceError> {
-        let paragraph = !runs.is_empty() || !attachments.is_empty();
-        if self.layout.is_paragraph(node) != paragraph {
-            Rc::make_mut(&mut self.layout).set_paragraph(node, paragraph)?;
-        }
-        let changed = self.set_lowered_text(
+        let prepared = self.prepare_rich_text(node, input, style, runs, attachments.to_vec())?;
+        Ok(self.apply_rich_text(prepared))
+    }
+
+    /// Lowers a paragraph and rules out every way applying it can fail.
+    #[doc(hidden)]
+    pub fn prepare_rich_text(
+        &self,
+        node: NodeId,
+        input: &PlainTextInput,
+        style: &ComputedStyle,
+        runs: &[crate::ResolvedTextRun],
+        attachments: Vec<crate::InlineAttachmentInput>,
+    ) -> Result<PreparedText, SurfaceError> {
+        let lowered = crate::lower_rich_text(input, style, runs, &attachments);
+        self.validate_text(node, &lowered)?;
+        Ok(PreparedText {
             node,
-            crate::lower_rich_text(input, style, runs, attachments),
-        )?;
+            lowered,
+            paragraph: !runs.is_empty() || !attachments.is_empty(),
+            attachments,
+        })
+    }
+
+    /// Applies a paragraph prepared since the last frame was presented.
+    ///
+    /// Returns whether its content or measurement changed.
+    #[doc(hidden)]
+    pub fn apply_rich_text(&mut self, prepared: PreparedText) -> bool {
+        let PreparedText {
+            node,
+            lowered,
+            paragraph,
+            attachments,
+        } = prepared;
+        if self.layout.is_paragraph(node) != paragraph {
+            Rc::make_mut(&mut self.layout)
+                .set_paragraph(node, paragraph)
+                .expect("prepared text names a retained layout node");
+        }
+        let changed = self.apply_lowered_text(node, lowered);
         if !self
             .measurements
-            .inline_attachments_match(node, attachments)
+            .inline_attachments_match(node, &attachments)
         {
             Rc::make_mut(&mut self.measurements).set_inline_attachments(node, attachments);
         }
-        Ok(changed)
+        changed
     }
 
-    fn set_lowered_text(
-        &mut self,
+    fn validate_text(
+        &self,
         node: NodeId,
-        lowered: crate::LoweredPlainText,
-    ) -> Result<bool, SurfaceError> {
+        lowered: &crate::LoweredPlainText,
+    ) -> Result<(), SurfaceError> {
         self.ensure_mutable()?;
-        let previous = self
-            .scene
-            .node(node)
-            .ok_or(SceneError::UnknownNode { node })?
-            .text()
-            .cloned();
+        if self.scene.node(node).is_none() {
+            return Err(SceneError::UnknownNode { node }.into());
+        }
+        MeasurementCoordinator::validate_spec(node, lowered.measurement())?;
+        Ok(())
+    }
+
+    fn apply_lowered_text(&mut self, node: NodeId, lowered: crate::LoweredPlainText) -> bool {
+        let previous = self.scene.node(node).and_then(SceneNode::text).cloned();
         let (mut content, measurement) = lowered.into_parts();
-        let measurement_changed = self.set_measurement(node, Some(measurement))?;
+        let measurement_changed = self
+            .set_measurement(node, Some(measurement))
+            .expect("the text measurement was validated on a mutable surface");
         if !measurement_changed && let Some(previous) = &previous {
             content.prepared_content = previous.prepared_content;
             content.paragraph = previous.paragraph.clone();
@@ -830,7 +983,7 @@ impl SurfaceEngine {
         self.scene
             .set_text(node, content)
             .expect("validated synchronized text node remains mutable");
-        Ok(content_changed || measurement_changed)
+        content_changed || measurement_changed
     }
 
     /// Returns the last final Host metrics retained for a node.
@@ -1256,10 +1409,10 @@ mod tests {
         SurfaceId, TextMeasurePayload, TextMeasureStyle, UnsupportedMeasurementReason,
     };
     use whisker_style::{
-        Axes, ComputedLengthPercentage, ComputedSizeValue, ComputedTransformFunction,
-        ComputedTransformStyle, LengthPercentageValue, PositionValue, SpecifiedStyle,
-        StyleEnvironment, StyleNumber, StyleProperty, StyleValue, TransformFunctionValue,
-        TransformValue, resolve_style,
+        Axes, BorderStyleValue, ComputedLengthPercentage, ComputedSizeValue,
+        ComputedTransformFunction, ComputedTransformStyle, LengthPercentageValue, LengthUnit,
+        LengthValue, PositionValue, SpecifiedStyle, StyleEnvironment, StyleNumber, StyleProperty,
+        StyleValue, TransformFunctionValue, TransformValue, resolve_style,
     };
 
     use super::*;
@@ -1543,6 +1696,55 @@ mod tests {
             .unwrap();
         assert!(surface.node(root).unwrap().background_layers().is_empty());
         assert_eq!(snapshot.node(root).unwrap().background_layers().len(), 1);
+    }
+
+    #[test]
+    fn prepared_backgrounds_use_the_border_of_the_style_applied_before_them() {
+        let mut surface = SurfaceEngine::new(surface_id());
+        let root = surface
+            .create_node(element_type(), sized(200.0, 100.0))
+            .unwrap();
+        surface
+            .compute_layout(root, LayoutSize::new(200.0, 100.0), &mut zero_measure)
+            .unwrap();
+        let bordered = resolve_style(
+            &SpecifiedStyle::new()
+                .push(
+                    StyleProperty::BorderLeftWidth,
+                    StyleValue::LengthPercentage(LengthPercentageValue::Length(
+                        LengthValue::Dimension {
+                            value: StyleNumber::new(40.0),
+                            unit: LengthUnit::Px,
+                        },
+                    )),
+                )
+                .push(
+                    StyleProperty::BorderLeftStyle,
+                    StyleValue::BorderStyle(BorderStyleValue::Solid),
+                ),
+            None,
+            StyleEnvironment::default(),
+        )
+        .unwrap();
+        let mut layer = radial_background(
+            RadialGradientShape::Circle,
+            RadialGradientExtent::FarthestCorner,
+            None,
+        );
+        layer.origin = PaintBox::Padding;
+
+        let style = surface
+            .prepare_computed_style(root, bordered.computed())
+            .unwrap();
+        let background = surface
+            .prepare_background_layers(root, vec![layer], Some(&style))
+            .unwrap();
+        surface.apply_computed_style(style);
+        surface.apply_background_layers(background);
+
+        let (_, _, radii, _) =
+            radial_parts(&surface.node(root).unwrap().background_layers()[0].image).unwrap();
+        assert!((radii.unwrap().0.length - 80.0_f32.hypot(50.0)).abs() < 0.001);
     }
 
     #[test]
