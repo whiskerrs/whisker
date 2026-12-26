@@ -65,6 +65,7 @@ struct ContextInner {
     state: RefCell<ContextState>,
     entered: Cell<bool>,
     closed: Cell<bool>,
+    waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
 thread_local! {
@@ -124,8 +125,13 @@ impl ContextInner {
             }
         }
 
-        let _restore = Restore(this, previous);
-        f()
+        let restore = Restore(this, previous);
+        let result = f();
+        drop(restore);
+        for work in this.waiting.take() {
+            work();
+        }
+        result
     }
 }
 
@@ -137,6 +143,7 @@ impl RuntimeContext {
                 state: RefCell::new(ContextState::new(wake)),
                 entered: Cell::new(false),
                 closed: Cell::new(false),
+                waiting: RefCell::default(),
             }),
         }
     }
@@ -149,6 +156,12 @@ impl RuntimeContext {
     /// Returns whether this context is already executing on the current UI lane.
     pub fn is_entered(&self) -> bool {
         self.inner.entered.get()
+    }
+
+    /// Runs `work` once the context that is entered now has been left.
+    pub(crate) fn after_leaving(&self, work: impl FnOnce() + 'static) {
+        debug_assert!(self.is_entered());
+        self.inner.waiting.borrow_mut().push(Box::new(work));
     }
 
     /// Drops all instance-owned work and closes externally retained dispatchers.

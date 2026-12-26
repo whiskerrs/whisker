@@ -24,7 +24,7 @@ use crate::{LinuxAppConfig, LinuxError, LinuxModuleDefinition};
 type ViewFrame = Box<dyn FnOnce(f64)>;
 
 thread_local! {
-    static APPLICATION: RefCell<Option<LinuxApplication>> = const { RefCell::new(None) };
+    static APPLICATION: RefCell<Option<Rc<LinuxApplication>>> = const { RefCell::new(None) };
     static FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static VIEW_FRAMES: RefCell<Vec<ViewFrame>> = const { RefCell::new(Vec::new()) };
     static RUNNING_VIEW_FRAMES: Cell<bool> = const { Cell::new(false) };
@@ -48,7 +48,7 @@ impl HotReload {
         Self
     }
 
-    fn apply(&mut self, _runtime: &mut RuntimeInstance) -> Result<bool, String> {
+    fn apply(&mut self, _runtime: &RuntimeInstance) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -144,20 +144,17 @@ fn activate(
         .child(&surface)
         .build();
 
-    let host = LinuxApplication::new(
+    let mut host = LinuxApplication::new(
         surface.clone(),
         &config.modules,
         application,
         application_hash,
     )?;
-    APPLICATION.with(|slot| *slot.borrow_mut() = Some(host));
+    host.modules
+        .with_host(|| host.runtime.mount(application))
+        .map_err(|error| LinuxError(format!("mount Whisker application: {error}")))?;
+    APPLICATION.with(|slot| *slot.borrow_mut() = Some(Rc::new(host)));
     SURFACE.with(|slot| *slot.borrow_mut() = Some(surface.clone()));
-    with_application(|host| {
-        host.modules
-            .with_host(|| host.runtime.mount(application))
-            .map(|_| ())
-            .map_err(|error| LinuxError(format!("mount Whisker application: {error}")))
-    })?;
     install_input(&surface);
     window.present();
     request_frame();
@@ -165,25 +162,27 @@ fn activate(
 }
 
 fn with_application<T>(
-    work: impl FnOnce(&mut LinuxApplication) -> Result<T, LinuxError>,
+    work: impl FnOnce(&LinuxApplication) -> Result<T, LinuxError>,
 ) -> Result<T, LinuxError> {
-    APPLICATION.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let host = slot
-            .as_mut()
-            .ok_or_else(|| LinuxError("GTK application is not mounted".into()))?;
-        work(host)
-    })
+    let host = APPLICATION
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| LinuxError("GTK application is not mounted".into()))?;
+    work(&host)
 }
 
 struct LinuxApplication {
     surface: NodeWidget,
     runtime: RuntimeInstance,
-    hot_reload: HotReload,
-    measurements: PangoMeasurementProvider,
-    frames: GtkFrameSink,
+    hot_reload: RefCell<HotReload>,
     feedback: SharedScrollFeedback,
     modules: RustModuleRuntime,
+    /// Borrowed while a frame runs, during which other GTK callbacks can arrive.
+    frame: RefCell<FrameState>,
+}
+
+struct FrameState {
+    measurements: PangoMeasurementProvider,
+    frames: GtkFrameSink,
     viewport: (f32, f32, f32),
     viewport_epoch: u32,
     environment_epoch: u64,
@@ -234,17 +233,19 @@ impl LinuxApplication {
             feedback: frames.feedback(),
             surface,
             runtime: RuntimeInstance::new(runtime_surface, wake.clone()),
-            hot_reload: HotReload::new(wake, application, application_hash),
-            measurements,
-            frames,
+            hot_reload: RefCell::new(HotReload::new(wake, application, application_hash)),
             modules,
-            viewport,
-            viewport_epoch: 1,
-            environment_epoch: 1,
+            frame: RefCell::new(FrameState {
+                measurements,
+                frames,
+                viewport,
+                viewport_epoch: 1,
+                environment_epoch: 1,
+            }),
         })
     }
 
-    fn drive_frame(&mut self, timestamp_ms: f64) -> Result<bool, LinuxError> {
+    fn drive_frame(&self, timestamp_ms: f64) -> Result<bool, LinuxError> {
         let current = (
             self.surface.width() as f32,
             self.surface.height() as f32,
@@ -253,45 +254,49 @@ impl LinuxApplication {
         if current.0 <= 0.0 || current.1 <= 0.0 {
             return Ok(false);
         }
-        if current != self.viewport {
-            self.viewport = current;
-            self.viewport_epoch = self.viewport_epoch.wrapping_add(1).max(1);
-            self.environment_epoch = self.environment_epoch.wrapping_add(1).max(1);
-        }
         if let Err(error) = self
             .modules
-            .with_host(|| self.hot_reload.apply(&mut self.runtime))
+            .with_host(|| self.hot_reload.borrow_mut().apply(&self.runtime))
         {
             eprintln!("whisker: hot reload failed: {error}");
         }
         self.dispatch_provider_events(timestamp_ms)?;
+        let mut frame = self.frame.borrow_mut();
+        let FrameState {
+            measurements,
+            frames,
+            viewport,
+            viewport_epoch,
+            environment_epoch,
+        } = &mut *frame;
+        if current != *viewport {
+            *viewport = current;
+            *viewport_epoch = viewport_epoch.wrapping_add(1).max(1);
+            *environment_epoch = environment_epoch.wrapping_add(1).max(1);
+        }
         let drive = self
             .modules
             .with_host(|| {
                 self.runtime.drive_frame(
                     timestamp_ms,
-                    StyleEnvironment::new(
-                        self.viewport.0,
-                        self.viewport.1,
-                        self.viewport.2,
-                        ROOT_FONT_SIZE,
-                    ),
-                    self.environment_epoch,
-                    self.viewport_epoch,
-                    &mut self.measurements,
-                    &mut self.frames,
+                    StyleEnvironment::new(viewport.0, viewport.1, viewport.2, ROOT_FONT_SIZE),
+                    *environment_epoch,
+                    *viewport_epoch,
+                    measurements,
+                    frames,
                     LayoutOptions::default(),
                 )
             })
             .map_err(|error| LinuxError(format!("drive GTK frame: {error}")))?;
-        self.hot_reload.record_frame(drive.timing);
+        drop(frame);
+        self.hot_reload.borrow().record_frame(drive.timing);
         self.modules
             .dispatch_pending_events(&self.runtime)
             .map_err(|error| LinuxError(format!("dispatch GTK module event: {error}")))?;
         Ok(drive.needs_frame)
     }
 
-    fn dispatch_provider_events(&mut self, timestamp_ms: f64) -> Result<(), LinuxError> {
+    fn dispatch_provider_events(&self, timestamp_ms: f64) -> Result<(), LinuxError> {
         let events = self.feedback.borrow_mut().take_events();
         for event in events {
             let presentation = self.feedback.borrow_mut().take_presentation_updates();
@@ -316,7 +321,7 @@ impl LinuxApplication {
     }
 
     fn dispatch_pointer(
-        &mut self,
+        &self,
         kind: InputEventKind,
         pointer: PointerInput,
         timestamp_ms: f64,
@@ -343,18 +348,24 @@ impl LinuxApplication {
     /// Dispatches a wheel with deltas in logical pixels and returns whether a catching listener took
     /// it, in which case the Host must not scroll.
     fn dispatch_wheel(
-        &mut self,
+        &self,
         point: InputPoint,
         delta: [f32; 2],
         ctrl_key: bool,
         timestamp_ms: f64,
     ) -> Result<bool, LinuxError> {
+        if self.runtime.is_running() {
+            return Ok(false);
+        }
         let mut detail = vec![
             ("deltaX", WhiskerValue::Float(f64::from(delta[0]))),
             ("deltaY", WhiskerValue::Float(f64::from(delta[1]))),
             ("ctrlKey", WhiskerValue::Bool(ctrl_key)),
         ];
-        if !ctrl_key && let Some((scroller, _)) = self.scroller_at(point, delta) {
+        if !ctrl_key
+            && let Some((scroller, _)) =
+                scroller_at(&self.surface, &self.frame.borrow().frames, point, delta)
+        {
             detail.push(("scroller", WhiskerValue::Int(scroller.get() as i64)));
         }
         let presentation = self.feedback.borrow_mut().take_presentation_updates();
@@ -382,45 +393,61 @@ impl LinuxApplication {
             .map_err(|error| LinuxError(format!("dispatch GTK wheel input: {error}")))
     }
 
-    fn scroll_at(&mut self, point: InputPoint, delta: [f32; 2]) -> bool {
-        self.scroller_at(point, delta)
-            .is_some_and(|(id, offset)| self.frames.scroll_to(id, offset))
-    }
-
-    /// The innermost enabled ScrollView under `point` that can still move by `delta`, and the offset
-    /// it would move to.
-    fn scroller_at(&self, point: InputPoint, delta: [f32; 2]) -> Option<(NodeId, [f32; 2])> {
-        let mut node = self
-            .surface
-            .hit_test(point.x, point.y)
-            .and_then(|widget| widget.state().id);
-        while let Some(id) = node {
-            let scroll = self.frames.widget(id).and_then(|widget| {
-                widget
-                    .state()
-                    .scroll
-                    .map(|scroll| (scroll, max_scroll_offset(widget)))
+    /// Scrolls the native ScrollView under `point` and returns whether one took the delta.
+    fn scroll_at(&self, point: InputPoint, delta: [f32; 2]) -> bool {
+        let Ok(frame) = self.frame.try_borrow() else {
+            // The frame that is running below ends before an idle source runs.
+            self.runtime.after_current_work(move || {
+                glib::idle_add_local_once(move || {
+                    if with_application(|host| Ok(host.scroll_at(point, delta))).unwrap_or(false) {
+                        request_frame();
+                    }
+                });
             });
-            if let Some((scroll, max)) = scroll
-                && scroll.enabled
-            {
-                let axis = usize::from(!scroll.horizontal);
-                let amount = if delta[axis] == 0.0 {
-                    delta[1 - axis]
-                } else {
-                    delta[axis]
-                };
-                let target = (scroll.offset[axis] + amount).clamp(0.0, max[axis]);
-                if target != scroll.offset[axis] {
-                    let mut offset = scroll.offset;
-                    offset[axis] = target;
-                    return Some((id, offset));
-                }
-            }
-            node = self.frames.parent(id);
-        }
-        None
+            return true;
+        };
+        scroller_at(&self.surface, &frame.frames, point, delta)
+            .is_some_and(|(id, offset)| frame.frames.scroll_to(id, offset))
     }
+}
+
+/// The innermost enabled ScrollView under `point` that can still move by `delta`, and the offset
+/// it would move to.
+fn scroller_at(
+    surface: &NodeWidget,
+    frames: &GtkFrameSink,
+    point: InputPoint,
+    delta: [f32; 2],
+) -> Option<(NodeId, [f32; 2])> {
+    let mut node = surface
+        .hit_test(point.x, point.y)
+        .and_then(|widget| widget.state().id);
+    while let Some(id) = node {
+        let scroll = frames.widget(id).and_then(|widget| {
+            widget
+                .state()
+                .scroll
+                .map(|scroll| (scroll, max_scroll_offset(widget)))
+        });
+        if let Some((scroll, max)) = scroll
+            && scroll.enabled
+        {
+            let axis = usize::from(!scroll.horizontal);
+            let amount = if delta[axis] == 0.0 {
+                delta[1 - axis]
+            } else {
+                delta[axis]
+            };
+            let target = (scroll.offset[axis] + amount).clamp(0.0, max[axis]);
+            if target != scroll.offset[axis] {
+                let mut offset = scroll.offset;
+                offset[axis] = target;
+                return Some((id, offset));
+            }
+        }
+        node = frames.parent(id);
+    }
+    None
 }
 
 /// Calls `callback` with the frame clock time in milliseconds on the next frame, before Whisker
@@ -460,6 +487,14 @@ pub(crate) fn request_frame() {
     surface.add_tick_callback(|_, clock| {
         FRAME_SCHEDULED.set(false);
         let timestamp_ms = clock.frame_time() as f64 / 1000.0;
+        let held = with_application(|host| {
+            Ok(host
+                .runtime
+                .hold_frame(|message| eprintln!("whisker: {message}")))
+        });
+        if held.unwrap_or(false) {
+            return glib::ControlFlow::Break;
+        }
         run_view_frames(timestamp_ms);
         match with_application(|host| host.drive_frame(timestamp_ms)) {
             Ok(true) => request_frame(),
@@ -561,9 +596,15 @@ fn update_cursor(surface: &NodeWidget, point: InputPoint) {
         .hit_test(point.x, point.y)
         .and_then(|widget| widget.state().id);
     let name = node.and_then(|node| {
-        with_application(|host| Ok(host.frames.cursor_for(node)))
-            .ok()
-            .flatten()
+        with_application(|host| {
+            Ok(host
+                .frame
+                .try_borrow()
+                .ok()
+                .and_then(|frame| frame.frames.cursor_for(node)))
+        })
+        .ok()
+        .flatten()
     });
     surface.set_cursor_from_name(name);
 }
@@ -624,3 +665,6 @@ fn install_input(surface: &NodeWidget) {
     });
     surface.add_controller(scroll);
 }
+
+#[cfg(all(test, feature = "host-conformance"))]
+mod nested_loop_tests;

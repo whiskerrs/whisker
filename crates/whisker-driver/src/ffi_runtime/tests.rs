@@ -209,6 +209,7 @@ fn unsupported_mobile_capability_is_rejected_before_crossing_the_host_seam() {
         present: count_present_calls,
         data: (&calls as *const Cell<usize>).cast_mut().cast(),
         capabilities,
+        host: HostConnection::new(),
     };
     let effects = VisualEffects {
         backdrop_blur: Some(12.0),
@@ -1045,6 +1046,7 @@ fn paragraph_geometry_is_released_on_rejected_and_malformed_measurement_batches(
         };
         let mut host = super::measurement::MobileMeasurementHost {
             prepared: std::collections::HashMap::new(),
+            host: HostConnection::new(),
             callback: measure,
             data: (&mut state as *mut HostState).cast(),
         };

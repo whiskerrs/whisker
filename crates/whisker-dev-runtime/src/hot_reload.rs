@@ -112,7 +112,7 @@ impl NativeHotReload {
     }
 
     /// Applies and reflects any patch not yet observed by `runtime`.
-    pub fn apply(&mut self, runtime: &mut RuntimeInstance) -> Result<bool, String> {
+    pub fn apply(&mut self, runtime: &RuntimeInstance) -> Result<bool, String> {
         runtime.set_frame_timing(crate::trace::enabled());
         let Some(update) = self.registration.poll()? else {
             return Ok(false);

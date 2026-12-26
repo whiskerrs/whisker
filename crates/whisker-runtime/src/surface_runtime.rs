@@ -401,6 +401,7 @@ impl<MeasurementError: Error + 'static> Error for RuntimeLayoutError<Measurement
 /// call `set_root`, and then drive Host measurement through this handle.
 #[derive(Clone)]
 pub struct SurfaceRuntime {
+    id: SurfaceId,
     state: Rc<RefCell<BindingState>>,
 }
 
@@ -444,6 +445,7 @@ impl SurfaceRuntime {
         protocol: whisker_protocol::ProtocolVersion,
     ) -> Self {
         Self {
+            id: surface,
             state: Rc::new(RefCell::new(BindingState {
                 surface: SurfaceEngine::with_protocol(surface, protocol),
                 environment,
@@ -489,7 +491,7 @@ impl SurfaceRuntime {
 
     /// Returns the semantic surface identifier.
     pub fn surface(&self) -> SurfaceId {
-        self.state.borrow().surface.surface()
+        self.id
     }
 
     // List observers may invalidate the last layout pass. Keep driving those
@@ -503,6 +505,21 @@ impl SurfaceRuntime {
     /// Returns the latest presentation accepted by the Host.
     pub fn accepted_revision(&self) -> u64 {
         self.state.borrow().surface.scene().accepted_revision()
+    }
+
+    /// `None` while a frame is being laid out or presented.
+    pub(crate) fn settled_revision(&self) -> Option<u64> {
+        let state = self.state.try_borrow().ok()?;
+        Some(state.surface.scene().accepted_revision())
+    }
+
+    /// Records where native scrollers are, without an event.
+    pub(crate) fn apply_presentation(
+        &self,
+        presentation: &[HostPresentationUpdate],
+    ) -> Result<(), RuntimeInputError> {
+        validate_presentation(presentation)?;
+        self.state.borrow_mut().apply_presentation(presentation)
     }
 
     /// Returns the element contracts negotiated by this surface runtime.
@@ -735,30 +752,9 @@ impl SurfaceRuntime {
                 });
             }
             event.validate().map_err(RuntimeInputError::InvalidInput)?;
-            for update in presentation {
-                if !update.is_valid() {
-                    return Err(RuntimeInputError::InvalidPresentation);
-                }
-            }
+            validate_presentation(presentation)?;
             track_active_pointer(&mut state.active_pointers, event);
-            for update in presentation {
-                match *update {
-                    HostPresentationUpdate::ScrollOffset { node, offset } => {
-                        // The Host can observe a scroll callback immediately
-                        // before a committed frame removes that native node.
-                        // Keep newer updates in the same coalesced batch and
-                        // route the input against the current retained scene.
-                        if state.surface.node(node).is_none() {
-                            continue;
-                        }
-                        state
-                            .surface
-                            .update_host_scroll_offset(node, [offset.x, offset.y])
-                            .map_err(RuntimeBindingError::from)
-                            .map_err(RuntimeInputError::Binding)?;
-                    }
-                }
-            }
+            state.apply_presentation(presentation)?;
             let root = state.root.ok_or(RuntimeInputError::MissingRoot)?;
             if event.kind == whisker_protocol::InputEventKind::Wheel {
                 match state.plan_wheel(root, event)? {
@@ -1476,7 +1472,39 @@ struct EnvironmentStyleUpdate {
     text: Option<PlainTextInput>,
 }
 
+fn validate_presentation(presentation: &[HostPresentationUpdate]) -> Result<(), RuntimeInputError> {
+    if presentation.iter().all(|update| update.is_valid()) {
+        Ok(())
+    } else {
+        Err(RuntimeInputError::InvalidPresentation)
+    }
+}
+
 impl BindingState {
+    fn apply_presentation(
+        &mut self,
+        presentation: &[HostPresentationUpdate],
+    ) -> Result<(), RuntimeInputError> {
+        for update in presentation {
+            match *update {
+                HostPresentationUpdate::ScrollOffset { node, offset } => {
+                    // The Host can observe a scroll callback immediately
+                    // before a committed frame removes that native node.
+                    // Keep newer updates in the same coalesced batch and
+                    // route the input against the current retained scene.
+                    if self.surface.node(node).is_none() {
+                        continue;
+                    }
+                    self.surface
+                        .update_host_scroll_offset(node, [offset.x, offset.y])
+                        .map_err(RuntimeBindingError::from)
+                        .map_err(RuntimeInputError::Binding)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn target_value(&self, node: NodeId) -> WhiskerValue {
         let element = self.node_elements.get(&node).copied();
         element.map_or(WhiskerValue::Null, |element| {

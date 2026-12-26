@@ -169,7 +169,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     private func mountWhenSized() {
         let viewport = logicalBounds
-        guard runtimeHandle == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
+        guard hostToken == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
         let token = Unmanaged.passRetained(self).toOpaque()
         hostToken = token
         moduleEventSinkEpoch &+= 1
