@@ -447,16 +447,35 @@ fn ios(root: &Path) -> Result<()> {
         "x86_64" => "x86_64-apple-ios-simulator",
         architecture => bail!("unsupported macOS architecture {architecture}"),
     };
-    run(Command::new("swift")
-        .current_dir(&package_root)
-        .arg("build")
-        .arg("--package-path")
-        .arg(&package_root)
-        .arg("--build-tests")
-        .arg("--triple")
-        .arg(triple)
-        .arg("--sdk")
-        .arg(sdk.trim()))?;
+    let swift_build = || {
+        let mut command = Command::new("swift");
+        command
+            .current_dir(&package_root)
+            .arg("build")
+            .arg("--package-path")
+            .arg(&package_root)
+            .arg("--build-tests")
+            .arg("--triple")
+            .arg(triple)
+            .arg("--sdk")
+            .arg(sdk.trim());
+        command
+    };
+    let bin_path = capture(swift_build().arg("--show-bin-path"))?;
+    let bin_dir = Path::new(bin_path.trim());
+    // An up-to-date build leaves its bundle untouched, so only removal beforehand
+    // tells this build's bundle from a leftover.
+    for leftover in test_bundles(bin_dir)? {
+        fs::remove_dir_all(&leftover).with_context(|| format!("remove {}", leftover.display()))?;
+    }
+    run(&mut swift_build())?;
+    let bundles = test_bundles(bin_dir)?;
+    if bundles.is_empty() {
+        bail!(
+            "swift build produced no .xctest bundle in {}",
+            bin_dir.display()
+        );
+    }
 
     let booted = simctl_devices(&["list", "devices", "booted", "-j"])?;
     let (device, needs_boot) = match first_iphone(&booted, true) {
@@ -477,16 +496,35 @@ fn ios(root: &Path) -> Result<()> {
     let developer_dir = capture(Command::new("xcode-select").arg("-p"))?;
     let xctest = Path::new(developer_dir.trim())
         .join("Platforms/iPhoneSimulator.platform/Developer/Library/Xcode/Agents/xctest");
-    let bundle = package_root
-        .join(".build")
-        .join(triple)
-        .join("debug/WhiskerPackageTests.xctest");
-    run(Command::new("xcrun")
-        .arg("simctl")
-        .arg("spawn")
-        .arg(device)
-        .arg(xctest)
-        .arg(bundle))
+    for bundle in bundles {
+        run(Command::new("xcrun")
+            .arg("simctl")
+            .arg("spawn")
+            .arg(&device)
+            .arg(&xctest)
+            .arg(bundle))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn test_bundles(bin_dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(bin_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("read {}", bin_dir.display()));
+        }
+    };
+    let mut bundles = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension() == Some(OsStr::new("xctest")) {
+            bundles.push(path);
+        }
+    }
+    bundles.sort();
+    Ok(bundles)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -586,6 +624,22 @@ mod tests {
             }
         });
         assert_eq!(first_iphone(&devices, true).as_deref(), Some("phone"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finds_test_bundles_of_any_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin_dir = directory.path().join("debug");
+        assert!(test_bundles(&bin_dir).unwrap().is_empty());
+
+        for name in ["B.xctest", "A.xctest", "A.swiftmodule"] {
+            fs::create_dir_all(bin_dir.join(name)).unwrap();
+        }
+        assert_eq!(
+            test_bundles(&bin_dir).unwrap(),
+            [bin_dir.join("A.xctest"), bin_dir.join("B.xctest")]
+        );
     }
 
     #[test]

@@ -12,6 +12,6 @@ pub fn configure(app: &mut whisker_config::Config) {
         .ios(|ios| {
             ios.bundle_id("rs.whisker.mobilelinktest")
                 .scheme("MobileLinkTest")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         });
 }
