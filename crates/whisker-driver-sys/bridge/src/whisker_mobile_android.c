@@ -10,6 +10,7 @@
 
 #include "whisker_mobile.h"
 #include "whisker_android_jni.h"
+#include "whisker_module_android.h"
 
 typedef struct { jobject surface; void* runtime; } WhiskerAndroidView;
 
@@ -1266,6 +1267,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     if (g_measure_response_layouts == NULL || g_measure_response_paragraphs == NULL || g_measure_response_longs == NULL || g_measure_response_ints == NULL ||
         g_measure_response_floats == NULL) return JNI_ERR;
     if (!cache_value_refs(env)) { clear_exception(env); return JNI_ERR; }
+    if (!whisker_module_init(vm, env)) { clear_exception(env); return JNI_ERR; }
     return JNI_VERSION_1_6;
 }
 

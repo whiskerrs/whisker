@@ -59,6 +59,9 @@ const MOBILE_TYPES: &[&str] = &[
     "MobileMeasureResponse",
     "MobileResourceCommand",
     "MobileResourceEvent",
+    "MobileModuleArgument",
+    "MobileModuleAnswer",
+    "MobileModuleClass",
 ];
 
 const CALLBACKS: &[(&str, &str)] = &[
@@ -75,6 +78,11 @@ const CALLBACKS: &[(&str, &str)] = &[
     (
         "ObserveModuleCallback",
         "WhiskerMobileObserveModuleCallback",
+    ),
+    ("CallModuleCallback", "WhiskerMobileCallModuleCallback"),
+    (
+        "ResolveModuleCallback",
+        "WhiskerMobileResolveModuleCallback",
     ),
 ];
 

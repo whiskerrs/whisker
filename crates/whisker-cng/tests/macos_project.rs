@@ -44,6 +44,7 @@ fn base() -> MacosProjectInputs {
     };
     MacosProjectInputs {
         project,
+        links: Default::default(),
         project_name: "Mac Test".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),

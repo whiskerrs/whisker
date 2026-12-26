@@ -10,6 +10,8 @@ mod scheme;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IosProjectInputs {
     pub project: IosProjectIr,
+    /// Symbolic links to create beside the files, with the paths they point to.
+    pub links: BTreeMap<ProjectPath, PathBuf>,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
@@ -17,13 +19,20 @@ pub struct IosProjectInputs {
 }
 /// Preflight every output and copied input before replacing the managed tree.
 pub fn sync_project(out: &Path, inputs: &IosProjectInputs) -> Result<bool> {
-    sync_files(out, inputs, render_project(inputs)?, &inputs.project_name)
+    sync_files(
+        out,
+        inputs,
+        render_project(inputs)?,
+        &inputs.links,
+        &inputs.project_name,
+    )
 }
 /// Replace the managed tree with `files` unless `inputs` and `files` are unchanged.
 pub(crate) fn sync_files(
     out: &Path,
     inputs: &impl serde::Serialize,
     files: BTreeMap<ProjectPath, FileEntry>,
+    links: &BTreeMap<ProjectPath, PathBuf>,
     project_name: &str,
 ) -> Result<bool> {
     let fp = fingerprint::fingerprint(&serde_json::to_vec(&(inputs, &files, 1u32))?);
@@ -42,6 +51,9 @@ pub(crate) fn sync_files(
         let path = out.join(path.as_str());
         write_file(&path, &entry.to_bytes()?)?;
         apply_mode(&path, entry.mode)?;
+    }
+    for (path, target) in links {
+        crate::project_files::link(target, &out.join(path.as_str()))?;
     }
     std::fs::write(stamp, fp)?;
     Ok(true)

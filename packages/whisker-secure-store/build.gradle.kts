@@ -5,7 +5,6 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp") version "2.0.21-1.0.27"
 }
 
 android {
@@ -37,14 +36,8 @@ android {
     }
 }
 
-ksp {
-    arg("whisker.moduleName", "WhiskerSecureStore")
-    arg("whisker.crateName", "whisker-secure-store")
-}
-
 dependencies {
     implementation("rs.whisker:whisker-module-android:0.1.21")
-    ksp("rs.whisker:ksp:0.1.21")
 
     // Google Tink — AES-256-GCM payload crypto with an Android
     // Keystore-wrapped keyset. Google's recommended replacement for the

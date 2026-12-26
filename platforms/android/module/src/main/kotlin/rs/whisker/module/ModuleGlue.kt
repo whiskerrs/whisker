@@ -1,0 +1,127 @@
+package rs.whisker.module
+
+import rs.whisker.runtime.WhiskerApplication
+
+/** The generated glue of one class. Read by `whisker_module_android.c`. */
+public class ModuleClass internal constructor(
+    @JvmField internal val check: Long,
+    @JvmField internal val glue: Class<*>,
+    @JvmField internal val methods: Array<out String>,
+)
+
+/** Used by generated code. Not an API for module authors. */
+public object ModuleGlue {
+    private val classes = HashMap<String, ModuleClass>()
+
+    // Slots of the ids Rust hands out, which carry a generation in the upper half.
+    private var objects = arrayOfNulls<ModuleObject>(16)
+    private var ids = LongArray(16)
+
+    @JvmStatic
+    public val context: ModuleContext by lazy(LazyThreadSafetyMode.NONE) {
+        ModuleContext(
+            checkNotNull(WhiskerApplication.appContext) {
+                "Whisker has no application context yet"
+            },
+        )
+    }
+
+    /** [methods] alternates names and JNI signatures, in the order of the method numbers. */
+    @JvmStatic
+    public fun register(name: String, check: Long, glue: Class<*>, vararg methods: String) {
+        synchronized(classes) { classes[name] = ModuleClass(check, glue, methods) }
+    }
+
+    @JvmStatic
+    @JvmName("resolve")
+    internal fun resolve(name: String): ModuleClass? = synchronized(classes) { classes[name] }
+
+    @JvmStatic
+    public fun attach(id: Long, created: ModuleObject) {
+        val slot = id.toInt()
+        if (slot >= objects.size) {
+            val size = maxOf(objects.size * 2, slot + 1)
+            objects = objects.copyOf(size)
+            ids = ids.copyOf(size)
+        }
+        objects[slot] = created
+        ids[slot] = id
+    }
+
+    @JvmStatic
+    public fun get(id: Long): ModuleObject {
+        val slot = id.toInt()
+        check(slot < ids.size && ids[slot] == id) { "no module object has the id $id" }
+        return objects[slot]!!
+    }
+
+    @JvmStatic
+    public fun close(id: Long) {
+        val closing = get(id)
+        objects[id.toInt()] = null
+        ids[id.toInt()] = 0
+        orCrash { closing.close() }
+    }
+
+    /** For methods that cannot report an error. */
+    public inline fun orCrash(body: () -> Unit) {
+        try {
+            body()
+        } catch (thrown: Throwable) {
+            crash(thrown)
+        }
+    }
+
+    /** Stops the app as if nothing had caught [thrown], so a crash report shows where it came from. */
+    @JvmStatic
+    public fun crash(thrown: Throwable): Nothing {
+        val thread = Thread.currentThread()
+        thread.uncaughtExceptionHandler?.uncaughtException(thread, thrown)
+        Runtime.getRuntime().halt(10)
+        throw thrown
+    }
+
+    /** One byte for the case of `ModuleError`, then the message. */
+    @JvmStatic
+    @JvmName("describe")
+    internal fun describe(thrown: Throwable): ByteArray = when (thrown) {
+        is ModuleError.Unavailable -> byteArrayOf(0)
+        is ModuleError.Detached -> byteArrayOf(1)
+        is ModuleError.Host -> byteArrayOf(2) + thrown.message.toByteArray()
+        // `OutOfMemoryError` and the like leave the process in an unknown state.
+        is Error -> crash(thrown)
+        else -> byteArrayOf(2) + thrown.toString().toByteArray()
+    }
+}
+
+/** Packs a `#[whisker::data]` value. Used by generated code. */
+public class ModuleWriter {
+    private var bytes = ByteArray(256)
+    private var length = 0
+
+    public fun bool(value: Boolean) {
+        reserve(1)
+        bytes[length++] = if (value) 1 else 0
+    }
+
+    public fun text(value: String) {
+        val encoded = value.toByteArray()
+        reserve(4 + encoded.size)
+        for (shift in 0..24 step 8) bytes[length++] = (encoded.size ushr shift).toByte()
+        encoded.copyInto(bytes, length)
+        length += encoded.size
+    }
+
+    public inline fun <T : Any> optional(value: T?, write: (T) -> Unit) {
+        bool(value != null)
+        if (value != null) write(value)
+    }
+
+    public fun finish(): ByteArray = bytes.copyOf(length)
+
+    private fun reserve(count: Int) {
+        if (length + count > bytes.size) {
+            bytes = bytes.copyOf(maxOf(bytes.size * 2, length + count))
+        }
+    }
+}

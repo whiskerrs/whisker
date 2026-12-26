@@ -361,7 +361,7 @@ fn declarations(inputs: &IosInputs) -> Result<IosProjectIr> {
         &inputs.modules,
         inputs.host_sdk.as_deref().unwrap_or(&inputs.workspace_root),
         crate::modules::ModulePlatform::Ios,
-    ) {
+    )? {
         apple.files.insert(path, ProjectFile::Generated { entry });
     }
     for (path, entry) in &inputs.extra_files {

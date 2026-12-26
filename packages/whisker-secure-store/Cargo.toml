@@ -31,8 +31,11 @@ include = [
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
+android = { manifest = "build.gradle.kts", package = "rs.whisker.modules.securestore" }
 ios = { manifest = "Package.swift" }
 
 [dependencies]
 whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

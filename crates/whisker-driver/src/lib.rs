@@ -11,6 +11,8 @@ pub mod abi;
 #[doc(hidden)]
 pub mod ffi_module;
 #[doc(hidden)]
+pub mod ffi_object;
+#[doc(hidden)]
 pub mod ffi_runtime;
 mod value_codec;
 

@@ -147,3 +147,5 @@ bool whisker_view_dispatch_resource_event(
   (void)event;
   return true;
 }
+
+void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve) { (void)resolve; }

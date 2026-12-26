@@ -7,6 +7,8 @@ fn main() {
     println!("cargo:rerun-if-changed=bridge/include/whisker_mobile.h");
     println!("cargo:rerun-if-changed=bridge/include/whisker_android_jni.h");
     println!("cargo:rerun-if-changed=bridge/src/whisker_mobile_android.c");
+    println!("cargo:rerun-if-changed=bridge/src/whisker_module_android.c");
+    println!("cargo:rerun-if-changed=bridge/src/whisker_module_android.h");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         compile_android();
@@ -28,6 +30,7 @@ fn compile_android() {
     build.cargo_metadata(false);
     build
         .file(bridge_root().join("src/whisker_mobile_android.c"))
+        .file(bridge_root().join("src/whisker_module_android.c"))
         .include(bridge_root().join("include"))
         .flag_if_supported("-std=c11")
         .compile("whisker_mobile_bridge");

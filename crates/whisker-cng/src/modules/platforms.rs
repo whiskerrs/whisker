@@ -55,6 +55,8 @@ pub(super) struct PlatformDeclarationsRaw {
 pub(super) struct PlatformDeclarationRaw {
     pub kind: Option<String>,
     pub manifest: Option<String>,
+    /// Kotlin package of the classes behind a module contract. Android only.
+    pub package: Option<String>,
     pub sources: Option<String>,
 }
 
@@ -107,6 +109,8 @@ pub enum ResolvedPlatformImplementation {
 pub struct ResolvedNativeManifest {
     pub path: PathBuf,
     pub kind: NativeManifestKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kotlin_package: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -233,6 +237,11 @@ fn resolve_platform(
     let Some(raw) = raw else {
         return Ok(None);
     };
+    anyhow::ensure!(
+        raw.package.is_none() || (platform == ModulePlatform::Android && raw.manifest.is_some()),
+        "module `{package}` metadata.whisker.module.platforms.{}.package is only supported beside `manifest` for `android`",
+        platform.name(),
+    );
     if let Some(sources) = raw.sources.as_deref() {
         anyhow::ensure!(
             raw.kind.is_none() && raw.manifest.is_none(),
@@ -254,6 +263,7 @@ fn resolve_platform(
             manifest_dir,
             platform,
             path,
+            raw.package.as_deref(),
         )
         .map(Some),
         (Some(_), Some(_)) => Err(anyhow!(
@@ -299,6 +309,7 @@ fn resolve_platform_manifest(
     manifest_dir: &Path,
     platform: ModulePlatform,
     raw_path: &str,
+    kotlin_package: Option<&str>,
 ) -> Result<ResolvedPlatformImplementation> {
     if raw_path.trim().is_empty() {
         return Err(anyhow!(
@@ -321,6 +332,7 @@ fn resolve_platform_manifest(
             &path,
             "build.gradle.kts",
             NativeManifestKind::Gradle,
+            kotlin_package,
         ),
         ModulePlatform::Ios => resolve_native_manifest(
             package,
@@ -328,6 +340,7 @@ fn resolve_platform_manifest(
             &path,
             "Package.swift",
             NativeManifestKind::SwiftPm,
+            None,
         ),
         ModulePlatform::Macos
             if path.file_name().and_then(|name| name.to_str()) == Some("Package.swift") =>
@@ -338,6 +351,7 @@ fn resolve_platform_manifest(
                 &path,
                 "Package.swift",
                 NativeManifestKind::SwiftPm,
+                None,
             )
         }
         ModulePlatform::Web
@@ -355,6 +369,7 @@ fn resolve_native_manifest(
     path: &Path,
     expected_file_name: &str,
     kind: NativeManifestKind,
+    kotlin_package: Option<&str>,
 ) -> Result<ResolvedPlatformImplementation> {
     if path.file_name().and_then(|name| name.to_str()) != Some(expected_file_name) {
         return Err(anyhow!(
@@ -371,7 +386,11 @@ fn resolve_native_manifest(
         )
     })?;
     Ok(ResolvedPlatformImplementation::NativeManifest(
-        ResolvedNativeManifest { path, kind },
+        ResolvedNativeManifest {
+            path,
+            kind,
+            kotlin_package: kotlin_package.map(Into::into),
+        },
     ))
 }
 
@@ -473,6 +492,7 @@ pub(super) fn resolve_legacy_platforms(
                 ResolvedNativeManifest {
                     path: android_path,
                     kind: NativeManifestKind::Gradle,
+                    kotlin_package: None,
                 },
             )),
         ios: ios_path
@@ -481,6 +501,7 @@ pub(super) fn resolve_legacy_platforms(
                 ResolvedNativeManifest {
                     path: ios_path,
                     kind: NativeManifestKind::SwiftPm,
+                    kotlin_package: None,
                 },
             )),
         web: resolve_legacy_rust_host(
@@ -610,6 +631,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("whisker-cpp-sources-{}", std::process::id()));
         std::fs::create_dir_all(root.join("windows")).unwrap();
         let raw = PlatformDeclarationRaw {
+            package: None,
             kind: None,
             manifest: None,
             sources: Some("windows".into()),
@@ -649,6 +671,7 @@ mod tests {
     #[test]
     fn rejects_ambiguous_platform_declarations() {
         let raw = PlatformDeclarationRaw {
+            package: None,
             kind: Some("common".into()),
             manifest: Some("web/Cargo.toml".into()),
             sources: None,
@@ -674,6 +697,7 @@ mod tests {
             Path::new("/cargo/registry/whisker-map-1.2.3"),
             ModulePlatform::Web,
             "web/Cargo.toml",
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -697,6 +721,7 @@ mod tests {
                 Path::new("/cargo/registry/whisker-map-1.2.3"),
                 platform,
                 "desktop/Cargo.toml",
+                None,
             )
             .unwrap();
             assert!(matches!(

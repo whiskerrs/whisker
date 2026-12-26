@@ -40,8 +40,9 @@
 //!   and [`Fragment`]. The `render!` macro lowers each invocation into the
 //!   same public builder chain; [`ElementBuilder`] provides the
 //!   shared `style` / semantics / `on_<event>` methods.
-//! - **Platform bridges** — [`PlatformModule`] for
-//!   function-shaped native modules, [`ElementRef`]
+//! - **Platform bridges** — [`module`](macro@module) and
+//!   [`methods`](macro@methods) for objects implemented by the Host,
+//!   [`PlatformModule`] for function-shaped native modules, [`ElementRef`]
 //!   for imperative methods on mounted components, [`ElementHandle`]
 //!   et al for the typed return values.
 //! - **Typed control options** — see [`attrs`] for ScrollView options.
@@ -84,7 +85,21 @@ pub use whisker_runtime::view::Element;
 
 #[doc(hidden)]
 pub use whisker_macros::builtin_element;
-pub use whisker_macros::{WhiskerModule, component, compose, main, module_element, render};
+#[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
+pub use whisker_macros::test;
+pub use whisker_macros::{
+    WhiskerModule, component, compose, data, main, methods, module, module_element, render,
+};
+
+pub use whisker_runtime::module_object::{ModuleContext, ModuleError};
+
+/// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
+/// and [`data`](macro@crate::data) expansions.
+#[doc(hidden)]
+pub use whisker_runtime::module_object as __module;
+
+#[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
+pub mod test;
 
 /// A platform implementation contributed by a Whisker module package.
 ///
@@ -364,6 +379,7 @@ pub mod __main_runtime {
     target_os = "windows"
 ))]
 pub mod __driver_runtime {
+    pub use whisker_driver::ffi_object::set_module_resolver;
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
         dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,

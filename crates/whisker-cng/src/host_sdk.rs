@@ -156,7 +156,8 @@ mod tests {
         let root = tmp.join("whisker");
         checkout(&root);
         let files =
-            crate::ios_modules::module_files(&[], &root, crate::modules::ModulePlatform::Ios);
+            crate::ios_modules::module_files(&[], &root, crate::modules::ModulePlatform::Ios)
+                .unwrap();
         let manifest = files
             .iter()
             .find(|(path, _)| path.as_str() == "whisker_modules/Package.swift")

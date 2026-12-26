@@ -1,0 +1,518 @@
+//! Model of the annotated items of a module contract (`docs/module-contract.md`).
+//!
+//! The macros and the glue generator parse the same source through this
+//! module, so both derive the same names, method numbers and check value.
+
+use std::collections::BTreeMap;
+
+use syn::ext::IdentExt;
+use syn::spanned::Spanned;
+use syn::{
+    Error, Fields, FnArg, GenericArgument, Ident, ItemStruct, ItemTrait, Pat, PathArguments,
+    Result, ReturnType, TraitItem,
+};
+
+/// Changes whenever generated glue stops matching the Rust side it was written for.
+pub const GLUE_VERSION: u32 = 1;
+
+/// The boundary passes the object and the arguments in one fixed array of 16.
+const MAX_ARGUMENTS: usize = 15;
+
+const RESERVED: [&str; 4] = ["close", "shared", "end", "from_host"];
+
+/// A type that crosses the boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Unit,
+    Bool,
+    Str,
+    String,
+    Option(Box<Type>),
+    Data(Ident),
+}
+
+/// `#[whisker::data]`
+#[derive(Clone, Debug)]
+pub struct Data {
+    pub name: Ident,
+    pub fields: Vec<(Ident, Type)>,
+}
+
+/// `#[whisker::methods(Type)]`
+#[derive(Clone, Debug)]
+pub struct Methods {
+    pub object: Ident,
+    pub trait_name: Ident,
+    /// `new` comes first and the rest keep their source order.
+    pub methods: Vec<Method>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Method {
+    pub name: Ident,
+    pub arguments: Vec<(Ident, Type)>,
+    /// The value inside `Result` when `fallible`.
+    pub output: Type,
+    pub fallible: bool,
+}
+
+/// Host-side method numbers. Object methods start at [`FIRST_METHOD`].
+pub const CREATE: u32 = 0;
+pub const CLOSE: u32 = 1;
+pub const FIRST_METHOD: u32 = 2;
+
+impl Methods {
+    pub fn constructor(&self) -> &Method {
+        &self.methods[0]
+    }
+
+    /// Methods that take `&self`, with their numbers.
+    pub fn numbered(&self) -> impl Iterator<Item = (u32, &Method)> {
+        (FIRST_METHOD..).zip(&self.methods[1..])
+    }
+}
+
+pub fn parse_module(item: &ItemStruct) -> Result<Ident> {
+    no_generics(&item.generics)?;
+    if let Some(field) = item.fields.iter().next() {
+        return Err(Error::new(
+            field.span(),
+            "fields need `#[whisker::handlers]`, which is not implemented yet",
+        ));
+    }
+    Ok(item.ident.clone())
+}
+
+pub fn parse_data(item: &ItemStruct) -> Result<Data> {
+    no_generics(&item.generics)?;
+    let Fields::Named(fields) = &item.fields else {
+        return Err(Error::new(
+            item.ident.span(),
+            "`#[whisker::data]` needs named fields",
+        ));
+    };
+    let fields = fields
+        .named
+        .iter()
+        .map(|field| {
+            let ty = parse_type(&field.ty)?;
+            if contains(&ty, &Type::Str) || contains(&ty, &Type::Unit) {
+                return Err(Error::new(field.ty.span(), "a field cannot have this type"));
+            }
+            Ok((field.ident.clone().expect("named field"), ty))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Data {
+        name: item.ident.clone(),
+        fields,
+    })
+}
+
+pub fn parse_methods(object: Ident, item: &ItemTrait) -> Result<Methods> {
+    no_generics(&item.generics)?;
+    if let Some(bound) = item.supertraits.first() {
+        return Err(Error::new(bound.span(), "supertraits are not supported"));
+    }
+    let mut constructor = None;
+    let mut methods = Vec::new();
+    for item in &item.items {
+        let TraitItem::Fn(function) = item else {
+            return Err(Error::new(item.span(), "only methods are allowed here"));
+        };
+        let method = parse_method(function)?;
+        if method.name == "new" {
+            constructor = Some(method);
+        } else {
+            methods.push(method);
+        }
+    }
+    let constructor = constructor.ok_or_else(|| {
+        Error::new(
+            item.ident.span(),
+            "objects without `new` are not implemented yet",
+        )
+    })?;
+    methods.insert(0, constructor);
+    Ok(Methods {
+        object,
+        trait_name: item.ident.clone(),
+        methods,
+    })
+}
+
+fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
+    let signature = &function.sig;
+    let name = &signature.ident;
+    no_generics(&signature.generics)?;
+    if let Some(body) = &function.default {
+        return Err(Error::new(body.span(), "a method cannot have a body here"));
+    }
+    if let Some(token) = &signature.asyncness {
+        return Err(Error::new(
+            token.span(),
+            "`async` methods are not implemented yet",
+        ));
+    }
+    if let Some(token) = &signature.unsafety {
+        return Err(Error::new(token.span(), "a method cannot be `unsafe`"));
+    }
+    if RESERVED.contains(&name.unraw().to_string().as_str()) {
+        return Err(Error::new(
+            name.span(),
+            format!("`{name}` is reserved for every object"),
+        ));
+    }
+    let is_new = name == "new";
+    let mut inputs = signature.inputs.iter().peekable();
+    if let Some(FnArg::Receiver(receiver)) = inputs.peek() {
+        if is_new || receiver.reference.is_none() || receiver.mutability.is_some() {
+            return Err(Error::new(
+                receiver.span(),
+                "`new` takes no `self`, and every other method takes `&self`",
+            ));
+        }
+        inputs.next();
+    } else if !is_new {
+        return Err(Error::new(name.span(), "a method needs `&self`"));
+    }
+    let arguments = inputs
+        .map(|argument| {
+            let FnArg::Typed(argument) = argument else {
+                unreachable!("a receiver is always first");
+            };
+            let Pat::Ident(pattern) = &*argument.pat else {
+                return Err(Error::new(argument.pat.span(), "an argument needs a name"));
+            };
+            let ty = parse_type(&argument.ty)?;
+            if !matches!(ty, Type::Bool | Type::Str) {
+                return Err(Error::new(
+                    argument.ty.span(),
+                    "only `bool` and `&str` arguments are implemented so far",
+                ));
+            }
+            Ok((pattern.ident.clone(), ty))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if arguments.len() > MAX_ARGUMENTS {
+        return Err(Error::new(
+            name.span(),
+            format!("a method takes at most {MAX_ARGUMENTS} arguments"),
+        ));
+    }
+    let (output, fallible) = parse_output(name, &signature.output)?;
+    Ok(Method {
+        name: name.clone(),
+        arguments,
+        output,
+        fallible,
+    })
+}
+
+fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
+    let is_new = name == "new";
+    let missing = |span| {
+        Error::new(
+            span,
+            if is_new {
+                "`new` must return `Result<Self, ModuleError>`, because a platform may have no implementation"
+            } else {
+                "a method that returns a value must return `Result`, because the object can end at any time"
+            },
+        )
+    };
+    let ReturnType::Type(_, ty) = output else {
+        return if is_new {
+            Err(missing(name.span()))
+        } else {
+            Ok((Type::Unit, false))
+        };
+    };
+    let parsed = generic(ty);
+    let Some(("Result", [value, error])) = parsed
+        .as_ref()
+        .map(|(name, arguments)| (name.as_str(), &arguments[..]))
+    else {
+        return Err(missing(ty.span()));
+    };
+    if last_segment(error).is_none_or(|segment| segment != "ModuleError") {
+        return Err(Error::new(
+            error.span(),
+            "only `ModuleError` is implemented as an error so far",
+        ));
+    }
+    if is_new {
+        return match last_segment(value) {
+            Some(segment) if segment == "Self" => Ok((Type::Unit, true)),
+            _ => Err(missing(ty.span())),
+        };
+    }
+    let value_type = parse_type(value)?;
+    let supported = match &value_type {
+        Type::Unit | Type::Bool | Type::String | Type::Data(_) => true,
+        Type::Option(inner) => **inner == Type::String,
+        Type::Str => false,
+    };
+    if !supported {
+        return Err(Error::new(
+            value.span(),
+            "this return type is not implemented yet",
+        ));
+    }
+    Ok((value_type, true))
+}
+
+fn parse_type(ty: &syn::Type) -> Result<Type> {
+    match ty {
+        syn::Type::Tuple(tuple) if tuple.elems.is_empty() => return Ok(Type::Unit),
+        syn::Type::Reference(reference) if reference.mutability.is_none() => {
+            if last_segment(&reference.elem).is_some_and(|name| name == "str") {
+                return Ok(Type::Str);
+            }
+        }
+        _ => {}
+    }
+    if let Some((name, arguments)) = generic(ty)
+        && name == "Option"
+        && let [inner] = &arguments[..]
+    {
+        return Ok(Type::Option(Box::new(parse_type(inner)?)));
+    }
+    let Some(name) = plain_name(ty) else {
+        return Err(Error::new(
+            ty.span(),
+            "this type cannot cross the boundary, or is not implemented yet",
+        ));
+    };
+    match name.to_string().as_str() {
+        "bool" => Ok(Type::Bool),
+        "String" => Ok(Type::String),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Err(Error::new(
+            ty.span(),
+            "a contract has no unsigned integers. Use `i64`",
+        )),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" | "char"
+        | "WhiskerValue" => Err(Error::new(
+            ty.span(),
+            format!("`{name}` is not implemented yet"),
+        )),
+        _ => Ok(Type::Data(name)),
+    }
+}
+
+fn contains(ty: &Type, wanted: &Type) -> bool {
+    ty == wanted || matches!(ty, Type::Option(inner) if contains(inner, wanted))
+}
+
+fn no_generics(generics: &syn::Generics) -> Result<()> {
+    if generics.params.is_empty() && generics.where_clause.is_none() {
+        return Ok(());
+    }
+    Err(Error::new(
+        generics.span(),
+        "a module contract cannot be generic",
+    ))
+}
+
+fn plain_name(ty: &syn::Type) -> Option<Ident> {
+    match ty {
+        syn::Type::Path(path) if path.qself.is_none() => path.path.get_ident().cloned(),
+        _ => None,
+    }
+}
+
+fn last_segment(ty: &syn::Type) -> Option<&Ident> {
+    match ty {
+        syn::Type::Path(path) => path.path.segments.last().map(|segment| &segment.ident),
+        _ => None,
+    }
+}
+
+fn generic(ty: &syn::Type) -> Option<(String, Vec<syn::Type>)> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    let arguments = arguments
+        .args
+        .iter()
+        .map(|argument| match argument {
+            GenericArgument::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    Some((segment.ident.to_string(), arguments))
+}
+
+/// What the check value of an item is computed from, in order.
+///
+/// The compiler evaluates types through trait constants and the generator
+/// through the parsed source, so an alias or a shadowed name gives two values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Type(Type),
+}
+
+impl Data {
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts = vec![Part::Text(format!("data {}", self.name.unraw()))];
+        for (name, ty) in &self.fields {
+            parts.push(Part::Text(name.unraw().to_string()));
+            parts.push(Part::Type(ty.clone()));
+        }
+        parts
+    }
+}
+
+impl Methods {
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts = vec![Part::Text(format!(
+            "glue {GLUE_VERSION} object {}",
+            self.object.unraw()
+        ))];
+        for method in &self.methods {
+            parts.push(Part::Text(format!("fn {}", method.name.unraw())));
+            for (name, ty) in &method.arguments {
+                parts.push(Part::Text(name.unraw().to_string()));
+                parts.push(Part::Type(ty.clone()));
+            }
+            parts.push(Part::Text(
+                if method.fallible { "result" } else { "value" }.into(),
+            ));
+            parts.push(Part::Type(method.output.clone()));
+        }
+        parts
+    }
+}
+
+/// The check value the generator computes. `whisker::__module` has the same functions as `const fn`.
+pub fn check_value(
+    parts: &[Part],
+    data: &BTreeMap<String, Data>,
+) -> std::result::Result<u64, String> {
+    parts.iter().try_fold(HASH_START, |hash, part| match part {
+        Part::Text(text) => Ok(hash_text(hash, text)),
+        Part::Type(ty) => Ok(hash_number(hash, type_value(ty, data)?)),
+    })
+}
+
+fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u64, String> {
+    Ok(match ty {
+        Type::Unit => hash_text(HASH_START, "()"),
+        Type::Bool => hash_text(HASH_START, "bool"),
+        Type::Str => hash_text(HASH_START, "str"),
+        Type::String => hash_text(HASH_START, "String"),
+        Type::Option(inner) => {
+            hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
+        }
+        Type::Data(name) => {
+            let name = name.unraw().to_string();
+            let found = data
+                .get(&name)
+                .ok_or_else(|| format!("`{name}` has no `#[whisker::data]` in this crate"))?;
+            check_value(&found.parts(), data)?
+        }
+    })
+}
+
+const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn hash_bytes(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn hash_text(hash: u64, text: &str) -> u64 {
+    hash_number(hash_bytes(hash, text.as_bytes()), text.len() as u64)
+}
+
+fn hash_number(hash: u64, number: u64) -> u64 {
+    hash_bytes(hash, &number.to_le_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn methods(source: &str) -> Result<Methods> {
+        parse_methods(
+            syn::parse_str("Player").unwrap(),
+            &syn::parse_str(source).unwrap(),
+        )
+    }
+
+    fn message(source: &str) -> String {
+        methods(source).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn numbers_methods_after_new_in_source_order() {
+        let methods = methods(
+            "trait S { fn stop(&self); fn new(url: &str) -> Result<Self, ModuleError>;
+             fn title(&self) -> Result<Option<String>, whisker::ModuleError>; }",
+        )
+        .unwrap();
+        assert_eq!(methods.constructor().arguments[0].1, Type::Str);
+        let numbered: Vec<_> = methods
+            .numbered()
+            .map(|(number, method)| (number, method.name.to_string(), method.fallible))
+            .collect();
+        assert_eq!(
+            numbered,
+            [(2, "stop".into(), false), (3, "title".into(), true)]
+        );
+    }
+
+    #[test]
+    fn rejects_what_the_contract_forbids() {
+        let new = "fn new() -> Result<Self, ModuleError>;";
+        for (source, expected) in [
+            ("fn new();".to_owned(), "`new` must return `Result"),
+            (
+                format!("{new} fn on(&self) -> bool;"),
+                "must return `Result`",
+            ),
+            (format!("{new} fn close(&self);"), "reserved"),
+            (format!("{new} fn all();"), "needs `&self`"),
+            (format!("{new} fn set(&self, to: u32);"), "Use `i64`"),
+            (
+                format!("{new} fn set<T>(&self, to: T);"),
+                "cannot be generic",
+            ),
+            (
+                format!("{new} async fn load(&self);"),
+                "not implemented yet",
+            ),
+        ] {
+            let message = message(&format!("trait S {{ {source} }}"));
+            assert!(message.contains(expected), "{source}: {message}");
+        }
+    }
+
+    #[test]
+    fn check_value_follows_names_types_and_data() {
+        let value = |methods_source: &str, field: &str| {
+            let data =
+                parse_data(&syn::parse_str(&format!("struct Info {{ {field}: String }}")).unwrap())
+                    .unwrap();
+            check_value(
+                &methods(methods_source).unwrap().parts(),
+                &[("Info".to_owned(), data)].into(),
+            )
+            .unwrap()
+        };
+        let source = "trait S { fn new() -> Result<Self, ModuleError>; fn info(&self) -> Result<Info, ModuleError>; }";
+        let original = value(source, "title");
+        assert_eq!(original, value(&source.replace("; }", ";\n}"), "title"));
+        assert_ne!(original, value(source, "name"));
+        assert_ne!(original, value(&source.replace("info", "data"), "title"));
+        assert_ne!(
+            original,
+            value(&source.replace("<Info,", "<String,"), "title")
+        );
+    }
+}

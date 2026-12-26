@@ -38,72 +38,65 @@
 //!
 //! The returned directory is guaranteed to be a valid path but **may
 //! not exist yet** — create it with [`std::fs::create_dir_all`] before
-//! writing. All four are resolved once from the native module and
-//! cached for the process lifetime (an app's sandbox paths never move).
+//! writing. All four are resolved together on the first call and never
+//! change afterwards.
 //!
-//! ## Native source
-//!
-//! The matching platform module lives at
-//!
-//! - iOS: `packages/whisker-paths/ios/Sources/WhiskerPaths/PathsModule.swift`
-//!   (resolver: `Paths.swift`)
-//! - Android: `packages/whisker-paths/android/src/main/kotlin/rs/whisker/modules/paths/PathsModule.kt`
-//!   (resolver: `Paths.kt`)
+//! **Make the first call on the UI thread**, for example in the function
+//! marked with `#[whisker::main]`. It panics on any other thread. Later calls
+//! work everywhere.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use whisker::platform_module::{WhiskerModuleError, WhiskerValue};
+use whisker::ModuleError;
 
-/// The four resolved directories. Populated once via the native module.
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
 struct Directories {
-    cache: PathBuf,
-    document: PathBuf,
-    support: PathBuf,
-    temp: PathBuf,
+    cache: String,
+    document: String,
+    support: String,
+    temp: String,
+}
+
+#[whisker::module]
+struct Paths {}
+
+#[whisker::methods(Paths)]
+trait PathsSpec {
+    fn new() -> Result<Self, ModuleError>;
+    fn directories(&self) -> Result<Directories, ModuleError>;
+    fn set_excluded_from_backup(&self, path: &str, excluded: bool) -> Result<(), ModuleError>;
+}
+
+whisker::runtime_local! {
+    static PATHS: Result<Paths, ModuleError> = Paths::new();
+}
+
+fn paths() -> Result<Paths, ModuleError> {
+    PATHS.with(Clone::clone)
 }
 
 fn directories() -> &'static Directories {
-    static DIRS: OnceLock<Directories> = OnceLock::new();
-    DIRS.get_or_init(resolve)
+    static DIRECTORIES: OnceLock<Directories> = OnceLock::new();
+    DIRECTORIES.get_or_init(|| {
+        paths()
+            .and_then(|paths| paths.directories())
+            .unwrap_or_else(|error| {
+                eprintln!("whisker-paths: {error}; using a folder in std::env::temp_dir()");
+                temporary_directories()
+            })
+    })
 }
 
-fn resolve() -> Directories {
-    let result = whisker::PlatformModule::named("whisker-paths:WhiskerPaths")
-        .invoke("directories", Vec::new());
-
-    if let WhiskerValue::Map(map) = &result {
-        let get = |k: &str| match map.get(k) {
-            Some(WhiskerValue::String(s)) => Some(PathBuf::from(s)),
-            _ => None,
-        };
-        if let (Some(cache), Some(document), Some(support), Some(temp)) =
-            (get("cache"), get("document"), get("support"), get("temp"))
-        {
-            return Directories {
-                cache,
-                document,
-                support,
-                temp,
-            };
-        }
-    }
-
-    // The native module isn't registered (or returned an unexpected
-    // shape). Degrade to temp-based paths so file I/O keeps working, but
-    // warn — the app almost certainly forgot to add whisker-paths to its
-    // build.
-    eprintln!(
-        "whisker-paths: `WhiskerPaths.directories()` unavailable ({result:?}); \
-         falling back to std::env::temp_dir(). Ensure the whisker-paths native \
-         module is included in your app build."
-    );
+fn temporary_directories() -> Directories {
     let base = std::env::temp_dir().join("whisker-paths-fallback");
+    let path = |name| base.join(name).to_string_lossy().into_owned();
     Directories {
-        cache: base.join("cache"),
-        document: base.join("document"),
-        support: base.join("support"),
-        temp: base.join("temp"),
+        cache: path("cache"),
+        document: path("document"),
+        support: path("support"),
+        temp: path("temp"),
     }
 }
 
@@ -112,7 +105,7 @@ fn resolve() -> Directories {
 ///
 /// iOS: `NSCachesDirectory`. Android: `Context.getCacheDir()`.
 pub fn cache_dir() -> PathBuf {
-    directories().cache.clone()
+    PathBuf::from(&directories().cache)
 }
 
 /// Persistent user-document directory, included in device backups. Use
@@ -120,7 +113,7 @@ pub fn cache_dir() -> PathBuf {
 ///
 /// iOS: `NSDocumentDirectory`. Android: `Context.getFilesDir()`.
 pub fn document_dir() -> PathBuf {
-    directories().document.clone()
+    PathBuf::from(&directories().document)
 }
 
 /// Persistent application-support directory (non-user data), included
@@ -130,7 +123,7 @@ pub fn document_dir() -> PathBuf {
 /// iOS: `NSApplicationSupportDirectory`. Android: a `support`
 /// subdirectory of `Context.getFilesDir()`.
 pub fn support_dir() -> PathBuf {
-    directories().support.clone()
+    PathBuf::from(&directories().support)
 }
 
 /// Temporary directory, cleared aggressively by the OS. Use for
@@ -139,7 +132,7 @@ pub fn support_dir() -> PathBuf {
 /// iOS: `NSTemporaryDirectory()`. Android: a `tmp` subdirectory of
 /// `Context.getCacheDir()`.
 pub fn temp_dir() -> PathBuf {
-    directories().temp.clone()
+    PathBuf::from(&directories().temp)
 }
 
 /// Exclude (or re-include) a file or directory from device backup.
@@ -154,22 +147,73 @@ pub fn temp_dir() -> PathBuf {
 ///
 /// Best-effort: callers generally ignore the error (matching the
 /// platform behaviour of a directory that simply isn't excluded).
-pub fn set_excluded_from_backup(path: &Path, excluded: bool) -> Result<(), WhiskerModuleError> {
-    let result = whisker::PlatformModule::named("whisker-paths:WhiskerPaths").invoke(
-        "setExcludedFromBackup",
-        vec![
-            WhiskerValue::String(path.to_string_lossy().into_owned()),
-            WhiskerValue::Bool(excluded),
-        ],
-    );
-    match result {
-        WhiskerValue::Bool(true) => Ok(()),
-        WhiskerValue::Bool(false) => Err(WhiskerModuleError(
-            "WhiskerPaths::set_excluded_from_backup returned false".to_string(),
-        )),
-        WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
-        other => Err(WhiskerModuleError(format!(
-            "WhiskerPaths::set_excluded_from_backup expected Bool, got {other:?}"
-        ))),
+///
+/// Call it on the UI thread.
+pub fn set_excluded_from_backup(path: &Path, excluded: bool) -> Result<(), ModuleError> {
+    paths()?.set_excluded_from_backup(&path.to_string_lossy(), excluded)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use whisker::ModuleContext;
+    use whisker::runtime::reactive::Owner;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakePaths {
+        excluded: RefCell<Vec<(String, bool)>>,
+    }
+
+    impl PathsSpec for FakePaths {
+        fn new(_: ModuleContext<Paths>) -> Result<Self, ModuleError> {
+            Ok(Self::default())
+        }
+
+        fn directories(&self) -> Result<Directories, ModuleError> {
+            Ok(Directories {
+                cache: "/cache".into(),
+                document: "/document".into(),
+                support: "/support".into(),
+                temp: "/temp".into(),
+            })
+        }
+
+        fn set_excluded_from_backup(&self, path: &str, excluded: bool) -> Result<(), ModuleError> {
+            self.excluded.borrow_mut().push((path.into(), excluded));
+            Ok(())
+        }
+    }
+
+    #[whisker::test]
+    async fn resolves_once_and_answers_on_other_threads() {
+        let hosts = whisker::test::set_host::<Paths, FakePaths>();
+        assert_eq!(cache_dir(), Path::new("/cache"));
+        let elsewhere = std::thread::spawn(|| (document_dir(), support_dir(), temp_dir()));
+        assert_eq!(
+            elsewhere.join().unwrap(),
+            ("/document".into(), "/support".into(), "/temp".into())
+        );
+
+        set_excluded_from_backup(Path::new("/document/books"), true).unwrap();
+        let alive = hosts.alive();
+        assert_eq!(
+            *alive[0].excluded.borrow(),
+            [("/document/books".to_owned(), true)]
+        );
+    }
+
+    #[whisker::test]
+    async fn outlives_the_component_that_used_it_first() {
+        let hosts = whisker::test::set_host::<Paths, FakePaths>();
+        let exclude = || set_excluded_from_backup(Path::new("/document"), true);
+        let screen = Owner::new(None);
+        screen.with(exclude).unwrap();
+        screen.dispose();
+        whisker::test::settled().await;
+        exclude().unwrap();
+        assert_eq!(hosts.alive().len(), 1);
     }
 }

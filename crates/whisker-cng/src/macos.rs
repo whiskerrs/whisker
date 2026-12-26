@@ -61,6 +61,8 @@ pub struct MacosInputs {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MacosProjectInputs {
     pub project: MacosProjectIr,
+    /// Symbolic links to create beside the files, with the paths they point to.
+    pub links: BTreeMap<whisker_plugin::project::ProjectPath, PathBuf>,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
@@ -78,6 +80,10 @@ pub fn sync(out_dir: &Path, inputs: &MacosInputs) -> Result<bool> {
         out_dir,
         &MacosProjectInputs {
             project,
+            links: crate::ios_modules::module_links(
+                &inputs.modules,
+                crate::modules::ModulePlatform::Macos,
+            )?,
             project_name: inputs.app_name.clone(),
             app_crate_dir: Some(inputs.user_crate_path.clone()),
             cargo_selection: inputs.cargo_selection.clone(),
@@ -99,7 +105,13 @@ pub fn render_project(
 
 /// Preflight every output and copied input before replacing the managed tree.
 pub fn sync_project(out: &Path, inputs: &MacosProjectInputs) -> Result<bool> {
-    crate::ios::sync_files(out, inputs, render_project(inputs)?, &inputs.project_name)
+    crate::ios::sync_files(
+        out,
+        inputs,
+        render_project(inputs)?,
+        &inputs.links,
+        &inputs.project_name,
+    )
 }
 
 /// Resolves macOS fields from the declarative application config.

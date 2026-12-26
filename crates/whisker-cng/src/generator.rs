@@ -287,8 +287,10 @@ fn sync_android(
         project.application == ":app" && project.modules[":app"].directory.as_str() == "app",
         "Whisker Android build driver requires primary module :app at app; additional modules may use other paths"
     );
+    let mut project = *project;
+    crate::android::add_module_glue(&mut project, &graph.modules)?;
     let inputs = crate::android::AndroidProjectInputs {
-        project: *project,
+        project,
         app_crate_dir: Some(crate_dir.to_path_buf()),
         cargo_selection: selection.clone(),
         template_version,
@@ -420,6 +422,10 @@ fn sync_ios(
         &gen_dir,
         &crate::ios::IosProjectInputs {
             project,
+            links: crate::ios_modules::module_links(
+                &graph.modules,
+                crate::modules::ModulePlatform::Ios,
+            )?,
             project_name,
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
@@ -515,6 +521,10 @@ fn sync_macos(
         &gen_dir,
         &crate::macos::MacosProjectInputs {
             project,
+            links: crate::ios_modules::module_links(
+                &graph.modules,
+                crate::modules::ModulePlatform::Macos,
+            )?,
             project_name,
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
@@ -1030,6 +1040,7 @@ mod tests {
                 "git+https://github.com/whiskerrs/whisker?branch=next#1dc9ebcdbaba82ec",
             ),
             registry_version: None,
+            lib_source: None,
         };
         let dependencies = crate::rust_element_module_dependencies(&rust_element_modules(
             &git_graph(vec![module]),
