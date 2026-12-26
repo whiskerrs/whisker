@@ -350,7 +350,7 @@ fn whisker_rs(v: &Vars) -> String {
         app.ios(|i| {{
             i.bundle_id("{bundle_id}")
                 .scheme("{display}")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         }});
     }});
 }}
@@ -653,6 +653,7 @@ mod tests {
         assert!(whisker_rs.contains(".background(\"#FFFFFF\")"));
         assert!(whisker_rs.contains("fn main()"));
         assert!(whisker_rs.contains("whisker_cng::run(|app|"));
+        assert!(whisker_rs.contains(".deployment_target(\"15.0\")"));
 
         let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
         // Sanity-check the load-bearing entries — losing either of

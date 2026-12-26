@@ -17,7 +17,7 @@ fn main() {
         app.ios(|i| {
             i.bundle_id("rs.whisker.router.example")
                 .scheme("WhiskerRouterExample")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         });
     });
 }

@@ -20,7 +20,7 @@ fn main() {
         app.ios(|i| {
             i.bundle_id("rs.whisker.inputexample")
                 .scheme("WhiskerInputExample")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         });
     });
 }
