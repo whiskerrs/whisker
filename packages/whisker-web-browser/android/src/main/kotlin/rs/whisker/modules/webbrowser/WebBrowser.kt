@@ -3,10 +3,13 @@ package rs.whisker.modules.webbrowser
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.util.Consumer
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -16,8 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import rs.whisker.module.ModuleContext
 import rs.whisker.module.ModuleError
-import rs.whisker.runtime.DeepLinkListener
-import rs.whisker.runtime.WhiskerAppContext
 
 /**
  * On some devices the redirect's `onNewIntent` comes after `onResume`, so a
@@ -48,12 +49,18 @@ class WebBrowser(private val context: ModuleContext) : WebBrowserSpec() {
         if (!AuthRedirectPolicy.isValidRedirect(redirectUrl)) {
             throw ModuleError.Host("invalid redirect URL: $redirectUrl")
         }
-        val activity = activity()
+        val activity = activity() as? ComponentActivity
+            ?: throw ModuleError.Host("a login needs a ComponentActivity")
         val response = CompletableDeferred<String?>()
-        val listener = DeepLinkListener { received ->
-            if (AuthRedirectPolicy.matches(redirectUrl, received)) response.complete(received)
+        val listener = Consumer<Intent> { intent ->
+            val received = intent.dataString
+            if (intent.action == Intent.ACTION_VIEW && received != null &&
+                AuthRedirectPolicy.matches(redirectUrl, received)
+            ) {
+                response.complete(received)
+            }
         }
-        WhiskerAppContext.addDeepLinkListener(listener)
+        activity.addOnNewIntentListener(listener)
         try {
             return coroutineScope {
                 launchCustomTab(activity, url)
@@ -65,7 +72,7 @@ class WebBrowser(private val context: ModuleContext) : WebBrowserSpec() {
                 response.await().also { cancelled.cancel() }
             }
         } finally {
-            WhiskerAppContext.removeDeepLinkListener(listener)
+            activity.removeOnNewIntentListener(listener)
         }
     }
 

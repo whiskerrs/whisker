@@ -189,8 +189,7 @@ that is read often, a signal field avoids the `?`.
 
 ### Keeping one per app
 
-The contract has no annotation for objects that exist once, such as haptics or
-incoming URLs. **Put an ordinary object in `runtime_local!`.**
+The contract has no annotation for objects that exist once, such as haptics. **Put an ordinary object in `runtime_local!`.**
 
 ```rust
 #[whisker::module]
@@ -274,7 +273,7 @@ pub fn safe_area_insets() -> ReadSignal<SafeAreaInsets> { INSETS.with(|insets| *
 | While anything uses it | `Shared` | A photo handed to the next page |
 | While the window exists | `window_local!` | Safe area, keyboard height |
 | As long as the process, without a window | `runtime_local!` | A `Player` that continues in the background |
-| From before Rust starts | Kotlin `object`, Swift `static let` | Push token, launch URL |
+| From before Rust starts | Kotlin `object`, Swift `static let` | Push token |
 | After the process ends | A file or other storage | Playback position |
 
 ### `Shared`
@@ -980,7 +979,7 @@ do not depend on `gtk4` themselves.
 | Situation | Used for |
 |---|---|
 | [Handlers called before the app runs](#handlers-called-before-the-app-runs) | Background push, jobs |
-| [Platform events](#platform-events) | URLs, push tokens |
+| [Platform events](#platform-events) | Push tokens |
 | [Opening another screen and waiting](#opening-another-screen-and-waiting) | Photo picker, permissions |
 | [Children laid out by the Host](#children-laid-out-by-the-host) | Platform tabs and sheets |
 | [Pointing at another View](#pointing-at-another-view) | Saving an image, anchoring a share sheet |
@@ -1056,48 +1055,48 @@ A class that extends `AppEvents` is **separate from objects and exists only on t
 Host**. It is not paired with a Rust `struct` and exists once per process. Module
 authors write it; app developers never see it.
 
-```kotlin
+```swift
 // Receives events and keeps state for the life of the process.
-object LinkStore : AppEvents() {
-    private val urls = ArrayDeque<String>()
-    private val open = mutableSetOf<Links>()
+final class PushStore: AppEvents {
+    static let shared = PushStore()
+    private(set) var token: Data?
+    private var open: [Push] = []
 
-    override fun onUrl(url: String) { urls += url; open.forEach { it.onUrlsArrived() } }
-    fun take(): List<String> = urls.toList().also { urls.clear() }
-    fun add(links: Links) { open += links }
-    fun remove(links: Links) { open -= links }
+    // UIApplicationDelegate methods are written as they are.
+    func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        self.token = token
+        open.forEach { $0.onTokenChanged() }
+    }
+    func add(_ push: Push) { open.append(push) }
+    func remove(_ push: Push) { open.removeAll { $0 === push } }
 }
 
-// The ordinary object paired with Links in Rust.
-class Links(context: ModuleContext) : LinksSpec() {
-    init { LinkStore.add(this); onUrlsArrived() }
-    override fun takeUrls(): List<String> = LinkStore.take()
-    override fun close() = LinkStore.remove(this)
+// The ordinary object paired with Push in Rust.
+final class Push: PushSpec {
+    init(context: ModuleContext) { super.init(); PushStore.shared.add(self); onTokenChanged() }
+    func token() -> String? { PushStore.shared.token?.base64EncodedString() }
+    func close() { PushStore.shared.remove(self) }
 }
 ```
 
 ```rust
-#[whisker::methods(Links)]
-pub trait LinksSpec {
+#[whisker::methods(Push)]
+pub trait PushSpec {
     fn new() -> Result<Self, ModuleError>;
-    fn take_urls(&self) -> Result<Vec<String>, ModuleError>;
+    fn token(&self) -> Result<Option<String>, ModuleError>;
 }
 
 #[whisker::handlers]
-impl Links {
-    fn on_urls_arrived(&self) {
-        if let Ok(urls) = self.take_urls() { self.opened.update(|opened| opened.extend(urls)); }
+impl Push {
+    fn on_token_changed(&self) {
+        if let Ok(token) = self.token() { self.current.set(token); }
     }
 }
 ```
 
-```swift
-final class LinkStore: AppEvents {
-    static let shared = LinkStore()
-
-    override func onUrl(_ url: URL) { … }
-    // UIApplicationDelegate methods are written as they are.
-    func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) { … }
+```kotlin
+object OldLoginEvents : AppEvents() {
+    override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) { … }
 }
 ```
 
@@ -1106,17 +1105,28 @@ missing Kotlin `object` or Swift `shared` is a compile error.
 
 ### Available events
 
-**Whisker forwards events under the platform's own names.** It adds only `onUrl`
-and the [questions a view controller is asked](#places-that-exist-once). A class
-implements only what it needs.
+**Whisker forwards events under the platform's own names and arguments,** one
+function for each platform method. It does not combine events or give them names of
+its own. It forwards an event only when both are true:
+
+1. **It reaches one place in the app, and a module cannot receive it by itself.**
+2. A module uses it.
 
 | Platform | Available |
 |---|---|
-| Android | Functions matching `Activity` methods: before (`super.onCreate`) and after creation, destruction, foreground and background, `onNewIntent`, `onActivityResult`, configuration changes, picture-in-picture |
-| iOS | `UIApplicationDelegate`, `UIWindowSceneDelegate`, and `UNUserNotificationCenterDelegate` methods, and the questions a view controller is asked |
+| Android | `Activity` methods: before `super.onCreate`, and `onActivityResult` |
+| iOS | `UIApplicationDelegate`, `UIWindowSceneDelegate`, and `UNUserNotificationCenterDelegate` methods, and the [questions a view controller is asked](#places-that-exist-once) |
 | macOS | `NSApplicationDelegate` and `UNUserNotificationCenterDelegate` methods |
-| Windows, Linux | `on_url` only. A module registers for anything else itself |
-| Web | None. `location` is always readable, and a module can register for events itself |
+| Web, Windows, Linux | None |
+
+Everything else a module registers for itself. Examples are `NotificationCenter` on
+iOS and macOS, and `BroadcastReceiver`, `ActivityLifecycleCallbacks`, and
+`ComponentActivity.addOnNewIntentListener` on Android.
+
+**There is no common event for an opened URL.** The platforms agree only on the
+text. A file comes with a permission that differs between them, and an app with
+several windows has to know which one received it. A module for links reads each
+platform's own events and offers one API in Rust.
 
 **A completion the platform waits for** (a silent push, a background transfer) is
 reported once, after every receiver has completed, or immediately if there is
@@ -1176,8 +1186,7 @@ with one are assigned as follows:
 | Handled by | Methods |
 |---|---|
 | Whisker | On macOS, whether to quit (`applicationShouldTerminate`), whether to quit after the last window closes, and a Dock click (`applicationShouldHandleReopen`). These are not forwarded; the app decides through [windows](#apps-without-a-window) |
-| `onUrl` | URLs, Universal Links, and associated files, as `file://` URLs |
-| Every module | iOS launch completion. Whisker returns the answer |
+| Every module | iOS launch completion, opening a URL, and continuing an activity. Whisker returns `true` if any module did |
 | At most one module | Everything else, such as the macOS Dock menu (`applicationDockMenu`) and printing |
 
 ### The macOS main menu
@@ -1195,39 +1204,25 @@ the chosen one. Item shortcuts use the
 
 ### Windows and Linux
 
-Modules are Rust here, and `AppEvents` is a `trait`.
-
-```rust
-pub struct LinkStore;
-
-impl AppEvents for LinkStore {
-    fn on_url(url: &str) { … }
-}
-```
+There is no `AppEvents` here, because a module can register for what the platform
+sends.
 
 Opening a URL on these platforms normally starts another process. **By default an
-app therefore runs once:** a second process passes its URL to the first and exits.
-The URL arrives at `on_url`, and the launch at `app::on_reopen`. A plugin
-registers the URL scheme with the platform.
+app therefore runs once:** a second process passes its arguments to the first and
+exits. The launch arrives at `app::on_reopen`. How a module reads the arguments is
+not decided yet. A plugin registers the URL scheme with the platform.
 
 ### Receiving events
 
-- **An event that happens once, such as a URL or a tap on a push, is kept on the
-  Host, and Rust fetches it with a method.** The handler only reports that
-  something arrived. If the notification carried the content, it would be lost when
+- **An event that happens once, such as a tap on a push, is kept on the Host, and
+  Rust fetches it with a method.** The handler only reports that something arrived. If the notification carried the content, it would be lost when
   no object exists, and received twice when two do.
 - State that can be sent again, such as keyboard height, may be passed in the
   handler. The constructor sends the current value.
-- If each component creates its own `Links`, it is undefined which one takes the
-  URL. In `runtime_local!` there is one, and every window sees it. Events for a
+- If each component creates its own object, it is undefined which one takes the
+  event. In `runtime_local!` there is one, and every window sees it. Events for a
   specific window belong to a per-window object.
 - The author locks state that other threads also touch.
-- Whisker sends launch URLs, URLs opened while running, and Universal Links on iOS
-  all to `onUrl`.
-- On Android, `onUrl` receives only URLs that match an `intent-filter` the app
-  declares. The Intent in `onNewIntent` is unchecked.
-- **Events a module can register for itself are not forwarded,** such as those
-  from `NotificationCenter` on iOS and `BroadcastReceiver` on Android.
 - Something Rust never calls, such as a splash screen, can consist of this class
   alone.
 
@@ -1250,9 +1245,9 @@ app, so **the app passes the events itself.**
 
 ```kotlin
 // The existing app's Activity
-override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    WhiskerApp.onNewIntent(this, intent)
+override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    WhiskerApp.onActivityResult(this, requestCode, resultCode, data)
 }
 ```
 
@@ -1601,7 +1596,7 @@ ios = { manifest = "ios/Package.swift", app_extension = true }
 | Per-process state on the Host | Exists separately from the app's. Nothing in memory is shared |
 | Exchanging data with the app | Through an App Group container, configured by a plugin |
 | `ModuleContext` | Has no window or view controller |
-| Platform events | Launch, URLs, and push tokens do not arrive |
+| Platform events | Launch and push tokens do not arrive |
 | Views | Cannot be used. Widgets display only SwiftUI |
 
 An Android Service runs in the app's process by default and needs no mark.
