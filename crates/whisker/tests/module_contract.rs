@@ -1,16 +1,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use futures_channel::oneshot;
 use whisker::{ModuleContext, ModuleError, Owner, RwSignal, effect};
 use whisker_macro_syntax::contract;
 
 const SOURCE: &str = include_str!("module_contract/notes.rs");
 #[path = "module_contract/notes.rs"]
 mod notes;
-use notes::{Note, Notes, NotesSpec, Order};
+use notes::{Format, Note, Notes, NotesSpec, Order};
 
 struct FakeNotes {
     folder: String,
+    answers: RefCell<Vec<oneshot::Sender<bool>>>,
     calls: RefCell<Vec<String>>,
     order: Cell<Order>,
 }
@@ -26,6 +28,7 @@ impl NotesSpec for FakeNotes {
         }
         Ok(Self {
             folder: folder.into(),
+            answers: RefCell::default(),
             calls: RefCell::default(),
             order: Cell::new(Order::Newest),
         })
@@ -53,6 +56,21 @@ impl NotesSpec for FakeNotes {
 
     fn order(&self) -> Result<Order, ModuleError> {
         Ok(self.order.get())
+    }
+
+    async fn load(&self, name: &str, order: Order, _: Format) -> Result<Note, ModuleError> {
+        self.calls.borrow_mut().push(format!("load {name}"));
+        let (sender, receiver) = oneshot::channel();
+        self.answers.borrow_mut().push(sender);
+        let pinned = receiver.await.map_err(|_| ModuleError::Host {
+            message: "no answer".into(),
+        })?;
+        self.order.set(order);
+        Ok(Note {
+            title: name.into(),
+            body: Some(self.folder.clone()),
+            pinned,
+        })
     }
 }
 
@@ -86,6 +104,52 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     assert_eq!(copy.read("known"), Err(ModuleError::Detached));
     assert!(fakes.alive().is_empty());
     assert_eq!(DROPPED.get(), 1);
+}
+
+#[whisker::test]
+async fn an_async_method_starts_when_it_is_awaited_and_outlives_close() {
+    DROPPED.set(0);
+    let fakes = whisker::test::set_host::<Notes, FakeNotes>();
+    let notes = Notes::new("inbox", false).unwrap();
+    let fake = fakes.alive().remove(0);
+    let call = notes.load("first", Order::Title, Format::Plain);
+    assert!(fake.calls.borrow().is_empty());
+    let task = whisker::task::spawn_local(async move {
+        notes.load("second", Order::Title, Format::Plain).await
+    });
+    drop(call);
+    whisker::test::settled().await;
+    assert_eq!(*fake.calls.borrow(), ["load second"]);
+
+    let answer = fake.answers.borrow_mut().remove(0);
+    drop(fake);
+    notes.close();
+    assert_eq!(DROPPED.get(), 0);
+    answer.send(true).unwrap();
+    let note = task.await.unwrap().unwrap();
+    assert_eq!((note.title.as_str(), note.pinned), ("second", true));
+    assert_eq!(DROPPED.get(), 1);
+    assert_eq!(
+        notes.load("third", Order::Title, Format::Plain).await,
+        Err(ModuleError::Detached)
+    );
+}
+
+#[whisker::test]
+async fn aborting_a_task_drops_the_async_method() {
+    let fakes = whisker::test::set_host::<Notes, FakeNotes>();
+    let notes = Notes::new("inbox", false).unwrap();
+    let task =
+        whisker::task::spawn_local(
+            async move { notes.load("a", Order::Title, Format::Plain).await },
+        );
+    whisker::test::settled().await;
+    let fake = fakes.alive().remove(0);
+    let answer = fake.answers.borrow_mut().remove(0);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(answer.is_canceled());
+    assert_eq!(notes.order(), Ok(Order::Newest));
 }
 
 #[whisker::test]

@@ -44,6 +44,7 @@ internal object MobileAbi {
     const val MODULE_ANSWER_BYTES: Int = 0
     const val MODULE_ANSWER_UTF8: Int = 1
     const val MODULE_ANSWER_UTF16: Int = 2
+    const val MODULE_ANSWER_NONE: Int = 3
     const val APPLY_ACCEPTED: Int = 0
     const val APPLY_NEED_SNAPSHOT: Int = 1
     const val APPLY_REJECTED: Int = 2

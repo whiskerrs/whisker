@@ -64,6 +64,7 @@ name = "module_contract"
 required-features = ["test-util"]
 
 [dev-dependencies]
+futures-channel = "0.3"
 whisker-macro-syntax = { workspace = true }
 syn = "2"
 trybuild = "1"

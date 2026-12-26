@@ -44,6 +44,8 @@ pub const MODULE_ARGUMENT_TEXT: u32 = 2;
 pub const MODULE_ANSWER_BYTES: u32 = 0;
 pub const MODULE_ANSWER_UTF8: u32 = 1;
 pub const MODULE_ANSWER_UTF16: u32 = 2;
+/// Only for `whisker_module_finish`: the answer is the integer, or there is none.
+pub const MODULE_ANSWER_NONE: u32 = 3;
 
 pub const APPLY_ACCEPTED: u8 = 0;
 pub const APPLY_NEED_SNAPSHOT: u8 = 1;
@@ -730,6 +732,16 @@ unsafe extern "C" {
     ) -> bool;
     /// Must run before the first `whisker_view_create`. Later calls do nothing.
     pub fn whisker_module_set_resolver(resolve: ResolveModuleCallback);
+    /// Gives an `async` call its result. Runs on the UI thread. `data` holds `count` units of a
+    /// `MODULE_ANSWER_*` kind and is borrowed. A failure is an encoded error, as in an answer.
+    pub fn whisker_module_finish(
+        call: i64,
+        failed: bool,
+        integer: i64,
+        kind: u32,
+        data: *const c_void,
+        count: usize,
+    );
 }
 
 #[cfg(test)]

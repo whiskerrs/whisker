@@ -1,7 +1,9 @@
 //! Calls from Rust to the TypeScript classes of modules.
 
 use wasm_bindgen::prelude::*;
-use whisker::__module::{Answer, Argument, ModuleError, NativeClass, set_native_resolver};
+use whisker::__module::{
+    Answer, Argument, ModuleError, NativeClass, finish, set_host_spawner, set_native_resolver,
+};
 
 #[wasm_bindgen]
 extern "C" {
@@ -12,7 +14,7 @@ extern "C" {
     static MODULES: Option<Modules>;
 
     #[wasm_bindgen(method)]
-    fn connect(this: &Modules, memory: &JsValue);
+    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue);
 
     /// The class's number, or -1.
     #[wasm_bindgen(method)]
@@ -40,15 +42,29 @@ const MAX_ARGUMENTS: usize = 16;
 
 /// Lets modules reach the classes the page loaded before the application.
 pub(crate) fn install() {
+    connect();
+    set_host_spawner(wasm_bindgen_futures::spawn_local);
     set_native_resolver(|name| {
-        let class = with_modules(|modules| {
-            modules.connect(&wasm_bindgen::memory());
-            modules.find(name)
-        })
-        .filter(|class| *class >= 0)?;
+        let class = with_modules(|modules| modules.find(name)).filter(|class| *class >= 0)?;
         // The runtime resolves each class once and keeps it for the process.
         Some(Box::leak(Box::new(JsClass(class))))
     });
+}
+
+fn connect() {
+    let finish = Closure::<dyn Fn(f64, bool, JsValue)>::new(|call, failed, value: JsValue| {
+        let result = if failed {
+            Err(ModuleError::Host {
+                message: value.as_string().unwrap_or_default(),
+            })
+        } else {
+            Ok(decode(&value))
+        };
+        finish(call as i64, result);
+    });
+    // The page calls it for as long as it lives.
+    let finish = finish.into_js_value();
+    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish));
 }
 
 fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
@@ -84,6 +100,7 @@ fn encode(argument: &Argument<'_>) -> Words {
         // The slot. JavaScript never holds an object longer than Rust does.
         Argument::Object(id) => [id.number() as u32, 0],
         Argument::Bool(value) => [u32::from(*value), 0],
+        Argument::Call(number) => [*number as u32, (*number >> 32) as u32],
         Argument::Case(position) => [*position, 0],
         Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
     }

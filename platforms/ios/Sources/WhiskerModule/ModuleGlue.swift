@@ -21,6 +21,12 @@ public enum ModuleGlue {
     // Slots of the ids Rust hands out, which carry a generation in the upper half.
     fileprivate static var objects: [(id: Int64, object: ModuleObject?)] = []
 
+    fileprivate static var calls: [Int64: Task<Void, Never>] = [:]
+    fileprivate static var finish: Finish = { _, _, _, _, _, _ in }
+
+    /// `whisker_module_finish`
+    public typealias Finish = (Int64, Bool, Int64, UInt32, UnsafeRawPointer?, Int) -> Void
+
     public static let context = ModuleContext()
 
     public static func register(_ name: String, check: UInt64, call: @escaping Call) {
@@ -28,7 +34,11 @@ public enum ModuleGlue {
     }
 
     /// Lets Rust find the registered classes. Runs before the first runtime is created.
-    public static func connect(_ install: (WhiskerMobileResolveModuleCallback) -> Void) {
+    public static func connect(
+        _ install: (WhiskerMobileResolveModuleCallback) -> Void,
+        finish: @escaping Finish
+    ) {
+        self.finish = finish
         whisker_module_guard_set_body { data, method, arguments, _, answer in
             let glue = Unmanaged<Class>.fromOpaque(data!).takeUnretainedValue()
             let call = ModuleCall(
@@ -85,11 +95,40 @@ public struct ModuleCall {
         return unsafeDowncast(entry.object!, to: T.self)
     }
 
-    public func detach<T: ModuleObject>(_ type: T.Type) -> T {
+    /// Ends the object. `close` runs once its `async` methods have finished.
+    public func end<T: ModuleObject>(_ type: T.Type, _ close: @escaping (T) -> Void) {
         let ended = object(type)
         ModuleGlue.objects[slot] = (0, nil)
-        return ended
+        if ended.running == 0 { close(ended) } else { ended.close = { [unowned ended] in close(ended) } }
     }
+
+    /// Runs an `async` method after the current Rust work. `index` is the argument with its number.
+    public func start<T: ModuleObject>(
+        _ type: T.Type,
+        _ index: Int,
+        _ body: @escaping @MainActor (T) async throws -> ModuleResult
+    ) {
+        let target = object(type)
+        let number = arguments[index].integer
+        target.running += 1
+        ModuleGlue.calls[number] = Task { @MainActor in
+            do {
+                try Task.checkCancellation()
+                try await body(target).send(to: number)
+            } catch {
+                encode(error).withUnsafeBytes {
+                    ModuleGlue.finish(
+                        number, true, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), $0.baseAddress, $0.count)
+                }
+            }
+            ModuleGlue.calls[number] = nil
+            target.running -= 1
+            if target.running == 0 { target.close?() }
+        }
+    }
+
+    /// Cancels the `async` call whose number is argument 1.
+    public func cancel() { ModuleGlue.calls[arguments[1].integer]?.cancel() }
 
     public func answer(_ value: Bool) { answer.pointee.integer = value ? 1 : 0 }
 
@@ -102,23 +141,52 @@ public struct ModuleCall {
         writer.bytes.withUnsafeBytes { fill(WHISKER_MODULE_ANSWER_BYTES, $0) }
     }
 
-    /// One byte for the case of `ModuleError`, then the message.
     fileprivate func fail(_ error: Error) {
-        var bytes: [UInt8]
-        switch error as? ModuleError {
-        case .unavailable: bytes = [0]
-        case .detached: bytes = [1]
-        case .host(let message): bytes = [2] + message.utf8
-        case nil: bytes = [2] + String(describing: error).utf8
-        }
         answer.pointee.failed = true
-        bytes.withUnsafeBytes { fill(WHISKER_MODULE_ANSWER_BYTES, $0) }
+        encode(error).withUnsafeBytes { fill(WHISKER_MODULE_ANSWER_BYTES, $0) }
     }
 
     private func fill(_ kind: Int32, _ bytes: UnsafeRawBufferPointer) {
         let into = answer.pointee.reserve(answer.pointee.data, UInt32(kind), bytes.count)
         if let start = bytes.baseAddress, bytes.count > 0 {
             into?.copyMemory(from: start, byteCount: bytes.count)
+        }
+    }
+}
+
+/// One byte for the case of `ModuleError`, then the message.
+private func encode(_ error: Error) -> [UInt8] {
+    switch error as? ModuleError {
+    case .unavailable: return [0]
+    case .detached: return [1]
+    case .host(let message): return [2] + message.utf8
+    case nil: return [2] + String(describing: error).utf8
+    }
+}
+
+/// What an `async` method returned. Used by generated code.
+public enum ModuleResult {
+    case done
+    case bool(Bool)
+    case text(String?)
+    case data(ModuleWriter)
+
+    fileprivate func send(to call: Int64) {
+        switch self {
+        case .done, .text(nil):
+            ModuleGlue.finish(call, false, 0, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
+        case .bool(let value):
+            ModuleGlue.finish(call, false, value ? 1 : 0, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
+        case .text(.some(var value)):
+            value.withUTF8 {
+                ModuleGlue.finish(
+                    call, false, 0, UInt32(WHISKER_MODULE_ANSWER_UTF8), $0.baseAddress, $0.count)
+            }
+        case .data(let writer):
+            writer.bytes.withUnsafeBytes {
+                ModuleGlue.finish(
+                    call, false, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), $0.baseAddress, $0.count)
+            }
         }
     }
 }

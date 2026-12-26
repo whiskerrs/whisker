@@ -4,9 +4,10 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use whisker_driver_sys::{
-    CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_UTF8, MODULE_ANSWER_UTF16,
-    MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MobileModuleAnswer,
-    MobileModuleArgument, MobileModuleClass, ResolveModuleCallback, WhiskerStringRef,
+    CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_NONE, MODULE_ANSWER_UTF8,
+    MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT,
+    MobileModuleAnswer, MobileModuleArgument, MobileModuleClass, ResolveModuleCallback,
+    WhiskerStringRef,
 };
 use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
 
@@ -66,25 +67,33 @@ impl NativeClass for Glue {
             arguments.len(),
             &mut answer,
         );
-        if answer.failed {
-            return Err(decode_error(&received.units8));
-        }
-        let mut result = Answer {
-            integer: answer.integer,
-            ..Answer::default()
-        };
-        match received.kind {
-            Some(MODULE_ANSWER_BYTES) => result.bytes = received.units8,
-            Some(MODULE_ANSWER_UTF8) => {
-                result.text = Some(String::from_utf8_lossy(&received.units8).into_owned());
-            }
-            Some(MODULE_ANSWER_UTF16) => {
-                result.text = Some(String::from_utf16_lossy(&received.units16));
-            }
-            _ => {}
-        }
-        Ok(result)
+        received.decode(answer.failed, answer.integer)
     }
+}
+
+/// Gives an `async` call its result, on the UI thread.
+///
+/// # Safety
+///
+/// `data` holds `count` units of `kind`, aligned for it.
+pub unsafe fn finish_module_call(
+    call: i64,
+    failed: bool,
+    integer: i64,
+    kind: u32,
+    data: *const c_void,
+    count: usize,
+) {
+    let mut received = Received::default();
+    if kind != MODULE_ANSWER_NONE {
+        let into = reserve((&raw mut received).cast(), kind, count);
+        let size = if kind == MODULE_ANSWER_UTF16 { 2 } else { 1 };
+        if count > 0 {
+            // SAFETY: both sides hold `count` units of this size.
+            unsafe { into.copy_from_nonoverlapping(data, count * size) };
+        }
+    }
+    whisker_runtime::module_object::finish(call, received.decode(failed, integer));
 }
 
 const EMPTY: MobileModuleArgument = MobileModuleArgument {
@@ -102,9 +111,13 @@ fn encode(argument: &Argument<'_>) -> MobileModuleArgument {
             integer: id.number(),
             ..EMPTY
         },
-        // The glue reads a position the way it reads an object's id.
+        // The glue reads these the way it reads an object's id.
         Argument::Case(position) => MobileModuleArgument {
             integer: i64::from(*position),
+            ..EMPTY
+        },
+        Argument::Call(number) => MobileModuleArgument {
+            integer: *number,
             ..EMPTY
         },
         Argument::Bool(value) => MobileModuleArgument {
@@ -128,6 +141,29 @@ struct Received {
     kind: Option<u32>,
     units8: Vec<u8>,
     units16: Vec<u16>,
+}
+
+impl Received {
+    fn decode(self, failed: bool, integer: i64) -> Result<Answer, ModuleError> {
+        if failed {
+            return Err(decode_error(&self.units8));
+        }
+        let mut answer = Answer {
+            integer,
+            ..Answer::default()
+        };
+        match self.kind {
+            Some(MODULE_ANSWER_BYTES) => answer.bytes = self.units8,
+            Some(MODULE_ANSWER_UTF8) => {
+                answer.text = Some(String::from_utf8_lossy(&self.units8).into_owned());
+            }
+            Some(MODULE_ANSWER_UTF16) => {
+                answer.text = Some(String::from_utf16_lossy(&self.units16));
+            }
+            _ => {}
+        }
+        Ok(answer)
+    }
 }
 
 extern "C" fn reserve(data: *mut c_void, kind: u32, count: usize) -> *mut c_void {

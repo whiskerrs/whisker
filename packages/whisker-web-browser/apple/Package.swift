@@ -15,10 +15,6 @@ let package = Package(
             name: "WhiskerWebBrowser",
             dependencies: [
                 .product(name: "WhiskerModule", package: "whisker"),
-            ],
-            path: "ios/Sources/WhiskerWebBrowser",
-            plugins: [
-                .plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker"),
             ]
         ),
     ]

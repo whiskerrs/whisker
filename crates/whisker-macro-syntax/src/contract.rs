@@ -13,10 +13,11 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 1;
+pub const GLUE_VERSION: u32 = 2;
 
-/// The boundary passes the object and the arguments in one fixed array of 16.
-const MAX_ARGUMENTS: usize = 15;
+/// The boundary passes the object, the arguments and the number of an `async` call in one fixed
+/// array of 16.
+const MAX_ARGUMENTS: usize = 14;
 
 const RESERVED: [&str; 4] = ["close", "shared", "end", "from_host"];
 
@@ -61,12 +62,14 @@ pub struct Method {
     /// The value inside `Result` when `fallible`.
     pub output: Type,
     pub fallible: bool,
+    pub is_async: bool,
 }
 
 /// Host-side method numbers. Object methods start at [`FIRST_METHOD`].
 pub const CREATE: u32 = 0;
 pub const CLOSE: u32 = 1;
-pub const FIRST_METHOD: u32 = 2;
+pub const CANCEL: u32 = 2;
+pub const FIRST_METHOD: u32 = 3;
 
 impl Methods {
     pub fn constructor(&self) -> &Method {
@@ -187,12 +190,6 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
     if let Some(body) = &function.default {
         return Err(Error::new(body.span(), "a method cannot have a body here"));
     }
-    if let Some(token) = &signature.asyncness {
-        return Err(Error::new(
-            token.span(),
-            "`async` methods are not implemented yet",
-        ));
-    }
     if let Some(token) = &signature.unsafety {
         return Err(Error::new(token.span(), "a method cannot be `unsafe`"));
     }
@@ -203,6 +200,9 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         ));
     }
     let is_new = name == "new";
+    if let (true, Some(token)) = (is_new, &signature.asyncness) {
+        return Err(Error::new(token.span(), "`new` cannot be `async`"));
+    }
     let mut inputs = signature.inputs.iter().peekable();
     if let Some(FnArg::Receiver(receiver)) = inputs.peek() {
         if is_new || receiver.reference.is_none() || receiver.mutability.is_some() {
@@ -240,11 +240,18 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         ));
     }
     let (output, fallible) = parse_output(name, &signature.output)?;
+    if signature.asyncness.is_some() && !fallible {
+        return Err(Error::new(
+            name.span(),
+            "an `async` method must return `Result`, because the object can end while it runs",
+        ));
+    }
     Ok(Method {
         name: name.clone(),
         arguments,
         output,
         fallible,
+        is_async: signature.asyncness.is_some(),
     })
 }
 
@@ -462,7 +469,11 @@ impl Methods {
             self.object.unraw()
         ))];
         for method in &self.methods {
-            parts.push(Part::Text(format!("fn {}", method.name.unraw())));
+            parts.push(Part::Text(format!(
+                "{} {}",
+                if method.is_async { "async fn" } else { "fn" },
+                method.name.unraw()
+            )));
             for (name, ty) in &method.arguments {
                 parts.push(Part::Text(name.unraw().to_string()));
                 parts.push(Part::Type(ty.clone()));
@@ -551,7 +562,7 @@ mod tests {
             .collect();
         assert_eq!(
             numbered,
-            [(2, "stop".into(), false), (3, "title".into(), true)]
+            [(3, "stop".into(), false), (4, "title".into(), true)]
         );
     }
 
@@ -573,7 +584,11 @@ mod tests {
             ),
             (
                 format!("{new} async fn load(&self);"),
-                "not implemented yet",
+                "must return `Result`",
+            ),
+            (
+                "async fn new() -> Result<Self, ModuleError>;".into(),
+                "cannot be `async`",
             ),
         ] {
             let message = message(&format!("trait S {{ {source} }}"));
@@ -633,6 +648,10 @@ mod tests {
         assert_eq!(original, value(&source.replace("; }", ";\n}"), "title"));
         assert_ne!(original, value(source, "name"));
         assert_ne!(original, value(&source.replace("info", "data"), "title"));
+        assert_ne!(
+            original,
+            value(&source.replace("fn info", "async fn info"), "title")
+        );
         assert_ne!(
             original,
             value(&source.replace("<Info,", "<String,"), "title")

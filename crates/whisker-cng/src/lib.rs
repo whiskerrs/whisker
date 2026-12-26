@@ -67,7 +67,7 @@ mod target_dir;
 pub mod web;
 
 #[cfg(feature = "generate")]
-pub use android::{AndroidInputs, sync as sync_android};
+pub use android::{AndroidInputs, kotlin_module_glue, sync as sync_android};
 #[cfg(feature = "generate")]
 pub use compose::{EnabledTargets, Engine, SubprocessPlugin};
 #[cfg(feature = "generate")]

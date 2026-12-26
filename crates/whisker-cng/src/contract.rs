@@ -411,6 +411,8 @@ mod tests {
             fn first_note(&self, find_all: &str) -> Result<Note, ModuleError>;
             fn sort(&self, order: Order);
             fn order(&self) -> Result<Order, ModuleError>;
+            async fn find(&self, signal: &str, order: Order) -> Result<Note, ModuleError>;
+            async fn sync(&self) -> Result<(), ModuleError>;
         }
         #[whisker::data] enum Order { Newest, Title }
         #[whisker::data] struct Note { title: String, sub_title: Option<String>, author: Author }

@@ -40,6 +40,7 @@ pub(crate) mod builtins;
 mod module_glue;
 mod project_render;
 pub(crate) use module_glue::add_module_glue;
+pub use module_glue::kotlin_module_glue;
 pub use project_render::{AndroidProjectInputs, render_project, sync_project};
 
 // Text templates go through `{{placeholder}}` substitution; the gradle

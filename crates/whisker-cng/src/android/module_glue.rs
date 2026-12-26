@@ -1,9 +1,12 @@
 //! Generated Kotlin of modules that declare a contract.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use whisker_plugin::FileEntry;
 use whisker_plugin::project::{AndroidProjectIr, ProjectFile, ProjectPath};
 
+use crate::contract::Contract;
 use crate::modules::{ModulePlatform, ResolvedModule, crate_to_behaviors_class};
 
 /// The root build script adds each folder to the Kotlin sources of the
@@ -25,14 +28,7 @@ pub(crate) fn add_module_glue(
                 "module `{name}` needs the Kotlin package of its classes: metadata.whisker.module.platforms.android.package"
             )
         })?;
-        let files = crate::contract::render_kotlin(
-            &contract,
-            name,
-            &crate_to_behaviors_class(name),
-            package,
-        )
-        .with_context(|| format!("generate the Kotlin code of `{name}`"))?;
-        for (path, text) in files {
+        for (path, text) in render(&contract, name, package)? {
             project.files.insert(
                 ProjectPath::new(format!("whisker_modules/{name}/{path}"))?,
                 ProjectFile::Generated {
@@ -42,4 +38,22 @@ pub(crate) fn add_module_glue(
         }
     }
     Ok(())
+}
+
+/// The generated files of one module crate, by path. Empty without a contract.
+#[doc(hidden)]
+pub fn kotlin_module_glue(
+    name: &str,
+    lib_source: &Path,
+    kotlin_package: &str,
+) -> Result<Vec<(String, String)>> {
+    match Contract::read(lib_source)? {
+        Some(contract) => render(&contract, name, kotlin_package),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn render(contract: &Contract, name: &str, package: &str) -> Result<Vec<(String, String)>> {
+    crate::contract::render_kotlin(contract, name, &crate_to_behaviors_class(name), package)
+        .with_context(|| format!("generate the Kotlin code of `{name}`"))
 }

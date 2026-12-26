@@ -96,6 +96,11 @@
 
 #define WHISKER_MODULE_ANSWER_UTF16 2
 
+/**
+ * Only for `whisker_module_finish`: the answer is the integer, or there is none.
+ */
+#define WHISKER_MODULE_ANSWER_NONE 3
+
 #define WHISKER_APPLY_ACCEPTED 0
 
 #define WHISKER_APPLY_NEED_SNAPSHOT 1
@@ -915,6 +920,17 @@ extern bool whisker_view_dispatch_resource_event(void *handle,
  * Must run before the first `whisker_view_create`. Later calls do nothing.
  */
 extern void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve);
+
+/**
+ * Gives an `async` call its result. Runs on the UI thread. `data` holds `count` units of a
+ * `MODULE_ANSWER_*` kind and is borrowed. A failure is an encoded error, as in an answer.
+ */
+extern void whisker_module_finish(int64_t call,
+                                  bool failed,
+                                  int64_t integer,
+                                  uint32_t kind,
+                                  const void *data,
+                                  size_t count);
 
 #ifdef __cplusplus
 }  // extern "C"

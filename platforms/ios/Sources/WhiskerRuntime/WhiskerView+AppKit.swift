@@ -186,7 +186,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
                 DispatchQueue.main.async { [weak self] in self?.flushModuleEventsOnMain() }
             }
         }
-        ModuleGlue.connect { whisker_module_set_resolver($0) }
+        ModuleGlue.connect({ whisker_module_set_resolver($0) }, finish: whisker_module_finish)
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(backingScale),
             IOSHostCapabilities.current.rawValue,

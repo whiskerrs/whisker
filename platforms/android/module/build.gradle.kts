@@ -61,8 +61,11 @@ dependencies {
     // modules see `WindowInsetsCompat` on their compile classpath when
     // they write an inset callback.
     api("androidx.core:core-ktx:1.13.1")
+    // The version `androidx.lifecycle` already brings into every app.
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
 
     // No annotation re-export needed (Phase M / Issue #59): a
     // module's `build.gradle.kts` depends on this AAR alone for

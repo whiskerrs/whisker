@@ -3,9 +3,12 @@
 const classes = [];
 // Slots of the ids Rust hands out. Rust frees a slot only after it closed the object.
 const objects = [];
+// The `async` calls that run, by number.
+const calls = new Map();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const encoder = new TextEncoder();
 let memory;
+let finish;
 let view;
 
 export const context = Object.freeze({});
@@ -17,15 +20,15 @@ export function register(name, check, run) {
 
 /** The arguments of one call, two 32-bit words each. Argument 0 is the object. */
 class Call {
-  constructor(start) {
-    this.start = start;
+  constructor(at) {
+    this.at = at;
     // Growing the memory detaches the buffer.
     if (view?.buffer !== memory.buffer) view = new DataView(memory.buffer);
     this.slot = this.position(0);
   }
 
   position(index) {
-    return view.getUint32(this.start + index * 8, true);
+    return view.getUint32(this.at + index * 8, true);
   }
 
   bool(index) {
@@ -33,22 +36,65 @@ class Call {
   }
 
   text(index) {
-    const length = view.getUint32(this.start + index * 8 + 4, true);
+    const length = view.getUint32(this.at + index * 8 + 4, true);
     return decoder.decode(new Uint8Array(memory.buffer, this.position(index), length));
   }
 
   attach(created) {
-    objects[this.slot] = created;
+    objects[this.slot] = { host: created, running: 0, ended: false };
   }
 
   object() {
-    return objects[this.slot];
+    return objects[this.slot].host;
   }
 
-  detach() {
-    const ended = this.object();
+  end() {
+    const entry = objects[this.slot];
     objects[this.slot] = undefined;
-    return ended;
+    entry.ended = true;
+    closeWhenIdle(entry);
+  }
+
+  /** Runs an `async` method after the current Rust work. `index` is the argument with its number. */
+  start(index, method, values, convert) {
+    const entry = objects[this.slot];
+    const number = this.number(index);
+    const controller = new AbortController();
+    calls.set(number, controller);
+    entry.running += 1;
+    Promise.resolve()
+      .then(() => {
+        controller.signal.throwIfAborted();
+        return entry.host[method](...values, controller.signal);
+      })
+      .then(convert)
+      .then(
+        (value) => finish(number, false, value),
+        (error) => finish(number, true, String(error)),
+      )
+      .finally(() => {
+        calls.delete(number);
+        entry.running -= 1;
+        closeWhenIdle(entry);
+      });
+  }
+
+  cancel() {
+    calls.get(this.number(1))?.abort();
+  }
+
+  /** Two words, because a number of a call has 64 bits in Rust. */
+  number(index) {
+    return this.position(index) + view.getUint32(this.at + index * 8 + 4, true) * 2 ** 32;
+  }
+}
+
+function closeWhenIdle(entry) {
+  if (!entry.ended || entry.running > 0) return;
+  try {
+    entry.host.close();
+  } catch (error) {
+    crash(error);
   }
 }
 
@@ -80,6 +126,14 @@ export class Writer {
   }
 }
 
+export function pack(write) {
+  return (value) => {
+    const writer = new Writer();
+    write(writer, value);
+    return writer.finish();
+  };
+}
+
 /** For methods that cannot report an error. Rust stops when it gets the same error. */
 export function crash(error) {
   reportError(error);
@@ -88,8 +142,9 @@ export function crash(error) {
 
 // A Web Worker of a module runs the same WebAssembly without this object, so it has no classes.
 globalThis.__whisker_modules = {
-  connect(from) {
+  connect(from, finishCall) {
     memory = from;
+    finish = finishCall;
   },
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,

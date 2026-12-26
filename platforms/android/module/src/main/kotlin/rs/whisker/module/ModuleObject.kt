@@ -1,12 +1,24 @@
 package rs.whisker.module
 
+import android.app.Activity
 import android.content.Context
+import rs.whisker.runtime.WhiskerAppContext
 
 /** What a module's class receives when Rust creates it. */
-public class ModuleContext(public val applicationContext: Context)
+public class ModuleContext(public val applicationContext: Context) {
+    /** The Activity of the frontmost Whisker view, or `null` when there is none. */
+    public val currentActivity: Activity?
+        get() = WhiskerAppContext.shared.currentActivity
+}
 
 /** The base of every class generated for a `#[whisker::module]`. */
 public abstract class ModuleObject {
-    /** Releases what the object holds. Runs once, whichever side ends the object. */
+    internal var running = 0
+    internal var ended = false
+
+    /**
+     * Releases what the object holds. Runs once, whichever side ends the object,
+     * and after its `suspend` methods have finished.
+     */
     public abstract fun close()
 }

@@ -111,7 +111,8 @@ fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
             .collect();
         writeln!(
             out,
-            "    public abstract fun {}({}){}",
+            "    public abstract {}fun {}({}){}",
+            if method.is_async { "suspend " } else { "" },
             member(&method.name),
             arguments.join(", "),
             returns(&method.output)
@@ -147,8 +148,31 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
         "\n    @JvmStatic\n    fun close{}(id: Long) {{\n        ModuleGlue.close(id)\n    }}",
         syntax::CLOSE
     )?;
+    writeln!(
+        out,
+        "\n    @JvmStatic\n    fun cancel{}(@Suppress(\"UNUSED_PARAMETER\") id: Long, call: Long) {{\n        ModuleGlue.cancel(call)\n    }}",
+        syntax::CANCEL
+    )?;
 
     for (number, method) in methods.numbered() {
+        if method.is_async {
+            let run = format!(
+                "(it as {class}).{}({})",
+                member(&method.name),
+                passed(method).collect::<Vec<_>>().join(", ")
+            );
+            let run = match &method.output {
+                Type::Data(_) => format!("ModuleWriter().apply {{ put({run}) }}.finish()"),
+                _ => run,
+            };
+            writeln!(
+                out,
+                "\n    @JvmStatic\n    fun {}({}, call: Long) {{\n        ModuleGlue.start(id, call) {{ {run} }}\n    }}",
+                glue_method(number, method),
+                parameters(method),
+            )?;
+            continue;
+        }
         let call = format!(
             "(ModuleGlue.get(id) as {class}).{}({})",
             member(&method.name),
@@ -204,6 +228,7 @@ fn registration(
             signature(methods.constructor())
         )?;
         writeln!(out, "            \"close{}\", \"(J)V\",", syntax::CLOSE)?;
+        writeln!(out, "            \"cancel{}\", \"(JJ)V\",", syntax::CANCEL)?;
         for (number, method) in methods.numbered() {
             writeln!(
                 out,
@@ -257,6 +282,9 @@ fn signature(method: &Method) -> String {
             ty => jni_type(ty),
         })
         .collect();
+    if method.is_async {
+        return format!("(J{arguments}J)V");
+    }
     format!("(J{arguments}){}", jni_type(&method.output))
 }
 
@@ -352,12 +380,14 @@ mod tests {
             "    val subTitle: String?,\n    val author: Author,\n)",
             "    val `class`: String,\n    val known: Boolean?,\n)",
             "    optional(value.known) { bool(it) }\n",
-            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n}",
+            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n    public abstract suspend fun find(signal: String, order: Order): Note\n    public abstract suspend fun sync()\n}",
             "public enum class Order { Newest, Title }",
-            "fun sort_6(id: Long, a0: Long)",
+            "fun sort_7(id: Long, a0: Long)",
             ".sort(casesOfOrder[a0.toInt()])",
             "ModuleGlue.attach(id, Notes(ModuleGlue.context, a0, a1))",
             "ModuleGlue.orCrash { (ModuleGlue.get(id) as Notes).stop() }",
+            "fun find_9(id: Long, a0: String, a1: Long, call: Long) {\n        ModuleGlue.start(id, call) { ModuleWriter().apply { put((it as Notes).find(a0, casesOfOrder[a1.toInt()])) }.finish() }\n",
+            "ModuleGlue.start(id, call) { (it as Notes).sync() }",
         ] {
             assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
         }
@@ -369,10 +399,12 @@ mod tests {
         for expected in [
             "\"whisker-notes:Notes\"",
             "\"new0\", \"(JLjava/lang/String;Z)V\"",
-            "\"isOpen_3\", \"(J)Z\"",
-            "\"firstNote_5\", \"(JLjava/lang/String;)[B\"",
-            "\"sort_6\", \"(JJ)V\"",
-            "\"order_7\", \"(J)[B\"",
+            "\"isOpen_4\", \"(J)Z\"",
+            "\"firstNote_6\", \"(JLjava/lang/String;)[B\"",
+            "\"sort_7\", \"(JJ)V\"",
+            "\"order_8\", \"(J)[B\"",
+            "\"find_9\", \"(JLjava/lang/String;JJ)V\"",
+            "\"sync_10\", \"(JJ)V\"",
         ] {
             assert!(
                 registration.contains(expected),
