@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 32
+#define WHISKER_MOBILE_ABI_MINOR 33
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -83,6 +83,18 @@
 #define WHISKER_POINTER_PEN 2
 
 #define WHISKER_POINTER_UNKNOWN 3
+
+#define WHISKER_MODULE_ARGUMENT_OBJECT 0
+
+#define WHISKER_MODULE_ARGUMENT_BOOL 1
+
+#define WHISKER_MODULE_ARGUMENT_TEXT 2
+
+#define WHISKER_MODULE_ANSWER_BYTES 0
+
+#define WHISKER_MODULE_ANSWER_UTF8 1
+
+#define WHISKER_MODULE_ANSWER_UTF16 2
 
 #define WHISKER_APPLY_ACCEPTED 0
 
@@ -572,6 +584,52 @@ typedef struct WhiskerMobileResourceEvent {
   struct WhiskerStringRef diagnostic;
 } WhiskerMobileResourceEvent;
 
+/**
+ * One argument of a call into generated module glue. `text` is UTF-8.
+ */
+typedef struct WhiskerMobileModuleArgument {
+  uint32_t kind;
+  int64_t integer;
+  struct WhiskerStringRef text;
+} WhiskerMobileModuleArgument;
+
+/**
+ * Filled in by generated module glue.
+ */
+typedef struct WhiskerMobileModuleAnswer {
+  /**
+   * The bytes are an encoded error: one byte for its case, then UTF-8 text.
+   */
+  bool failed;
+  int64_t integer;
+  void *data;
+  /**
+   * Called at most once with `data`, a `MODULE_ANSWER_*` kind and a number
+   * of units. Returns memory for exactly that many units.
+   */
+  void *(*reserve)(void*, uint32_t, size_t);
+} WhiskerMobileModuleAnswer;
+
+/**
+ * The glue of one module class. Valid for the life of the process.
+ */
+typedef struct WhiskerMobileModuleClass {
+  void *data;
+  uint64_t check;
+  void (*call)(void*,
+               uint32_t,
+               const struct WhiskerMobileModuleArgument*,
+               size_t,
+               struct WhiskerMobileModuleAnswer*);
+} WhiskerMobileModuleClass;
+
+/**
+ * Finds the glue registered under a UTF-8 name.
+ */
+typedef bool (*WhiskerMobileResolveModuleCallback)(const uint8_t*,
+                                                   size_t,
+                                                   struct WhiskerMobileModuleClass*);
+
 typedef struct WhiskerMobileRect {
   float x;
   float y;
@@ -769,6 +827,12 @@ typedef struct WhiskerMobileText {
   uint32_t _direction_pad;
 } WhiskerMobileText;
 
+typedef void (*WhiskerMobileCallModuleCallback)(void*,
+                                                uint32_t,
+                                                const struct WhiskerMobileModuleArgument*,
+                                                size_t,
+                                                struct WhiskerMobileModuleAnswer*);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -846,6 +910,11 @@ extern bool whisker_view_dispatch_module_event(void *handle,
 
 extern bool whisker_view_dispatch_resource_event(void *handle,
                                                  const struct WhiskerMobileResourceEvent *event);
+
+/**
+ * Must run before the first `whisker_view_create`. Later calls do nothing.
+ */
+extern void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve);
 
 #ifdef __cplusplus
 }  // extern "C"

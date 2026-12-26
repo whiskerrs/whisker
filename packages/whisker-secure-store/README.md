@@ -6,11 +6,9 @@ sit in plaintext. For non-secret app data use
 [`whisker-local-store`](../whisker-local-store) instead.
 
 ```rust
-use whisker_secure_store::WhiskerSecureStore;
-
-WhiskerSecureStore::save("session".into(), session_json)?;
-let restored = WhiskerSecureStore::load("session".into())?; // Option<String>
-WhiskerSecureStore::remove("session".into())?;
+whisker_secure_store::save("session", &session_json)?;
+let restored = whisker_secure_store::load("session")?; // Option<String>
+whisker_secure_store::remove("session")?;
 ```
 
 ## Backends
@@ -28,10 +26,11 @@ keyset-wrapping key. `minSdk` is **23** (Keystore master key requirement).
 
 ## API
 
-`save(key, value) -> Result<bool>`, `load(key) -> Result<Option<String>>`,
-`remove(key) -> Result<()>`. Keep values small — secrets, not blobs.
+`save(key, value) -> Result<()>`, `load(key) -> Result<Option<String>>`,
+`remove(key) -> Result<()>`. Keep values small — secrets, not blobs. Call them
+on the UI thread. They panic on any other thread.
 
 Unlike `whisker-local-store`, a secure store can genuinely fail (a
 Keychain `OSStatus`, a Keystore exception, a Tink decrypt failure after
-a credential reset). Those surface as `Err(WhiskerModuleError)`; treat a
+a credential reset). Those surface as `ModuleError::Host`; treat a
 `load` error like a miss that requires re-authentication.

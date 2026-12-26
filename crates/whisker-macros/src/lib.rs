@@ -17,6 +17,7 @@ use syn::{ImplItem, ItemFn, ItemImpl, parse_macro_input};
 
 mod component;
 mod compose;
+mod contract;
 mod css;
 mod module_element;
 mod render;
@@ -86,6 +87,69 @@ pub fn WhiskerModule(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Pairs a struct with a Kotlin or Swift class of the same name.
+///
+/// [`methods`](macro@methods) declares what Rust can call on it. The value is
+/// `Copy` and ends with the Owner that created it.
+///
+/// The CLI reads the source to generate the Host code, so write the attribute
+/// with its full path, outside `#[cfg]` and other macros.
+///
+/// ```ignore
+/// #[whisker::module]
+/// pub struct Notes {}
+///
+/// #[whisker::methods(Notes)]
+/// pub trait NotesSpec {
+///     fn new(folder: &str) -> Result<Self, ModuleError>;
+///     fn read(&self, name: &str) -> Result<Option<String>, ModuleError>;
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn module(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::module(parse_macro_input!(item)))
+}
+
+/// Declares the methods the Host class of a [`module`](macro@module) implements.
+///
+/// Each method also becomes a method of the struct, with the visibility of the
+/// trait. `new` returns `Result<Self, ModuleError>`, and so does every method
+/// that returns a value, because an object can end at any time.
+///
+/// A Rust implementation, such as a fake in a test, implements the trait. Its
+/// `new` receives a `ModuleContext` before the declared arguments.
+#[proc_macro_attribute]
+pub fn methods(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(contract::methods(
+        parse_macro_input!(attribute),
+        parse_macro_input!(item),
+    ))
+}
+
+/// Marks a struct as a value that is copied between Rust and the Host.
+///
+/// It becomes a `data class` in Kotlin and a `struct` in Swift. Nothing is
+/// derived for the Rust type.
+#[proc_macro_attribute]
+pub fn data(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::data(parse_macro_input!(item)))
+}
+
+/// Runs an `async fn` as a test inside a new Whisker runtime.
+///
+/// Requires the `test-util` feature of `whisker`.
+#[proc_macro_attribute]
+pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::test(parse_macro_input!(item)))
 }
 
 /// Annotates the user's app function (returning `whisker::Element`) and
@@ -399,6 +463,14 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             unsafe {
                 ::whisker::__driver_runtime::dispatch_resource_event(handle, event)
             }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_set_resolver(
+            resolve: ::whisker::__driver_abi::ResolveModuleCallback,
+        ) {
+            ::whisker::__driver_runtime::set_module_resolver(resolve)
         }
 
         // Anchor symbol the vendored subsecond fork uses to compute

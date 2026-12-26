@@ -69,9 +69,21 @@ pub struct ResolvedModule {
     /// Version of a package resolved from a registry, which is required by version rather than by its cache path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registry_version: Option<String>,
+    /// Root source file of the package's library, where its module contract is read from.
+    #[serde(skip)]
+    pub lib_source: Option<PathBuf>,
 }
 
 impl ResolvedModule {
+    /// The contract in the package's source, if it declares one.
+    pub(crate) fn contract(&self) -> Result<Option<crate::contract::Contract>> {
+        let Some(source) = &self.lib_source else {
+            return Ok(None);
+        };
+        crate::contract::Contract::read(source)
+            .with_context(|| format!("read the module contract of `{}`", self.package))
+    }
+
     pub fn rust_host(&self, platform: ModulePlatform) -> Option<&ResolvedRustModuleContribution> {
         let implementation = match platform {
             ModulePlatform::Macos => self.platforms.macos.as_ref(),
@@ -296,6 +308,11 @@ pub(crate) fn discover_from_metadata(
                 .as_ref()
                 .and_then(|source| crate::GitSource::parse(&source.repr)),
             registry_version: registry_source.then_some(package_version),
+            lib_source: pkg
+                .targets
+                .iter()
+                .find(|target| target.kind.iter().any(|kind| kind.ends_with("lib")))
+                .map(|target| target.src_path.clone().into()),
         });
     }
 

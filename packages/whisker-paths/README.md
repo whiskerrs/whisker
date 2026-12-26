@@ -19,7 +19,9 @@ std::fs::write(dir.join("cover.jpg"), &bytes)?;
 | `support_dir()`  | persistent, non-user, backed up   | `NSApplicationSupportDirectory` | `filesDir/support` |
 | `temp_dir()`     | cleared aggressively by the OS    | `NSTemporaryDirectory()` | `cacheDir/tmp` |
 
-Each returns a `PathBuf`. The directory is a valid path but **may not exist yet** — create it with `std::fs::create_dir_all` before writing. All four are resolved once from the native module and cached for the process lifetime.
+Each returns a `PathBuf`. The directory is a valid path but **may not exist yet** — create it with `std::fs::create_dir_all` before writing. All four are resolved together on the first call and never change afterwards.
+
+Make the first call on the UI thread, for example in the function marked with `#[whisker::main]`. It panics on any other thread. Later calls work everywhere.
 
 ### Backup exclusion
 
@@ -45,9 +47,4 @@ Add the dependency and the native module ships automatically via the Whisker mod
 whisker-paths = "0.8"
 ```
 
-If the native module isn't present at runtime, the accessors log a warning and fall back to `std::env::temp_dir()`-based paths so file I/O still works.
-
-## Native source
-
-- iOS: `ios/Sources/WhiskerPaths/PathsModule.swift` (resolver: `Paths.swift`)
-- Android: `android/src/main/kotlin/rs/whisker/modules/paths/PathsModule.kt` (resolver: `Paths.kt`)
+On a platform without an implementation, the accessors log a warning and use folders in `std::env::temp_dir()`, so file I/O still works.

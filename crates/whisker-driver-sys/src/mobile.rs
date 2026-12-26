@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 32;
+pub const MOBILE_ABI_MINOR: u16 = 33;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -36,6 +36,14 @@ pub const POINTER_MOUSE: u32 = 0;
 pub const POINTER_TOUCH: u32 = 1;
 pub const POINTER_PEN: u32 = 2;
 pub const POINTER_UNKNOWN: u32 = 3;
+
+pub const MODULE_ARGUMENT_OBJECT: u32 = 0;
+pub const MODULE_ARGUMENT_BOOL: u32 = 1;
+pub const MODULE_ARGUMENT_TEXT: u32 = 2;
+
+pub const MODULE_ANSWER_BYTES: u32 = 0;
+pub const MODULE_ANSWER_UTF8: u32 = 1;
+pub const MODULE_ANSWER_UTF16: u32 = 2;
 
 pub const APPLY_ACCEPTED: u8 = 0;
 pub const APPLY_NEED_SNAPSHOT: u8 = 1;
@@ -566,6 +574,51 @@ pub struct MobileResourceEvent {
     pub diagnostic: WhiskerStringRef,
 }
 
+/// One argument of a call into generated module glue. `text` is UTF-8.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileModuleArgument {
+    pub kind: u32,
+    pub integer: i64,
+    pub text: WhiskerStringRef,
+}
+
+/// Filled in by generated module glue.
+#[repr(C)]
+pub struct MobileModuleAnswer {
+    /// The bytes are an encoded error: one byte for its case, then UTF-8 text.
+    pub failed: bool,
+    pub integer: i64,
+    pub data: *mut c_void,
+    /// Called at most once with `data`, a `MODULE_ANSWER_*` kind and a number
+    /// of units. Returns memory for exactly that many units.
+    pub reserve: extern "C" fn(*mut c_void, u32, usize) -> *mut c_void,
+}
+
+pub type CallModuleCallback =
+    extern "C" fn(*mut c_void, u32, *const MobileModuleArgument, usize, *mut MobileModuleAnswer);
+
+/// The glue of one module class. Valid for the life of the process.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileModuleClass {
+    pub data: *mut c_void,
+    pub check: u64,
+    // Spelled out because cbindgen does not see through an alias inside `Option`.
+    pub call: Option<
+        extern "C" fn(
+            *mut c_void,
+            u32,
+            *const MobileModuleArgument,
+            usize,
+            *mut MobileModuleAnswer,
+        ),
+    >,
+}
+
+/// Finds the glue registered under a UTF-8 name.
+pub type ResolveModuleCallback = extern "C" fn(*const u8, usize, *mut MobileModuleClass) -> bool;
+
 pub type BootstrapCallback = extern "C" fn(*mut c_void, *const MobileBootstrap) -> bool;
 pub type PresentFrameCallback =
     extern "C" fn(*mut c_void, *const MobileFrame, *mut MobileApplyResponse) -> bool;
@@ -675,6 +728,8 @@ unsafe extern "C" {
         handle: *mut c_void,
         event: *const MobileResourceEvent,
     ) -> bool;
+    /// Must run before the first `whisker_view_create`. Later calls do nothing.
+    pub fn whisker_module_set_resolver(resolve: ResolveModuleCallback);
 }
 
 #[cfg(test)]

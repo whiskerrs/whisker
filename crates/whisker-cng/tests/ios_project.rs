@@ -32,6 +32,7 @@ fn base() -> IosProjectInputs {
     };
     IosProjectInputs {
         project,
+        links: Default::default(),
         project_name: "NativeFixture".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),

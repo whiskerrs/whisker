@@ -5,7 +5,6 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp") version "2.0.21-1.0.27"
 }
 
 android {
@@ -35,12 +34,6 @@ android {
     }
 }
 
-ksp {
-    arg("whisker.moduleName", "WhiskerPaths")
-    arg("whisker.crateName", "whisker-paths")
-}
-
 dependencies {
     implementation("rs.whisker:whisker-module-android:0.1.21")
-    ksp("rs.whisker:ksp:0.1.21")
 }

@@ -1,0 +1,214 @@
+//! Adapter between generated module glue and the runtime's module objects.
+
+use std::ffi::c_void;
+use std::sync::OnceLock;
+
+use whisker_driver_sys::{
+    CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_UTF8, MODULE_ANSWER_UTF16,
+    MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MobileModuleAnswer,
+    MobileModuleArgument, MobileModuleClass, ResolveModuleCallback, WhiskerStringRef,
+};
+use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
+
+static RESOLVE: OnceLock<ResolveModuleCallback> = OnceLock::new();
+
+/// Installs the Host's lookup of generated glue. Later calls do nothing.
+pub fn set_module_resolver(resolve: ResolveModuleCallback) {
+    let _ = RESOLVE.set(resolve);
+    whisker_runtime::module_object::set_native_resolver(|name| {
+        let mut class = MobileModuleClass {
+            data: std::ptr::null_mut(),
+            check: 0,
+            call: None,
+        };
+        if !RESOLVE.get()?(name.as_ptr(), name.len(), &mut class) {
+            return None;
+        }
+        // The runtime resolves each class once and keeps it for the process.
+        Some(Box::leak(Box::new(Glue {
+            data: class.data,
+            check: class.check,
+            call: class.call?,
+        })))
+    });
+}
+
+struct Glue {
+    data: *mut c_void,
+    check: u64,
+    call: CallModuleCallback,
+}
+
+/// The whole argument list lives on the stack, so a call allocates nothing for it.
+const MAX_ARGUMENTS: usize = 16;
+
+impl NativeClass for Glue {
+    fn check(&self) -> u64 {
+        self.check
+    }
+
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+        let mut raw = [EMPTY; MAX_ARGUMENTS];
+        for (raw, argument) in raw[..arguments.len()].iter_mut().zip(arguments) {
+            *raw = encode(argument);
+        }
+        let mut received = Received::default();
+        let mut answer = MobileModuleAnswer {
+            failed: false,
+            integer: 0,
+            data: (&raw mut received).cast(),
+            reserve,
+        };
+        (self.call)(
+            self.data,
+            method,
+            raw.as_ptr(),
+            arguments.len(),
+            &mut answer,
+        );
+        if answer.failed {
+            return Err(decode_error(&received.units8));
+        }
+        let mut result = Answer {
+            integer: answer.integer,
+            ..Answer::default()
+        };
+        match received.kind {
+            Some(MODULE_ANSWER_BYTES) => result.bytes = received.units8,
+            Some(MODULE_ANSWER_UTF8) => {
+                result.text = Some(String::from_utf8_lossy(&received.units8).into_owned());
+            }
+            Some(MODULE_ANSWER_UTF16) => {
+                result.text = Some(String::from_utf16_lossy(&received.units16));
+            }
+            _ => {}
+        }
+        Ok(result)
+    }
+}
+
+const EMPTY: MobileModuleArgument = MobileModuleArgument {
+    kind: MODULE_ARGUMENT_OBJECT,
+    integer: 0,
+    text: WhiskerStringRef {
+        ptr: std::ptr::null(),
+        len: 0,
+    },
+};
+
+fn encode(argument: &Argument<'_>) -> MobileModuleArgument {
+    match argument {
+        Argument::Object(id) => MobileModuleArgument {
+            integer: id.number(),
+            ..EMPTY
+        },
+        Argument::Bool(value) => MobileModuleArgument {
+            kind: MODULE_ARGUMENT_BOOL,
+            integer: i64::from(*value),
+            ..EMPTY
+        },
+        Argument::Text(value) => MobileModuleArgument {
+            kind: MODULE_ARGUMENT_TEXT,
+            text: WhiskerStringRef {
+                ptr: value.as_ptr().cast(),
+                len: value.len(),
+            },
+            ..EMPTY
+        },
+    }
+}
+
+#[derive(Default)]
+struct Received {
+    kind: Option<u32>,
+    units8: Vec<u8>,
+    units16: Vec<u16>,
+}
+
+extern "C" fn reserve(data: *mut c_void, kind: u32, count: usize) -> *mut c_void {
+    // SAFETY: `data` is the `Received` that `call` keeps on its stack until the glue returns.
+    let received = unsafe { &mut *data.cast::<Received>() };
+    received.kind = Some(kind);
+    if kind == MODULE_ANSWER_UTF16 {
+        received.units16 = vec![0; count];
+        received.units16.as_mut_ptr().cast()
+    } else {
+        received.units8 = vec![0; count];
+        received.units8.as_mut_ptr().cast()
+    }
+}
+
+fn decode_error(bytes: &[u8]) -> ModuleError {
+    match bytes.split_first() {
+        Some((0, _)) => ModuleError::Unavailable,
+        Some((1, _)) => ModuleError::Detached,
+        Some((_, message)) => ModuleError::Host {
+            message: String::from_utf8_lossy(message).into_owned(),
+        },
+        None => ModuleError::Host {
+            message: "the Host reported an error without a description".into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn echo(
+        _: *mut c_void,
+        method: u32,
+        arguments: *const MobileModuleArgument,
+        count: usize,
+        answer: *mut MobileModuleAnswer,
+    ) {
+        // SAFETY: `Glue::call` passes `count` live arguments and one live answer.
+        let (arguments, answer) =
+            unsafe { (std::slice::from_raw_parts(arguments, count), &mut *answer) };
+        let text = arguments[1].text;
+        // SAFETY: the text is borrowed for this call.
+        let text = unsafe { std::slice::from_raw_parts(text.ptr.cast::<u8>(), text.len) };
+        answer.integer = arguments[0].integer;
+        match method {
+            2 => {
+                let units: Vec<u16> = std::str::from_utf8(text).unwrap().encode_utf16().collect();
+                let into = (answer.reserve)(answer.data, MODULE_ANSWER_UTF16, units.len());
+                // SAFETY: `reserve` returned room for this many units.
+                unsafe { into.cast::<u16>().copy_from(units.as_ptr(), units.len()) };
+            }
+            3 => {}
+            _ => {
+                answer.failed = true;
+                let into = (answer.reserve)(answer.data, MODULE_ANSWER_BYTES, text.len() + 1);
+                // SAFETY: `reserve` returned room for the case and the text.
+                unsafe {
+                    *into.cast::<u8>() = 2;
+                    into.cast::<u8>()
+                        .add(1)
+                        .copy_from(text.as_ptr(), text.len());
+                }
+            }
+        }
+    }
+
+    const GLUE: Glue = Glue {
+        data: std::ptr::null_mut(),
+        check: 0,
+        call: echo,
+    };
+
+    #[test]
+    fn texts_and_errors_survive_the_c_types() {
+        let arguments = [Argument::Bool(true), Argument::Text("a\0é🎵")];
+        let answer = GLUE.call(2, &arguments).unwrap();
+        assert_eq!(answer.integer, 1);
+        assert_eq!(answer.text.as_deref(), Some("a\0é🎵"));
+        assert_eq!(GLUE.call(3, &arguments).unwrap().text, None);
+        assert_eq!(
+            GLUE.call(4, &arguments).unwrap_err(),
+            ModuleError::Host {
+                message: "a\0é🎵".into()
+            }
+        );
+    }
+}

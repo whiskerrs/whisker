@@ -31,8 +31,12 @@ let package = Package(
             path: "macros/Sources/WhiskerModuleMacros"
         ),
         .target(
+            name: "WhiskerModuleGuard",
+            path: "Sources/WhiskerModuleGuard"
+        ),
+        .target(
             name: "WhiskerModule",
-            dependencies: ["WhiskerCBridge", "WhiskerModuleMacros"],
+            dependencies: ["WhiskerCBridge", "WhiskerModuleGuard", "WhiskerModuleMacros"],
             path: "Sources/WhiskerModule"
         ),
         .target(

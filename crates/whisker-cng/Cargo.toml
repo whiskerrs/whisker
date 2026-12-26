@@ -31,7 +31,16 @@ include = [
 
 [features]
 default = ["generate"]
-generate = ["dep:cargo_metadata", "dep:sha2", "dep:toml", "dep:image", "dep:plist"]
+generate = [
+    "dep:cargo_metadata",
+    "dep:sha2",
+    "dep:toml",
+    "dep:image",
+    "dep:plist",
+    "dep:syn",
+    "dep:proc-macro2",
+    "dep:whisker-macro-syntax",
+]
 
 [dependencies]
 plist = { version = "1.8", default-features = false, optional = true }
@@ -44,6 +53,10 @@ whisker-config = { workspace = true }
 cargo_metadata = { version = "0.18", optional = true }
 sha2 = { version = "0.10", optional = true }
 toml = { version = "0.8", optional = true }
+syn = { version = "2", features = ["full"], optional = true }
+# Error positions in the module sources that generation reads.
+proc-macro2 = { version = "1", features = ["span-locations"], optional = true }
+whisker-macro-syntax = { workspace = true, optional = true }
 # `Plugin` / `PluginConfig` trait + IR types the engine drives the
 # plugin pipeline against. The compose module turns each user-side
 # `Config.plugins[name]` JSON entry back into the plugin's typed

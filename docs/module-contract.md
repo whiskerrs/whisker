@@ -1,9 +1,11 @@
 # Module contract
 
-> **Status: agreed design, not implemented yet.** The code in this repository
-> still uses the API described in [`module-api-design.md`](module-api-design.md).
-> The implementation plan, the evidence behind this design, and the open
-> questions are tracked in
+> **Status: agreed design, implemented in part.** Objects with synchronous
+> methods work on Android and iOS, and `whisker-paths` and
+> `whisker-secure-store` use them. An annotation or type that is not implemented
+> yet is a compile error. Every other module still uses the API
+> described in [`module-api-design.md`](module-api-design.md). The implementation
+> plan, the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before it
 > lands.
@@ -100,7 +102,8 @@ handlers of a module taken together.
 - Annotated type names are unique within the crate, because they become Kotlin
   and Swift class names.
 - Annotated items do not appear inside `#[cfg]` or another macro. The CLI reads
-  the source before compilation to generate the glue.
+  the source before compilation to generate the glue. For the same reason, write
+  the full path, `#[whisker::module]`, rather than importing the name.
 - Generics are not supported.
 
 ## Objects
@@ -426,6 +429,11 @@ listener, or a download that reports progress.
   type that implements `From<ModuleError>`.
 - Kotlin and Swift throw the generated typed error. Any other exception becomes
   `ModuleError::Host { message }` and is converted to `E`.
+- An error type is a `sealed class` that extends `Exception` in Kotlin and an
+  `enum` that conforms to `Error` in Swift. A Kotlin case without values is a
+  class too, so it is written `throw AudioError.Interrupted()`.
+- A handler with an answer throws `ModuleError.Detached` once its object has
+  ended.
 - **An exception from a method that does not return `Result` stops the app** with
   the original stack trace. So does a panic in a handler.
 - A handler can also return `Result`. `Err` is thrown as a typed error in Kotlin
@@ -1690,17 +1698,20 @@ and returning to the existing app does not stop, for example, music kept in
 1. find modules among the dependencies;
 2. find annotated items in each crate's source and generate the Kotlin, Swift, and
    TypeScript base classes and glue;
-3. place the Host files and the glue together under the app's `gen/`;
+3. place the glue under the app's `gen/`. The Host files stay in the module and are
+   compiled together with the glue;
 4. generate the registration of all classes. Rust implementations need only this,
    not glue;
 5. add everything to the Gradle and Xcode projects. On the Web, add the JavaScript
    with types erased.
 
 - A check value confirms that the types read from source match those the compiler
-  saw. A mismatch stops the build and names the type.
+  saw. It is compared when Rust first creates an object of a class, so that
+  startup does no work for modules the app has not used.
 - Generated code is not committed, and crates from crates.io are not modified.
-- The glue sits next to the Host files, so `Package.swift` and `build.gradle.kts`
-  do not mention it.
+- `Package.swift` and `build.gradle.kts` do not mention the glue. Gradle gets an
+  extra source folder. SwiftPM only compiles files below a package, so `gen/`
+  contains a folder with the glue and links to the module's own files.
 - `whisker module generate` writes the same files locally for editor completion. It
   is optional.
 - Linking becomes a standard plugin, so that modules are linked by the plugin
@@ -1718,7 +1729,7 @@ and returning to the existing app does not stop, for example, music kept in
 | Reentrancy | While Rust runs on the UI thread, the Host can synchronously call only an object's handler with an answer. A synchronous handler without `&self` is called only when Rust is not running |
 | View operations | Always run after props changed earlier in the same work |
 | Exceptions and panics | Never cross a language boundary |
-| Contract mismatch | Startup compares a hash of the contract and the glue version, and stops with the module's name |
+| Contract mismatch | Creating the first object of a class stops the app, names the class, and asks for a rebuild |
 | Hot Reload | Applies to Rust bodies. A contract change needs a rebuild |
 | Calls that take `ElementRef` | Reach the Host after the screen update, and not at all without a target |
 | Size of a Host container | A change lays out at once if Rust is idle, otherwise once right after the current work |

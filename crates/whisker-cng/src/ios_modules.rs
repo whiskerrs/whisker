@@ -4,9 +4,13 @@
 //! can resolve and compile every native module without a preceding
 //! `whisker run`/`whisker build` staging step.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use whisker_plugin::FileEntry;
+use whisker_plugin::project::ProjectPath;
 
 use crate::modules::{ModulePlatform, NativeManifestKind, ResolvedModule};
 
@@ -15,77 +19,29 @@ pub const WHISKER_IOS_SPM_URL: &str = "https://github.com/whiskerrs/whisker.git"
 /// Exact Swift package version used by generated consumer projects.
 pub const WHISKER_IOS_SPM_VERSION: &str = "0.1.26";
 
-/// Generate the iOS module-aggregator SwiftPM package under
-/// `gen/ios/whisker_modules/`. Module sources stay in their own
-/// package directories — each module ships a hand-written
-/// `Package.swift` — and the aggregator depends on them via
-/// `.package(path: …)`. The Host SDK is the local Whisker source tree
-/// when one is available, otherwise the released package pinned by
-/// [`WHISKER_IOS_SPM_VERSION`].
-///
-/// Mirror of Android's module-aggregator generation for iOS. The Android path
-/// generates `settings.gradle.kts` includes;
-/// the iOS equivalent produces a tiny SwiftPM package the user
-/// app declares as a local Swift Package Dependency.
-///
-/// Layout produced (within `gen/ios/whisker_modules/`):
+/// The `whisker_modules/` SwiftPM package, which is the only one the Xcode
+/// project references:
 ///
 /// ```text
 /// whisker_modules/
-/// ├── Package.swift                       ← generated (aggregator)
-/// └── Sources/WhiskerModules/
-///     └── RegisterAll.swift               ← registers SDK built-ins + modules
+/// ├── Package.swift                       depends on the Host SDK and on every module
+/// ├── Sources/WhiskerModules/
+/// │   └── RegisterAll.swift               registers the built-in elements and the modules
+/// └── packages/<crate>/                   one per module with a contract
+///     ├── Package.swift                   link to the author's file
+///     └── ios/Sources/<Target>/
+///         ├── Player.swift                link to the author's file
+///         └── WhiskerModuleGlue.swift     generated from the Rust contract
 /// ```
 ///
-/// `Package.swift` declares one product (`WhiskerModules`) depending
-/// on the released `WhiskerRuntime` product + each discovered module's
-/// local-path SwiftPM package. The user app's pbxproj references only
-/// `gen/ios/whisker_modules` as an `XCLocalSwiftPackageReference`;
-/// SwiftPM resolves the SDK and module graph transitively.
-///
-/// `RegisterAll.swift` imports every module's SwiftPM library and
-/// exposes the `@objc WhiskerModuleBehaviors.registerAll()` entry
-/// point the AppDelegate calls at launch. The actual registration
-/// work happens inside the per-module
-/// `_whiskerRegisterModules_<TargetName>()` fns that the
-/// `WhiskerModuleCodegenPlugin` emits into each module target.
-///
-/// Empty / non-Swift-contributing module list still writes a
-/// no-op aggregator so the pbxproj reference always resolves
-/// and `AppDelegate.swift` compiles.
-pub fn stage_module_swift_sources(
-    gen_ios: &Path,
-    modules: &[ResolvedModule],
-    workspace_root: &Path,
-) -> Result<()> {
-    let root = gen_ios.join("whisker_modules");
-    let sources_root = root.join("Sources/WhiskerModules");
-
-    // Wipe the previous tree so a removed-or-renamed module doesn't
-    // leave behind a stale Package.swift / RegisterAll.swift entry.
-    if root.exists() {
-        std::fs::remove_dir_all(&root).with_context(|| format!("rm -rf {}", root.display()))?;
-    }
-    std::fs::create_dir_all(&sources_root)
-        .with_context(|| format!("mkdir -p {}", sources_root.display()))?;
-
-    let files = module_files(modules, workspace_root, ModulePlatform::Ios);
-    for (path, entry) in files {
-        let path = gen_ios.join(path.as_str());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, entry.to_bytes()?)?;
-    }
-    Ok(())
-}
-
-/// Declare the aggregator files without writing to the native project.
+/// A module without a contract is referenced in its own directory. SwiftPM
+/// compiles only files below a package, so one with a contract gets a folder
+/// that adds the glue to links created by [`module_links`].
 pub(crate) fn module_files(
     modules: &[ResolvedModule],
     whisker_source: &Path,
     platform: ModulePlatform,
-) -> std::collections::BTreeMap<whisker_plugin::project::ProjectPath, whisker_plugin::FileEntry> {
+) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     // The module manifest is authoritative; unsupported and common-only
     // implementations do not enter SwiftPM's graph.
     let ios_modules: Vec<&ResolvedModule> = modules
@@ -106,22 +62,125 @@ pub(crate) fn module_files(
         .is_dir()
         .then_some(whisker_source);
 
-    use whisker_plugin::{FileEntry, project::ProjectPath};
-    [
-        (
-            ProjectPath::new("whisker_modules/Package.swift").unwrap(),
-            FileEntry::text(render_platform_modules_package_swift(
-                local_whisker_package,
-                &ios_modules,
-                platform,
-            )),
-        ),
-        (
-            ProjectPath::new("whisker_modules/Sources/WhiskerModules/RegisterAll.swift").unwrap(),
-            FileEntry::text(render_register_all_swift(&ios_modules)),
-        ),
-    ]
-    .into()
+    let mut files = BTreeMap::new();
+    let mut linked = BTreeSet::new();
+    for module in &ios_modules {
+        let Some(contract) = module.contract()? else {
+            continue;
+        };
+        let target = crate_to_spm_target(&module.package);
+        let glue = crate::contract::render_swift(&contract, &module.package, &target)
+            .with_context(|| format!("generate the Swift code of `{}`", module.package))?;
+        files.insert(
+            ProjectPath::new(format!(
+                "{}/{}/WhiskerModuleGlue.swift",
+                linked_package(&module.package),
+                target_sources(&target)
+            ))?,
+            FileEntry::text(glue),
+        );
+        linked.insert(module.package.as_str());
+    }
+    files.insert(
+        ProjectPath::new("whisker_modules/Package.swift")?,
+        FileEntry::text(render_platform_modules_package_swift(
+            local_whisker_package,
+            &ios_modules,
+            &linked,
+            platform,
+        )),
+    );
+    files.insert(
+        ProjectPath::new("whisker_modules/Sources/WhiskerModules/RegisterAll.swift")?,
+        FileEntry::text(render_register_all_swift(&ios_modules)),
+    );
+    Ok(files)
+}
+
+fn linked_package(crate_name: &str) -> String {
+    format!("whisker_modules/packages/{crate_name}")
+}
+
+fn target_sources(target: &str) -> String {
+    format!("ios/Sources/{target}")
+}
+
+/// Links that make the folder of a module with a contract look like the author's package.
+pub(crate) fn module_links(
+    modules: &[ResolvedModule],
+    platform: ModulePlatform,
+) -> Result<BTreeMap<ProjectPath, PathBuf>> {
+    let mut links = BTreeMap::new();
+    for module in modules {
+        let Some(manifest) = module
+            .native_manifest(platform)
+            .filter(|manifest| manifest.kind == NativeManifestKind::SwiftPm)
+        else {
+            continue;
+        };
+        if module.contract()?.is_none() {
+            continue;
+        }
+        let sources = target_sources(&crate_to_spm_target(&module.package));
+        let mut source = manifest
+            .path
+            .parent()
+            .context("Package.swift without a directory")?
+            .to_path_buf();
+        let mut link = linked_package(&module.package);
+        let text = std::fs::read_to_string(&manifest.path)
+            .with_context(|| format!("read {}", manifest.path.display()))?;
+        // Real folders lead down to the target. Everything beside them is a link.
+        for (depth, next) in Path::new(&sources)
+            .iter()
+            .map(Some)
+            .chain([None])
+            .enumerate()
+        {
+            // Xcode opens every project it finds below a package, such as the one of an example app.
+            let wanted = |name: &str| depth > 0 || manifest_uses(&text, name);
+            link_entries(&mut links, &source, &link, next, wanted)
+                .with_context(|| format!("link the Swift files of `{}`", module.package))?;
+            if let Some(next) = next {
+                source.push(next);
+                link = format!("{link}/{}", next.to_string_lossy());
+            }
+        }
+    }
+    Ok(links)
+}
+
+/// Whether a manifest names an entry of its folder in a path.
+fn manifest_uses(manifest: &str, name: &str) -> bool {
+    matches!(name, "Package.swift" | "Package.resolved")
+        || ["\"", "\"./"].iter().any(|start| {
+            manifest.contains(&format!("{start}{name}\""))
+                || manifest.contains(&format!("{start}{name}/"))
+        })
+}
+
+fn link_entries(
+    links: &mut BTreeMap<ProjectPath, PathBuf>,
+    source: &Path,
+    link: &str,
+    except: Option<&OsStr>,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let entries =
+        std::fs::read_dir(source).with_context(|| format!("read {}", source.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if Some(name.as_os_str()) == except {
+            continue;
+        }
+        let name = name.to_str().context("file name is not UTF-8")?;
+        if name.starts_with('.') || !wanted(name) {
+            continue;
+        }
+        links.insert(ProjectPath::new(format!("{link}/{name}"))?, entry.path());
+    }
+    Ok(())
 }
 
 /// Convention: SwiftPM library product / target name is the
@@ -193,7 +252,12 @@ pub fn render_modules_package_swift(
     local_whisker_package: Option<&Path>,
     modules: &[&ResolvedModule],
 ) -> String {
-    render_platform_modules_package_swift(local_whisker_package, modules, ModulePlatform::Ios)
+    render_platform_modules_package_swift(
+        local_whisker_package,
+        modules,
+        &BTreeSet::new(),
+        ModulePlatform::Ios,
+    )
 }
 
 /// macOS floor shared by the Host SDK and every generated aggregator.
@@ -202,6 +266,7 @@ pub const MACOS_PLATFORM_MAJOR: u32 = 14;
 fn render_platform_modules_package_swift(
     local_whisker_package: Option<&Path>,
     modules: &[&ResolvedModule],
+    linked: &BTreeSet<&str>,
     platform: ModulePlatform,
 ) -> String {
     let mut out = String::new();
@@ -254,12 +319,15 @@ fn render_platform_modules_package_swift(
         // directory (Package.swift lives there, identity = the
         // crate's dir name — unique). Its target sources live under
         // the package's `ios/` subdir (Expo-style layout).
-        let path = m
-            .native_manifest(platform)
-            .and_then(|manifest| manifest.path.parent())
-            .expect("modules were filtered to SwiftPM manifests")
-            .display()
-            .to_string();
+        let path = if linked.contains(m.package.as_str()) {
+            format!("packages/{}", m.package)
+        } else {
+            m.native_manifest(platform)
+                .and_then(|manifest| manifest.path.parent())
+                .expect("modules were filtered to SwiftPM manifests")
+                .display()
+                .to_string()
+        };
         out.push_str(&format!(
             "        .package(name: {pkg:?}, path: {path:?}),\n",
             pkg = m.package

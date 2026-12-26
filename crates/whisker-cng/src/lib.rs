@@ -32,6 +32,8 @@ mod background;
 #[cfg(feature = "generate")]
 pub mod compose;
 #[cfg(feature = "generate")]
+mod contract;
+#[cfg(feature = "generate")]
 pub mod dependency_graph;
 #[cfg(feature = "generate")]
 pub mod discovery;

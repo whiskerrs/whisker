@@ -101,6 +101,21 @@ pub(crate) fn check_destination(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn link(target: &Path, link: &Path) -> Result<()> {
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link)
+        .with_context(|| format!("link {} to {}", link.display(), target.display()));
+    #[cfg(not(unix))]
+    anyhow::bail!(
+        "Apple projects with a module contract can only be generated on macOS or Linux: {} to {}",
+        link.display(),
+        target.display()
+    )
+}
+
 pub(crate) fn validate(files: &BTreeMap<ProjectPath, FileEntry>) -> Result<()> {
     for (path, entry) in files {
         ensure!(

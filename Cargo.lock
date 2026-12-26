@@ -5545,6 +5545,7 @@ version = "0.19.7"
 dependencies = [
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tokio",
  "trybuild",
  "whisker-animation",
@@ -5553,6 +5554,7 @@ dependencies = [
  "whisker-dev-runtime",
  "whisker-driver",
  "whisker-engine",
+ "whisker-macro-syntax",
  "whisker-macros",
  "whisker-runtime",
  "whisker-subsecond",
@@ -5694,11 +5696,14 @@ dependencies = [
  "cargo_metadata",
  "image",
  "plist",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "toml 0.8.23",
  "whisker-config",
+ "whisker-macro-syntax",
  "whisker-plugin",
 ]
 

@@ -1,12 +1,8 @@
 //! `whisker-secure-store` — hardware-backed secure key-value store.
 //!
-//! **API shape — 5 (Static methods).** See
-//! [`docs/module-api-design.md`](https://github.com/whiskerrs/whisker/blob/main/docs/module-api-design.md)
-//! §"Shape 5". Stateless one-shot operations, namespaced under the
-//! unit struct [`WhiskerSecureStore`] — `save` / `load` / `remove`,
-//! each returning a `Result`. The same shape as
-//! [`whisker-local-store`](https://docs.rs/whisker-local-store), but
-//! the value never touches plaintext storage.
+//! [`save`], [`load`] and [`remove`] work like the functions of
+//! [`whisker-local-store`](https://docs.rs/whisker-local-store), but the
+//! value never touches plaintext storage.
 //!
 //! Backed by the platform's **secure credential storage**:
 //!   - **iOS**: Keychain (`kSecClassGenericPassword`), accessibility
@@ -43,91 +39,119 @@
 //! Unlike `whisker-local-store` (whose backends never fail), a secure
 //! store genuinely can: a Keychain `OSStatus`, a Keystore exception, or
 //! a Tink decrypt failure (e.g. the keyset was invalidated by a factory
-//! reset / credential change) all surface as
-//! `Err(WhiskerModuleError)`. Treat a `load` error the same as a miss
-//! that requires re-authentication rather than a fatal condition.
+//! reset / credential change) all surface as [`ModuleError::Host`]. Treat a
+//! `load` error the same as a miss that requires re-authentication rather
+//! than a fatal condition. Platforms without an implementation return
+//! [`ModuleError::Unavailable`].
 //!
 //! ## Usage
 //!
+//! Call the functions on the UI thread. They panic on any other thread.
+//!
 //! ```ignore
-//! use whisker_secure_store::WhiskerSecureStore;
-//!
-//! WhiskerSecureStore::save("session".into(), session_json)?;
-//! let restored = WhiskerSecureStore::load("session".into())?; // Option<String>
-//! WhiskerSecureStore::remove("session".into())?;
+//! whisker_secure_store::save("session", &session_json)?;
+//! let restored = whisker_secure_store::load("session")?; // Option<String>
+//! whisker_secure_store::remove("session")?;
 //! ```
-//!
-//! ## Native source
-//!
-//! Contributors: the matching platform module lives at
-//!
-//! - iOS: `packages/whisker-secure-store/ios/Sources/WhiskerSecureStore/SecureStoreModule.swift`
-//!   (storage: `SecureStore.swift`)
-//! - Android: `packages/whisker-secure-store/android/src/main/kotlin/rs/whisker/modules/securestore/SecureStoreModule.kt`
-//!   (storage: `SecureStore.kt`)
 
-use whisker::platform_module::{WhiskerModuleError, WhiskerValue};
+use whisker::ModuleError;
 
-/// Typed Rust API for the `WhiskerSecureStore` platform module.
+#[whisker::module]
+struct SecureStore {}
+
+#[whisker::methods(SecureStore)]
+trait SecureStoreSpec {
+    fn new() -> Result<Self, ModuleError>;
+    fn save(&self, key: &str, value: &str) -> Result<(), ModuleError>;
+    fn load(&self, key: &str) -> Result<Option<String>, ModuleError>;
+    fn remove(&self, key: &str) -> Result<(), ModuleError>;
+}
+
+whisker::runtime_local! {
+    static STORE: Result<SecureStore, ModuleError> = SecureStore::new();
+}
+
+fn store() -> Result<SecureStore, ModuleError> {
+    STORE.with(Clone::clone)
+}
+
+/// Encrypts `value` and keeps it under `key` across app launches,
+/// replacing an earlier value.
+pub fn save(key: &str, value: &str) -> Result<(), ModuleError> {
+    store()?.save(key, value)
+}
+
+/// Reads the value under `key`. `None` when there is none.
 ///
-/// Hand-written wrapper over the framework primitive: each method
-/// builds the raw `Vec<WhiskerValue>` arg list, dispatches via
-/// `PlatformModule::named("whisker-secure-store:WhiskerSecureStore").invoke(method, args)`, and
-/// lifts the returned `WhiskerValue` into the matching typed result.
-pub struct WhiskerSecureStore;
+/// Treat a value that cannot be decrypted, for example because the keyset was
+/// invalidated, like a missing one and authenticate again.
+pub fn load(key: &str) -> Result<Option<String>, ModuleError> {
+    store()?.load(key)
+}
 
-impl WhiskerSecureStore {
-    /// Encrypt and persist `value` under `key`. Returns `true` on
-    /// success.
-    ///
-    /// Overwrites any previously-stored value. A subsequent
-    /// [`load`](WhiskerSecureStore::load) with the same key resolves to
-    /// `Some(value)` across app launches. Returns
-    /// `Err(WhiskerModuleError)` if the platform secure store rejects
-    /// the write (Keychain `OSStatus` / Keystore / Tink failure).
-    pub fn save(key: String, value: String) -> Result<bool, WhiskerModuleError> {
-        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
-            .invoke(
-                "save",
-                vec![WhiskerValue::String(key), WhiskerValue::String(value)],
-            );
-        match result {
-            WhiskerValue::Bool(b) => Ok(b),
-            WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
-            other => Err(WhiskerModuleError(format!(
-                "WhiskerSecureStore::save expected Bool, got {other:?}"
-            ))),
+/// Deletes the value under `key`. Does nothing when there is none.
+pub fn remove(key: &str) -> Result<(), ModuleError> {
+    store()?.remove(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use whisker::ModuleContext;
+    use whisker::runtime::reactive::Owner;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeStore {
+        values: RefCell<HashMap<String, String>>,
+    }
+
+    impl SecureStoreSpec for FakeStore {
+        fn new(_: ModuleContext<SecureStore>) -> Result<Self, ModuleError> {
+            Ok(Self::default())
+        }
+
+        fn save(&self, key: &str, value: &str) -> Result<(), ModuleError> {
+            self.values.borrow_mut().insert(key.into(), value.into());
+            Ok(())
+        }
+
+        fn load(&self, key: &str) -> Result<Option<String>, ModuleError> {
+            Ok(self.values.borrow().get(key).cloned())
+        }
+
+        fn remove(&self, key: &str) -> Result<(), ModuleError> {
+            self.values.borrow_mut().remove(key);
+            Ok(())
         }
     }
 
-    /// Decrypt and read the value previously stored under `key`.
-    ///
-    /// Returns `None` when no entry exists. A decryption failure (e.g.
-    /// the keyset was invalidated) surfaces as `Err` — callers should
-    /// generally treat that like a miss and re-authenticate.
-    pub fn load(key: String) -> Result<Option<String>, WhiskerModuleError> {
-        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
-            .invoke("load", vec![WhiskerValue::String(key)]);
-        match result {
-            WhiskerValue::Null => Ok(None),
-            WhiskerValue::String(s) => Ok(Some(s)),
-            WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
-            other => Err(WhiskerModuleError(format!(
-                "WhiskerSecureStore::load expected String or Null, got {other:?}"
-            ))),
-        }
+    #[whisker::test]
+    async fn keeps_values_in_one_store() {
+        let hosts = whisker::test::set_host::<SecureStore, FakeStore>();
+        save("session", "secret").unwrap();
+        assert_eq!(load("session").unwrap().as_deref(), Some("secret"));
+        remove("session").unwrap();
+        assert_eq!(load("session").unwrap(), None);
+        assert_eq!(hosts.alive().len(), 1);
     }
 
-    /// Drop `key`'s entry (if any). No-op when the key isn't present.
-    pub fn remove(key: String) -> Result<(), WhiskerModuleError> {
-        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
-            .invoke("remove", vec![WhiskerValue::String(key)]);
-        match result {
-            WhiskerValue::Null => Ok(()),
-            WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
-            // Permissive: `remove` is documented side-effect-only
-            // (returns null), but a stale return shape shouldn't fail.
-            _ => Ok(()),
-        }
+    #[whisker::test]
+    async fn outlives_the_component_that_used_it_first() {
+        let hosts = whisker::test::set_host::<SecureStore, FakeStore>();
+        let screen = Owner::new(None);
+        screen.with(|| save("session", "secret")).unwrap();
+        screen.dispose();
+        whisker::test::settled().await;
+        assert_eq!(load("session").unwrap().as_deref(), Some("secret"));
+        assert_eq!(hosts.alive().len(), 1);
+    }
+
+    #[whisker::test]
+    async fn is_unavailable_without_an_implementation() {
+        assert_eq!(load("session"), Err(ModuleError::Unavailable));
     }
 }

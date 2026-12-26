@@ -99,6 +99,10 @@ pub fn sync(out_dir: &Path, inputs: &IosInputs) -> Result<bool> {
         out_dir,
         &IosProjectInputs {
             project,
+            links: crate::ios_modules::module_links(
+                &inputs.modules,
+                crate::modules::ModulePlatform::Ios,
+            )?,
             project_name: inputs.scheme.clone(),
             app_crate_dir: None,
             cargo_selection: inputs.cargo_selection.clone(),

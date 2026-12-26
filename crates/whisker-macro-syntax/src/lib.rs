@@ -1,4 +1,5 @@
-//! Shared parse AST for Whisker's `render!`, `css!` and `routes!` macros.
+//! Shared parse AST for Whisker's `render!`, `css!` and `routes!` macros, and
+//! for the annotated items of a module contract.
 //!
 //! This crate holds ONLY the parse side (the AST structs/enums plus
 //! their [`syn::parse::Parse`] impls). It is deliberately NOT a
@@ -16,5 +17,6 @@
 //! and comment trivia.
 
 pub mod compose;
+pub mod contract;
 
 pub use compose::{ComposeArgument, ComposeArguments, ComposeChild, ComposeInput, ComposeNode};

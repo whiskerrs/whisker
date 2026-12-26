@@ -25,6 +25,8 @@ mod frame_timing;
 pub mod lifetime;
 pub mod module;
 pub mod module_measurement;
+#[doc(hidden)]
+pub mod module_object;
 pub mod reactive;
 mod runtime_context;
 mod runtime_instance;

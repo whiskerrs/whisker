@@ -181,6 +181,7 @@ fn ios_stages_assets_and_copies_one_folder_preserving_subdirectories() {
     };
     let input = ios::IosProjectInputs {
         project,
+        links: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
@@ -386,6 +387,7 @@ fn macos_stages_assets_as_one_bundle_resource_folder() {
     };
     let inputs = whisker_cng::macos::MacosProjectInputs {
         project,
+        links: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),

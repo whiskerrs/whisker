@@ -1,0 +1,199 @@
+#if defined(__ANDROID__)
+
+// Calls into generated module glue. Every call happens on the UI thread, below
+// a Java frame, so the thread is always attached.
+
+#include "whisker_module_android.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "whisker_mobile.h"
+
+#define MAX_ARGUMENTS 16
+#define STACK_UNITS 256
+
+typedef struct {
+    jmethodID id;
+    // The first character of the JNI return type, or 'S' for a String.
+    char returns;
+} Method;
+
+typedef struct {
+    jclass glue;
+    size_t count;
+    Method methods[];
+} Class;
+
+static JavaVM* g_vm;
+static jclass g_glue;
+static jmethodID g_resolve, g_describe;
+static jclass g_class;
+static jfieldID g_class_check, g_class_glue, g_class_methods;
+
+static JNIEnv* current_env(void) {
+    JNIEnv* env = NULL;
+    (*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6);
+    return env;
+}
+
+// `NewStringUTF` expects modified UTF-8, which differs for NUL and for
+// characters outside the basic plane. The input is a Rust `str`, so it is valid.
+static jstring to_java(JNIEnv* env, const uint8_t* bytes, size_t length) {
+    jchar stack[STACK_UNITS];
+    jchar* units = length <= STACK_UNITS ? stack : malloc(length * sizeof(jchar));
+    if (units == NULL) abort();
+    size_t count = 0;
+    for (size_t i = 0; i < length;) {
+        uint32_t lead = bytes[i++];
+        if (lead < 0x80) {
+            units[count++] = (jchar)lead;
+            continue;
+        }
+        int more = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        uint32_t code = lead & (0x3Fu >> more);
+        while (more-- > 0) code = (code << 6) | (bytes[i++] & 0x3Fu);
+        if (code < 0x10000) {
+            units[count++] = (jchar)code;
+        } else {
+            code -= 0x10000;
+            units[count++] = (jchar)(0xD800 | (code >> 10));
+            units[count++] = (jchar)(0xDC00 | (code & 0x3FF));
+        }
+    }
+    jstring result = (*env)->NewString(env, units, (jsize)count);
+    if (units != stack) free(units);
+    return result;
+}
+
+static void answer_string(JNIEnv* env, WhiskerMobileModuleAnswer* answer, jstring string) {
+    if (string == NULL) return;
+    jsize length = (*env)->GetStringLength(env, string);
+    jchar* into = answer->reserve(answer->data, WHISKER_MODULE_ANSWER_UTF16, (size_t)length);
+    (*env)->GetStringRegion(env, string, 0, length, into);
+    (*env)->DeleteLocalRef(env, string);
+}
+
+static void answer_bytes(JNIEnv* env, WhiskerMobileModuleAnswer* answer, jbyteArray array) {
+    if (array == NULL) return;
+    jsize length = (*env)->GetArrayLength(env, array);
+    jbyte* into = answer->reserve(answer->data, WHISKER_MODULE_ANSWER_BYTES, (size_t)length);
+    (*env)->GetByteArrayRegion(env, array, 0, length, into);
+    (*env)->DeleteLocalRef(env, array);
+}
+
+static void call_module(void* data, uint32_t number,
+                        const WhiskerMobileModuleArgument* arguments, size_t count,
+                        WhiskerMobileModuleAnswer* answer) {
+    Class* class = data;
+    if (number >= class->count || count > MAX_ARGUMENTS) abort();
+    JNIEnv* env = current_env();
+    jvalue values[MAX_ARGUMENTS];
+    for (size_t i = 0; i < count; ++i) {
+        switch (arguments[i].kind) {
+            case WHISKER_MODULE_ARGUMENT_BOOL:
+                values[i].z = arguments[i].integer != 0;
+                break;
+            case WHISKER_MODULE_ARGUMENT_TEXT:
+                values[i].l = to_java(env, (const uint8_t*)arguments[i].text.ptr, arguments[i].text.len);
+                break;
+            default:
+                values[i].j = arguments[i].integer;
+        }
+    }
+
+    Method method = class->methods[number];
+    jobject returned = NULL;
+    if (!(*env)->ExceptionCheck(env)) {
+        switch (method.returns) {
+            case 'V':
+                (*env)->CallStaticVoidMethodA(env, class->glue, method.id, values);
+                break;
+            case 'Z':
+                answer->integer = (*env)->CallStaticBooleanMethodA(env, class->glue, method.id, values);
+                break;
+            default:
+                returned = (*env)->CallStaticObjectMethodA(env, class->glue, method.id, values);
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (arguments[i].kind == WHISKER_MODULE_ARGUMENT_TEXT) (*env)->DeleteLocalRef(env, values[i].l);
+    }
+
+    jthrowable thrown = (*env)->ExceptionOccurred(env);
+    if (thrown != NULL) {
+        (*env)->ExceptionClear(env);
+        answer->failed = true;
+        answer_bytes(env, answer, (*env)->CallStaticObjectMethod(env, g_glue, g_describe, thrown));
+        (*env)->DeleteLocalRef(env, thrown);
+    } else if (method.returns == 'S') {
+        answer_string(env, answer, returned);
+    } else if (method.returns == '[') {
+        answer_bytes(env, answer, returned);
+    }
+}
+
+// `described` alternates method names and signatures, in the order of the method numbers.
+static Class* load_class(JNIEnv* env, jclass glue, jobjectArray described) {
+    size_t count = (size_t)(*env)->GetArrayLength(env, described) / 2;
+    Class* class = malloc(sizeof(Class) + count * sizeof(Method));
+    if (class == NULL) abort();
+    class->glue = (*env)->NewGlobalRef(env, glue);
+    class->count = count;
+    for (size_t i = 0; i < count; ++i) {
+        jstring name = (*env)->GetObjectArrayElement(env, described, (jsize)(2 * i));
+        jstring signature = (*env)->GetObjectArrayElement(env, described, (jsize)(2 * i + 1));
+        const char* name_chars = (*env)->GetStringUTFChars(env, name, NULL);
+        const char* signature_chars = (*env)->GetStringUTFChars(env, signature, NULL);
+        const char* returns = strrchr(signature_chars, ')') + 1;
+        class->methods[i].id = (*env)->GetStaticMethodID(env, glue, name_chars, signature_chars);
+        class->methods[i].returns = *returns == 'L' ? 'S' : *returns;
+        // A missing method means that the glue and this file disagree. The pending exception names it.
+        if (class->methods[i].id == NULL) (*env)->FatalError(env, "generated module glue has no such method");
+        (*env)->ReleaseStringUTFChars(env, signature, signature_chars);
+        (*env)->ReleaseStringUTFChars(env, name, name_chars);
+        (*env)->DeleteLocalRef(env, signature);
+        (*env)->DeleteLocalRef(env, name);
+    }
+    return class;
+}
+
+static bool resolve_module(const uint8_t* name, size_t length, WhiskerMobileModuleClass* into) {
+    JNIEnv* env = current_env();
+    jstring string = to_java(env, name, length);
+    jobject found = (*env)->CallStaticObjectMethod(env, g_glue, g_resolve, string);
+    (*env)->DeleteLocalRef(env, string);
+    if (found == NULL) return false;
+    jclass glue = (*env)->GetObjectField(env, found, g_class_glue);
+    jobjectArray methods = (*env)->GetObjectField(env, found, g_class_methods);
+    into->data = load_class(env, glue, methods);
+    into->check = (uint64_t)(*env)->GetLongField(env, found, g_class_check);
+    into->call = call_module;
+    (*env)->DeleteLocalRef(env, methods);
+    (*env)->DeleteLocalRef(env, glue);
+    (*env)->DeleteLocalRef(env, found);
+    return true;
+}
+
+bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
+    g_vm = vm;
+    jclass glue = (*env)->FindClass(env, "rs/whisker/module/ModuleGlue");
+    if (glue == NULL) return false;
+    g_glue = (*env)->NewGlobalRef(env, glue);
+    (*env)->DeleteLocalRef(env, glue);
+    jclass class = (*env)->FindClass(env, "rs/whisker/module/ModuleClass");
+    if (class == NULL) return false;
+    g_class = (*env)->NewGlobalRef(env, class);
+    (*env)->DeleteLocalRef(env, class);
+    g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
+    g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
+    g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");
+    g_class_glue = (*env)->GetFieldID(env, g_class, "glue", "Ljava/lang/Class;");
+    g_class_methods = (*env)->GetFieldID(env, g_class, "methods", "[Ljava/lang/String;");
+    if (g_resolve == NULL || g_describe == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL) return false;
+    whisker_module_set_resolver(resolve_module);
+    return true;
+}
+
+#endif

@@ -157,7 +157,7 @@ fn declarations(inputs: &MacosInputs) -> Result<MacosProjectIr> {
         &inputs.modules,
         inputs.host_sdk.as_deref().unwrap_or(&inputs.workspace_root),
         crate::modules::ModulePlatform::Macos,
-    ) {
+    )? {
         files.insert(path, ProjectFile::Generated { entry });
     }
     let mut debug = settings(&[
