@@ -497,14 +497,57 @@ fn ios(root: &Path) -> Result<()> {
     let xctest = Path::new(developer_dir.trim())
         .join("Platforms/iPhoneSimulator.platform/Developer/Library/Xcode/Agents/xctest");
     for bundle in bundles {
-        run(Command::new("xcrun")
+        let mut command = Command::new("xcrun");
+        command
             .arg("simctl")
             .arg("spawn")
             .arg(&device)
             .arg(&xctest)
-            .arg(bundle))?;
+            .arg(bundle);
+        run_xctest(command)?;
     }
     Ok(())
+}
+
+/// Runs an XCTest command, which can exit with status 0 without finishing its tests.
+#[cfg(target_os = "macos")]
+fn run_xctest(mut command: Command) -> Result<()> {
+    let description = describe(&command);
+    let (reader, writer) = io::pipe().context("create test output pipe")?;
+    command.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("start {description}"))?;
+    // `command` holds write ends of the pipe, which would keep the reader from reaching its end.
+    drop(command);
+    let finished = forward_xctest_output(io::BufReader::new(reader), io::stdout().lock())
+        .with_context(|| format!("forward output from {description}"))?;
+    let status = child
+        .wait()
+        .with_context(|| format!("wait for {description}"))?;
+    if !status.success() {
+        bail!("{description} exited with {status}");
+    }
+    if !finished {
+        bail!("{description} exited with {status} before XCTest reported that all tests passed");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn forward_xctest_output(
+    mut reader: impl io::BufRead,
+    mut writer: impl io::Write,
+) -> io::Result<bool> {
+    let mut finished = false;
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        writer.write_all(&line)?;
+        finished |= String::from_utf8_lossy(&line).contains("Test Suite 'All tests' passed");
+        line.clear();
+    }
+    writer.flush()?;
+    Ok(finished)
 }
 
 #[cfg(target_os = "macos")]
@@ -640,6 +683,24 @@ mod tests {
             test_bundles(&bin_dir).unwrap(),
             [bin_dir.join("A.xctest"), bin_dir.join("B.xctest")]
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recognizes_a_finished_xctest_run() {
+        let cut_off = "Test Suite 'All tests' started at 2026-12-26 13:57:24.396.\n\
+                       Test Suite 'BoxShadowLayerTests' passed at 2026-12-26 13:57:24.484.\n\
+                       Test Case '-[T testA]' started.\n";
+        let passed = format!("{cut_off}Test Suite 'All tests' passed at 2026-12-26 13:57:26.1.\n");
+        let failed = format!("{cut_off}Test Suite 'All tests' failed at 2026-12-26 13:57:26.1.\n");
+        for (output, finished) in [(cut_off, false), (&passed, true), (&failed, false)] {
+            let mut forwarded = Vec::new();
+            assert_eq!(
+                forward_xctest_output(output.as_bytes(), &mut forwarded).unwrap(),
+                finished
+            );
+            assert_eq!(forwarded, output.as_bytes());
+        }
     }
 
     #[test]
