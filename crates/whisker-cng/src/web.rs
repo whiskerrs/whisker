@@ -10,10 +10,13 @@ use crate::render::render;
 const CARGO_TOML: &str = include_str!("templates/web/Cargo.toml.template");
 const LIB_RS: &str = include_str!("templates/web/src/lib.rs");
 pub mod application;
+mod module_glue;
 mod project_render;
+pub use module_glue::TypeScriptModule;
+pub(crate) use module_glue::typescript_modules;
 pub use project_render::{
-    WebBuildPlan, WebProjectInputs, distribution_files, load_build_plan, render_project,
-    sync_project,
+    TypeScriptSources, WebBuildPlan, WebProjectInputs, distribution_files, load_build_plan,
+    render_project, sync_project,
 };
 
 /// Fully resolved inputs for one generated Web project.
@@ -37,6 +40,8 @@ pub struct WebInputs {
     pub whisker_web_dependency: String,
     /// Discovered external element definitions for Web.
     pub element_modules: Vec<crate::RustElementModuleInput>,
+    /// Modules whose Web implementation is TypeScript.
+    pub typescript_modules: Vec<TypeScriptModule>,
     /// Bumped whenever the generated project shape changes.
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
@@ -66,7 +71,8 @@ pub fn inputs_from(
         user_crate_path,
         whisker_web_dependency,
         element_modules: Vec::new(),
-        template_version: 17,
+        typescript_modules: Vec::new(),
+        template_version: 18,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -110,6 +116,7 @@ pub fn sync(out_dir: &Path, inputs: &WebInputs) -> Result<bool> {
         out_dir,
         &WebProjectInputs {
             project: *project,
+            typescript: module_glue::sources(&inputs.typescript_modules),
             app_crate_dir: Some(inputs.user_crate_path.clone()),
             cargo_selection: inputs.cargo_selection.clone(),
             template_version: inputs.template_version,
@@ -136,6 +143,10 @@ fn validate(inputs: &WebInputs) -> Result<()> {
 fn template_vars(inputs: &WebInputs) -> std::collections::HashMap<&'static str, String> {
     let mut vars = std::collections::HashMap::new();
     vars.insert("base_path", inputs.base_path.clone());
+    vars.insert(
+        "module_imports",
+        module_glue::imports(&inputs.typescript_modules, &inputs.base_path),
+    );
     vars.insert("app_title_rust", format!("{:?}", inputs.app_name));
     vars.insert("generated_package", inputs.generated_package.clone());
     vars.insert(
@@ -228,7 +239,8 @@ mod tests {
             user_crate_path: PathBuf::from("/tmp/hello"),
             whisker_web_dependency: "{ path = \"/tmp/whisker/platforms/web\" }".into(),
             element_modules: Vec::new(),
-            template_version: 17,
+            typescript_modules: Vec::new(),
+            template_version: 18,
             cargo_selection: crate::CargoSelection::default(),
         }
     }

@@ -49,7 +49,7 @@ pub(super) struct PlatformDeclarationsRaw {
     pub linux: Option<PlatformDeclarationRaw>,
 }
 
-/// One platform declaration. Exactly one of `kind`, `manifest` and `sources` is required.
+/// One platform declaration. Exactly one of `kind`, `manifest`, `module` and `sources` is required.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlatformDeclarationRaw {
@@ -57,6 +57,8 @@ pub(super) struct PlatformDeclarationRaw {
     pub manifest: Option<String>,
     /// Kotlin package of the classes behind a module contract. Android only.
     pub package: Option<String>,
+    /// Path inside the crate of the Rust module with the classes behind a module contract.
+    pub module: Option<String>,
     pub sources: Option<String>,
 }
 
@@ -101,6 +103,10 @@ pub enum ResolvedPlatformImplementation {
     NativeManifest(ResolvedNativeManifest),
     /// A Rust Host adapter linked by Cargo.
     RustHost(ResolvedRustModuleContribution),
+    /// A Rust module inside the crate, which `#[whisker::methods]` links by itself.
+    RustModule(String),
+    /// A folder of TypeScript sources beside their `package.json`.
+    TypeScript(PathBuf),
     /// A directory of C++ sources compiled into the generated Windows application.
     CppSources(PathBuf),
 }
@@ -242,12 +248,23 @@ fn resolve_platform(
         "module `{package}` metadata.whisker.module.platforms.{}.package is only supported beside `manifest` for `android`",
         platform.name(),
     );
-    if let Some(sources) = raw.sources.as_deref() {
+    let declared = [&raw.kind, &raw.manifest, &raw.module, &raw.sources];
+    anyhow::ensure!(
+        declared.iter().filter(|value| value.is_some()).count() == 1,
+        "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind`, `manifest`, `module` and `sources`",
+        platform.name(),
+    );
+    if let Some(module) = &raw.module {
         anyhow::ensure!(
-            raw.kind.is_none() && raw.manifest.is_none(),
-            "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind`, `manifest` and `sources`",
+            syn::parse_str::<syn::Path>(module).is_ok(),
+            "module `{package}` metadata.whisker.module.platforms.{}.module must be the path of a Rust module inside the crate, got {module:?}",
             platform.name(),
         );
+        return Ok(Some(ResolvedPlatformImplementation::RustModule(
+            module.clone(),
+        )));
+    }
+    if let Some(sources) = raw.sources.as_deref() {
         return resolve_cpp_sources(package, manifest_dir, platform, sources).map(Some);
     }
     match (raw.kind.as_deref(), raw.manifest.as_deref()) {
@@ -266,14 +283,7 @@ fn resolve_platform(
             raw.package.as_deref(),
         )
         .map(Some),
-        (Some(_), Some(_)) => Err(anyhow!(
-            "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind` and `manifest`",
-            platform.name(),
-        )),
-        (None, None) => Err(anyhow!(
-            "module `{package}` metadata.whisker.module.platforms.{} must declare `kind = \"common\"` or `manifest = \"...\"`",
-            platform.name(),
-        )),
+        _ => unreachable!("exactly one value is declared"),
     }
 }
 
@@ -355,12 +365,44 @@ fn resolve_platform_manifest(
             )
         }
         ModulePlatform::Web
+            if path.file_name().and_then(|name| name.to_str()) == Some("package.json") =>
+        {
+            resolve_typescript(package, &path)
+        }
+        ModulePlatform::Web
         | ModulePlatform::Macos
         | ModulePlatform::Windows
         | ModulePlatform::Linux => {
             resolve_rust_manifest(package, package_version, registry_source, platform, &path)
         }
     }
+}
+
+fn resolve_typescript(package: &str, manifest: &Path) -> Result<ResolvedPlatformImplementation> {
+    let source = std::fs::read_to_string(manifest)
+        .with_context(|| format!("read {} of module `{package}`", manifest.display()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&source)
+        .with_context(|| format!("parse {} of module `{package}`", manifest.display()))?;
+    anyhow::ensure!(
+        parsed.get("type").and_then(serde_json::Value::as_str) == Some("module"),
+        "module `{package}` needs `\"type\": \"module\"` in {}",
+        manifest.display(),
+    );
+    let has_dependencies = parsed
+        .get("dependencies")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|dependencies| !dependencies.is_empty());
+    anyhow::ensure!(
+        !has_dependencies,
+        "module `{package}` lists npm dependencies in {}, which are not supported yet",
+        manifest.display(),
+    );
+    let folder = manifest
+        .parent()
+        .context("package.json without a directory")?
+        .canonicalize()
+        .with_context(|| format!("canonicalize the folder of {}", manifest.display()))?;
+    Ok(ResolvedPlatformImplementation::TypeScript(folder))
 }
 
 fn resolve_native_manifest(
@@ -634,6 +676,7 @@ mod tests {
             package: None,
             kind: None,
             manifest: None,
+            module: None,
             sources: Some("windows".into()),
         };
         let resolved = resolve_platform(
@@ -674,6 +717,7 @@ mod tests {
             package: None,
             kind: Some("common".into()),
             manifest: Some("web/Cargo.toml".into()),
+            module: None,
             sources: None,
         };
         let error = resolve_platform(
@@ -751,5 +795,49 @@ mod tests {
                 version: "1.2.3".into()
             }
         );
+    }
+
+    fn web_with(package_json: &str) -> Result<Option<ResolvedPlatformImplementation>> {
+        let root = tempdir();
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/package.json"), package_json).unwrap();
+        let raw = serde_json::from_value(serde_json::json!({ "manifest": "web/package.json" }));
+        let raw: PlatformDeclarationRaw = raw.unwrap();
+        resolve_platform("a", "1.0.0", false, &root, ModulePlatform::Web, Some(&raw))
+    }
+
+    #[test]
+    fn a_package_json_marks_the_folder_of_the_typescript_sources() {
+        let Some(ResolvedPlatformImplementation::TypeScript(folder)) =
+            web_with(r#"{ "type": "module", "dependencies": {} }"#).unwrap()
+        else {
+            panic!("expected TypeScript sources");
+        };
+        assert!(folder.ends_with("web"));
+        let error =
+            web_with(r#"{ "type": "module", "dependencies": { "hls.js": "1" } }"#).unwrap_err();
+        assert!(error.to_string().contains("not supported yet"), "{error}");
+    }
+
+    #[test]
+    fn a_platform_has_one_implementation() {
+        let resolve = |value| {
+            let raw: PlatformDeclarationRaw = serde_json::from_value(value).unwrap();
+            let platform = ModulePlatform::Android;
+            resolve_platform("a", "1.0.0", false, Path::new("/"), platform, Some(&raw))
+        };
+        assert_eq!(
+            resolve(serde_json::json!({ "module": "hosts::android" })).unwrap(),
+            Some(ResolvedPlatformImplementation::RustModule(
+                "hosts::android".into()
+            ))
+        );
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "module": "android", "manifest": "build.gradle.kts" }),
+            serde_json::json!({ "module": "src/android.rs" }),
+        ] {
+            assert!(resolve(value.clone()).is_err(), "{value}");
+        }
     }
 }

@@ -61,6 +61,11 @@ public struct ModuleCall {
 
     public func bool(_ index: Int) -> Bool { arguments[index].integer != 0 }
 
+    /// An enum by the position of its case.
+    public func position<T: RawRepresentable>(_ index: Int) -> T where T.RawValue == UInt32 {
+        T(rawValue: UInt32(arguments[index].integer))!
+    }
+
     public func text(_ index: Int) -> String {
         let text = arguments[index].text
         guard let start = text.ptr else { return "" }
@@ -126,9 +131,13 @@ public struct ModuleWriter {
 
     public mutating func bool(_ value: Bool) { bytes.append(value ? 1 : 0) }
 
+    public mutating func position(_ value: UInt32) {
+        withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+    }
+
     public mutating func text(_ value: String) {
         let utf8 = value.utf8
-        withUnsafeBytes(of: UInt32(utf8.count).littleEndian) { bytes.append(contentsOf: $0) }
+        position(UInt32(utf8.count))
         bytes.append(contentsOf: utf8)
     }
 

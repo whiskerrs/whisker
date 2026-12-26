@@ -30,7 +30,7 @@ keyset-wrapping key. `minSdk` is **23** (Keystore master key requirement).
 `remove(key) -> Result<()>`. Keep values small — secrets, not blobs. Call them
 on the UI thread. They panic on any other thread.
 
-Unlike `whisker-local-store`, a secure store can genuinely fail (a
+A secure store can fail on a working device (a
 Keychain `OSStatus`, a Keystore exception, a Tink decrypt failure after
 a credential reset). Those surface as `ModuleError::Host`; treat a
 `load` error like a miss that requires re-authentication.

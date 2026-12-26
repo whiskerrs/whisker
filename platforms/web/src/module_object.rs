@@ -1,0 +1,106 @@
+//! Calls from Rust to the TypeScript classes of modules.
+
+use wasm_bindgen::prelude::*;
+use whisker::__module::{Answer, Argument, ModuleError, NativeClass, set_native_resolver};
+
+#[wasm_bindgen]
+extern "C" {
+    /// Made by the generated `whisker_modules/runtime.js`.
+    type Modules;
+
+    #[wasm_bindgen(thread_local_v2, js_name = "__whisker_modules")]
+    static MODULES: Option<Modules>;
+
+    #[wasm_bindgen(method)]
+    fn connect(this: &Modules, memory: &JsValue);
+
+    /// The class's number, or -1.
+    #[wasm_bindgen(method)]
+    fn find(this: &Modules, name: &str) -> i32;
+
+    #[wasm_bindgen(method)]
+    fn check(this: &Modules, class: i32) -> u64;
+
+    #[wasm_bindgen(method, catch)]
+    fn call(
+        this: &Modules,
+        class: i32,
+        method: u32,
+        arguments: *const Words,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method)]
+    fn describe(this: &Modules, error: &JsValue) -> String;
+}
+
+/// One argument in the layout `runtime.js` reads.
+type Words = [u32; 2];
+
+const MAX_ARGUMENTS: usize = 16;
+
+/// Lets modules reach the classes the page loaded before the application.
+pub(crate) fn install() {
+    set_native_resolver(|name| {
+        let class = with_modules(|modules| {
+            modules.connect(&wasm_bindgen::memory());
+            modules.find(name)
+        })
+        .filter(|class| *class >= 0)?;
+        // The runtime resolves each class once and keeps it for the process.
+        Some(Box::leak(Box::new(JsClass(class))))
+    });
+}
+
+fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
+    MODULES.with(|modules| modules.as_ref().map(run))
+}
+
+struct JsClass(i32);
+
+impl NativeClass for JsClass {
+    fn check(&self) -> u64 {
+        with_modules(|modules| modules.check(self.0)).unwrap_or_default()
+    }
+
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+        let mut words = [[0; 2]; MAX_ARGUMENTS];
+        for (words, argument) in words[..arguments.len()].iter_mut().zip(arguments) {
+            *words = encode(argument);
+        }
+        with_modules(|modules| {
+            modules
+                .call(self.0, method, words.as_ptr())
+                .map(|answer| decode(&answer))
+                .map_err(|error| ModuleError::Host {
+                    message: modules.describe(&error),
+                })
+        })
+        .unwrap_or(Err(ModuleError::Unavailable))
+    }
+}
+
+fn encode(argument: &Argument<'_>) -> Words {
+    match argument {
+        // The slot. JavaScript never holds an object longer than Rust does.
+        Argument::Object(id) => [id.number() as u32, 0],
+        Argument::Bool(value) => [u32::from(*value), 0],
+        Argument::Case(position) => [*position, 0],
+        Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
+    }
+}
+
+fn decode(answer: &JsValue) -> Answer {
+    let mut decoded = Answer::default();
+    if let Some(value) = answer.as_bool() {
+        decoded.integer = i64::from(value);
+    } else if let Some(bytes) = answer.dyn_ref::<js_sys::Uint8Array>() {
+        decoded.bytes = bytes.to_vec();
+    } else {
+        decoded.text = answer.as_string();
+    }
+    decoded
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+#[path = "tests/module_object.rs"]
+mod tests;

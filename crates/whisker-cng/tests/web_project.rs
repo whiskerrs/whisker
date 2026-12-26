@@ -34,6 +34,7 @@ fn base() -> WebProjectInputs {
     };
     WebProjectInputs {
         project: *project,
+        typescript: Default::default(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
         template_version: 17,

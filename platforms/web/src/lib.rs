@@ -30,6 +30,7 @@ mod dom;
 mod input;
 mod measure;
 mod module_api;
+mod module_object;
 mod paint;
 mod scene;
 

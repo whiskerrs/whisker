@@ -24,10 +24,7 @@ let package = Package(
             name: "WhiskerSecureStore",
             dependencies: [
                 .product(name: "WhiskerModule", package: "whisker"),
-            ],
-            // Swift sources under the package's `ios/` directory
-            // (Expo-style layout), next to `android/` and `src/`.
-            path: "ios/Sources/WhiskerSecureStore"
+            ]
         ),
     ]
 )

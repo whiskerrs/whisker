@@ -90,5 +90,6 @@ pub fn run_with_application_hash(
     application: fn() -> Element,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
+    whisker::__module::use_rust_hosts();
     app::run_application(config, application, application_hash)
 }

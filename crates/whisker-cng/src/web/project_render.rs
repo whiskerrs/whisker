@@ -10,6 +10,8 @@ const OUTPUT_ROOT: &str = ".whisker/web-output";
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebProjectInputs {
     pub project: WebProjectIr,
+    /// By crate name.
+    pub typescript: BTreeMap<String, TypeScriptSources>,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -25,6 +27,16 @@ pub struct WebBuildPlan {
     pub base_path: String,
     /// Distribution destination -> staged source; only these files are published.
     pub distribution: BTreeMap<ProjectPath, ProjectPath>,
+    /// By crate name.
+    #[serde(default)]
+    pub typescript: BTreeMap<String, TypeScriptSources>,
+}
+/// The TypeScript of one module.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TypeScriptSources {
+    pub folder: PathBuf,
+    /// Whether to check the types with `whisker_modules/<crate>/tsconfig.json`.
+    pub checked: bool,
 }
 impl WebBuildPlan {
     fn validate(&self) -> Result<()> {
@@ -248,6 +260,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
         generated_artifacts: web.generated_artifacts.clone(),
         base_path: web.base_path.clone(),
         distribution,
+        typescript: inputs.typescript.clone(),
     };
     plan.validate()?;
     insert(

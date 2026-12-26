@@ -1,9 +1,14 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod browser_key;
+#[cfg(test)]
+mod memory_store;
 
 use crate::state::{Connection, Conversation, Library};
+#[cfg(test)]
+use memory_store as local_store;
 use serde::{Deserialize, Serialize};
-use whisker_local_store::WhiskerLocalStore;
+#[cfg(not(test))]
+use whisker_local_store as local_store;
 
 const SETTINGS: &str = "chat.connection.v1";
 const CONVERSATION: &str = "chat.conversation.v1";
@@ -35,9 +40,7 @@ pub fn save_library(library: &Library) -> Result<(), String> {
 }
 
 fn load<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>, String> {
-    let Some(json) =
-        WhiskerLocalStore::load(key.into()).map_err(|_| "Could not load your saved data.")?
-    else {
+    let Some(json) = local_store::load(key).map_err(|_| "Could not load your saved data.")? else {
         return Ok(None);
     };
     let stored: Stored<T> = serde_json::from_str(&json)
@@ -54,10 +57,8 @@ fn save<T: Serialize>(key: &str, value: &T) -> Result<(), String> {
         data: value,
     })
     .map_err(|_| "Could not prepare your data for saving.")?;
-    match WhiskerLocalStore::save(key.into(), json) {
-        Ok(true) => Ok(()),
-        _ => Err("Changes have not been saved. Check your available storage.".into()),
-    }
+    local_store::save(key, &json)
+        .map_err(|_| "Changes have not been saved. Check your available storage.".into())
 }
 
 pub fn secure_keys_available() -> bool {

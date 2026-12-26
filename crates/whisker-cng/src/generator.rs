@@ -705,6 +705,12 @@ fn sync_web(
     )?;
     inputs.cargo_selection = selection.clone();
     inputs.element_modules = rust_element_modules(graph, crate::modules::ModulePlatform::Web);
+    inputs.typescript_modules = crate::web::typescript_modules(&graph.modules)?;
+    let typescript = inputs
+        .typescript_modules
+        .iter()
+        .map(|module| (module.package.clone(), module.sources.clone()))
+        .collect();
     let template_version = inputs.template_version;
     let base_path = inputs.base_path.clone();
     let generated_package = inputs.generated_package.clone();
@@ -764,6 +770,7 @@ fn sync_web(
         &gen_dir,
         &crate::web::WebProjectInputs {
             project: *project,
+            typescript,
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
             template_version,

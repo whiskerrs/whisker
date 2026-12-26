@@ -9,31 +9,30 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Whisker platform module — haptic feedback (impact/selection/notification) via UIFeedbackGenerator (iOS) / Vibrator (Android), mirroring expo-haptics."
+description = "Whisker platform module — haptic feedback (impact/selection/notification) via UIFeedbackGenerator (iOS) / Vibrator (Android) / the Vibration API (Web), mirroring expo-haptics."
 
 # Explicit `include` list — mirrors `whisker-safe-area` / `whisker-image`.
-# `cargo publish` ships the Kotlin + Swift platform sources + the plugin
+# `cargo publish` ships the Host sources of each platform + the plugin
 # binary alongside `src/`, but never the local Gradle / Xcode artifacts.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "bin/**/*.rs",
     "src/**/*.rs",
-    "android/**/*.kt",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "README.md",
 ]
 
-# rlib only. The Whisker module system distributes native sources
-# out-of-band via the `android/` + `ios/` package dirs.
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.haptics" }
+ios = { manifest = "ios/Package.swift" }
+web = { manifest = "web/package.json" }
 macos = { kind = "common" }
 windows = { kind = "common" }
 linux = { kind = "common" }
@@ -42,7 +41,7 @@ linux = { kind = "common" }
 # binary below and runs it during every gen-tree sync. It appends the
 # Android `VIBRATE` permission (a "normal" permission — no runtime
 # dialog); haptics is meaningless without it, so opting into the plugin
-# opts into the permission. Enable via `app.plugin::<WhiskerHaptics>(|c| c)`.
+# opts into the permission. Enable via `app.plugin::<WhiskerHaptics>(|_| {})`.
 [package.metadata.whisker.plugins.whisker-haptics]
 bin = "whisker-haptics-plugin"
 
@@ -71,3 +70,6 @@ anyhow = { workspace = true }
 [features]
 default = ["runtime"]
 runtime = ["dep:whisker"]
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

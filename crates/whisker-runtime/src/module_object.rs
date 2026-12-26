@@ -75,6 +75,9 @@ pub trait Object: Copy + 'static {
     const CHECK: u64;
 
     fn from_id(id: Id) -> Self;
+
+    /// The constructor of the Rust implementation this crate has for the target.
+    fn linked() -> Option<Rc<dyn Any>>;
 }
 
 /// Lets `H` stand in for the Host of an object. Implemented by `#[whisker::methods]`.
@@ -92,7 +95,18 @@ pub type Created<H> = Rc<dyn Fn(Id, &Rc<H>)>;
 pub enum Argument<'a> {
     Object(Id),
     Bool(bool),
+    Case(u32),
     Text(&'a str),
+}
+
+/// The position of an enum's case. Implemented by `#[whisker::data]`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be an argument of a module's method yet",
+    label = "only an enum with `#[whisker::data]` is implemented so far"
+)]
+pub trait Case {
+    fn position(&self) -> u32;
 }
 
 /// What a Host method returned, before [`Returned`] gives it a type.
@@ -116,9 +130,19 @@ pub type ResolveNative = fn(&str) -> Option<&'static dyn NativeClass>;
 
 static RESOLVE_NATIVE: OnceLock<ResolveNative> = OnceLock::new();
 
+/// Marks the process as an app, where objects have their real implementations.
+///
+/// Without it every object is `Unavailable`, so that `cargo test` on a desktop
+/// does not run the implementation meant for apps on it.
 #[doc(hidden)]
 pub fn set_native_resolver(resolve: ResolveNative) {
     let _ = RESOLVE_NATIVE.set(resolve);
+}
+
+/// For Hosts written in Rust, which have no generated glue to resolve.
+#[doc(hidden)]
+pub fn use_rust_hosts() {
+    set_native_resolver(|_| None);
 }
 
 #[derive(Clone)]
@@ -199,18 +223,22 @@ fn implementation<T: Object>() -> Option<Implementation> {
         .0
         .get(&TypeId::of::<T>())
         .cloned();
-    match rust {
+    if rust.is_some() {
+        return rust.map(Implementation::Rust);
+    }
+    let resolve = RESOLVE_NATIVE.get()?;
+    match T::linked() {
         Some(constructor) => Some(Implementation::Rust(constructor)),
-        None => native_class::<T>().map(Implementation::Native),
+        None => native_class::<T>(*resolve).map(Implementation::Native),
     }
 }
 
-fn native_class<T: Object>() -> Option<&'static dyn NativeClass> {
+fn native_class<T: Object>(resolve: ResolveNative) -> Option<&'static dyn NativeClass> {
     let key = TypeId::of::<T>();
     if let Some(class) = NATIVE_CLASSES.with_borrow(|classes| classes.get(&key).copied()) {
         return Some(class);
     }
-    let class = RESOLVE_NATIVE.get()?(T::NAME)?;
+    let class = resolve(T::NAME)?;
     assert!(
         class.check() == T::CHECK,
         "the generated Host code of {} does not match its Rust contract; rebuild with `whisker build` or `whisker run`",
@@ -393,6 +421,15 @@ impl<'a> Reader<'a> {
     fn flag(&mut self) -> bool {
         self.take(1)[0] != 0
     }
+
+    fn length(&mut self) -> u32 {
+        u32::from_le_bytes(self.take(4).try_into().expect("four bytes"))
+    }
+
+    /// The position of an enum's case.
+    pub fn position(&mut self) -> u32 {
+        self.length()
+    }
 }
 
 /// The check value of a type, computed from the type the compiler resolved.
@@ -441,8 +478,8 @@ impl Field for bool {
 
 impl Field for String {
     fn read(reader: &mut Reader<'_>) -> Self {
-        let length = reader.take(4).try_into().expect("four bytes");
-        let bytes = reader.take(u32::from_le_bytes(length) as usize);
+        let length = reader.length();
+        let bytes = reader.take(length as usize);
         String::from_utf8_lossy(bytes).into_owned()
     }
 }
@@ -478,6 +515,11 @@ impl Returned for Option<String> {
 #[doc(hidden)]
 pub fn unpack<T: Field>(answer: &Answer) -> T {
     T::read(&mut Reader(&answer.bytes))
+}
+
+#[doc(hidden)]
+pub fn unknown_case(name: &str, position: u32) -> ! {
+    panic!("the Host returned case {position} of `{name}`, which does not exist")
 }
 
 /// The same functions as `whisker_macro_syntax::contract::check_value`.

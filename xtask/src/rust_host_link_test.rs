@@ -1,9 +1,9 @@
 //! Generated Rust Host consumer link tests.
 //!
-//! Every module with a Web/Linux Rust Host contribution is linked through
+//! Every module with an implementation for Web or Linux is linked through
 //! the same CNG-generated bootstrap used by applications. This catches a
-//! missing common element-schema export or Host module definition before a
-//! package reaches users.
+//! missing common element-schema export, a missing Host module definition, or
+//! TypeScript that does not follow its contract before a package reaches users.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,20 +22,29 @@ pub fn run(root: &Path, host: &str) -> Result<()> {
         _ => bail!("unknown Rust Host {host:?}; expected linux or web"),
     };
     let gen_dir = sync_project(&fixture, target)?;
+    let target_dir = root.join("target/xtask/rust-host-link-test").join(host);
+    if target == GenerationTarget::Web {
+        // Also checks the TypeScript of modules.
+        whisker_build::web::build(&whisker_build::web::WebBuild {
+            dist_dir: gen_dir.join("dist"),
+            project_dir: gen_dir,
+            target_dir,
+            package: format!("{PACKAGE}-whisker-web"),
+            profile: whisker_build::Profile::Debug,
+            features: Vec::new(),
+            capture: None,
+            development: false,
+        })?;
+        return Ok(());
+    }
 
     let mut command = Command::new(super::cargo());
     command
         .current_dir(root)
-        .env(
-            "CARGO_TARGET_DIR",
-            root.join("target/xtask/rust-host-link-test").join(host),
-        )
+        .env("CARGO_TARGET_DIR", target_dir)
         .arg("check")
         .arg("--manifest-path")
         .arg(gen_dir.join("Cargo.toml"));
-    if target == GenerationTarget::Web {
-        command.args(["--target", "wasm32-unknown-unknown"]);
-    }
     super::run(&mut command).with_context(|| format!("link generated {host} Host"))
 }
 

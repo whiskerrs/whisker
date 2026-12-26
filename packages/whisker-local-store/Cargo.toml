@@ -9,36 +9,37 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Reference Whisker platform module — persistent key-value local store wrapping UserDefaults on iOS and SharedPreferences on Android. Doubles as the documented template for first-party Whisker platform modules."
+description = "Whisker platform module — persistent key-value local store. UserDefaults on iOS and macOS, SharedPreferences on Android, localStorage on the Web, and a JSON file on Linux and Windows."
 readme = "../../README.md"
 
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
-    "src/lib.rs",
-    "android/**/*.kt",
-    "ios/**/*.swift",
+    "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "apple/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "README.md",
 ]
 
-# rlib only. The Whisker module system handles native-source
-# distribution out-of-band via the `android/` + `ios/` package dirs
-# — we don't ship a cdylib here. Sibling of `whisker-image` /
-# `whisker-video`.
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
-macos = { manifest = "Package.swift" }
-windows = { manifest = "desktop/Cargo.toml" }
-linux = { manifest = "desktop/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.localstore" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+linux = { module = "desktop" }
+windows = { module = "desktop" }
 
 [dependencies]
-# The umbrella `whisker` crate — same dep app crates use. The proc
-# macros' emit paths (`::whisker::*`) resolve under the `whisker`
-# name. A published module would write `whisker = "0.1"`.
 whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

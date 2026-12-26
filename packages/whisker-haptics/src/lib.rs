@@ -1,71 +1,33 @@
-//! `whisker-haptics` — haptic feedback.
+//! Haptic feedback for Whisker apps, like
+//! [`expo-haptics`](https://docs.expo.dev/versions/latest/sdk/haptics/).
 //!
-//! **API shape — 5 (Static methods).** See
-//! [`docs/module-api-design.md`](https://github.com/whiskerrs/whisker/blob/main/docs/module-api-design.md)
-//! §"Shape 5". Three stateless one-shot operations, namespaced under
-//! the unit struct [`WhiskerHaptics`]:
-//!
-//! - [`impact`](WhiskerHaptics::impact) — a physical "bump", scaled
-//!   by [`ImpactStyle`]. Use for a button/card tap resolving.
-//! - [`selection`](WhiskerHaptics::selection) — a light tick, for
-//!   discrete value changes (e.g. a drag gesture starting).
-//! - [`notification`](WhiskerHaptics::notification) — a longer
-//!   pattern communicating success/warning/error.
-//!
-//! Mirrors [`expo-haptics`](https://docs.expo.dev/versions/latest/sdk/haptics/)'s
-//! three functions exactly.
-//! Web maps these calls to the Vibration API when the browser permits it.
-//! Desktop currently exposes the same API as a successful no-op because
-//! desktop machines do not have a generally available haptic device.
-//!
-//! Deliberately **not async**: the native module DSL only supports
-//! synchronous `Function`s today (no `AsyncFunction` yet). Firing a
-//! haptic is already effectively instant on both platforms, so no
-//! `resource()`/`spawn_blocking()` wrapping is needed at call sites.
-//!
-//! ## Usage
+//! - [`impact`] is a physical bump, for a tap on a button or card.
+//! - [`selection`] is a light tick, for a value that changes in steps.
+//! - [`notification`] is a longer pattern for a success, a warning or an error.
 //!
 //! ```ignore
-//! use whisker_haptics::{ImpactStyle, WhiskerHaptics};
+//! use whisker_haptics::ImpactStyle;
 //!
-//! let _ = WhiskerHaptics::impact(ImpactStyle::Light);
+//! whisker_haptics::impact(ImpactStyle::Light);
 //! ```
+//!
+//! Call the functions on the UI thread. They panic on any other thread.
+//!
+//! iOS uses `UIFeedbackGenerator`, Android `Vibrator`, and the Web the
+//! Vibration API. Desktop platforms and browsers without it do nothing.
 //!
 //! ## Android permission
 //!
-//! Requires `android.permission.VIBRATE` — injected automatically by
-//! this crate's build plugin when the consuming app opts in via
-//! `app.plugin::<WhiskerHaptics>(|c| c)` in `whisker.rs`.
-//!
-//! ## Native source
-//!
-//! - iOS: `packages/whisker-haptics/ios/Sources/WhiskerHaptics/HapticsModule.swift`
-//! - Android: `packages/whisker-haptics/android/src/main/kotlin/rs/whisker/modules/haptics/HapticsModule.kt`
+//! Android needs `android.permission.VIBRATE`, and a call without it stops the
+//! app. The plugin of this crate adds it to an app that calls
+//! `app.plugin::<WhiskerHaptics>(|_| {})` in `whisker.rs`.
 
-/// Plugin (`Android VIBRATE` manifest injection). Always compiles —
-/// independent of the `runtime` feature so the `whisker.rs` config
-/// probe (which pulls this crate with `default-features = false`)
-/// can still resolve `WhiskerHaptics`.
 mod plugin;
 pub use plugin::*;
 
-/// `WhiskerHaptics` runtime API. Gated behind the default-on
-/// `runtime` feature so the config probe build path can skip the
-/// heavyweight `whisker` umbrella crate (mobile Host bridge, driver, render
-/// layer). Apps depending on `whisker-haptics` for actual haptic
-/// calls get this re-exported automatically; the probe only sees the
-/// plugin types.
+// `whisker.rs` uses only the plugin and turns this feature off, so that it
+// builds without the `whisker` crate.
 #[cfg(feature = "runtime")]
 mod runtime;
 #[cfg(feature = "runtime")]
-pub use runtime::{ImpactStyle, NotificationType};
-
-/// Empty visual schema paired with the service-only Web haptics Host module.
-#[cfg(feature = "runtime")]
-#[doc(hidden)]
-pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
-    whisker::ElementModuleDefinition::new(
-        env!("CARGO_PKG_NAME"),
-        std::iter::empty::<whisker::ElementProviderMetadata>(),
-    )
-}
+pub use runtime::{ImpactStyle, NotificationType, impact, notification, selection};

@@ -10,11 +10,12 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, Method, Methods, Part, Type, check_value,
+    self as syntax, Data, DataKind, Method, Methods, Part, Type, check_value,
 };
 
 mod kotlin;
 mod swift;
+pub(crate) mod typescript;
 
 pub(crate) use kotlin::render as render_kotlin;
 pub(crate) use swift::render as render_swift;
@@ -38,8 +39,34 @@ impl Contract {
     pub fn read(lib_source: &Path) -> Result<Option<Self>> {
         let mut reader = Reader::default();
         let directory = lib_source.parent().context("library without a directory")?;
-        reader.file(lib_source, directory, false)?;
+        reader.file(lib_source, directory, Gate::Open)?;
         reader.finish()
+    }
+}
+
+/// The `#[cfg]` around an item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Open,
+    /// `#[cfg(feature = "…")]`. The items are the same on every platform, so
+    /// they are read as if the feature were on.
+    Feature,
+    Closed,
+}
+
+impl Gate {
+    fn with(self, attributes: &[Attribute]) -> Self {
+        let own = attributes
+            .iter()
+            .filter(|attribute| attribute.path().is_ident("cfg"))
+            .map(|attribute| match attribute.parse_args::<syn::Meta>() {
+                Ok(syn::Meta::NameValue(pair)) if pair.path.is_ident("feature") => Self::Feature,
+                _ => Self::Closed,
+            });
+        own.fold(self, |gate, own| match (gate, own) {
+            (Self::Closed, _) | (_, Self::Closed) => Self::Closed,
+            _ => Self::Feature,
+        })
     }
 }
 
@@ -51,29 +78,23 @@ struct Reader {
 }
 
 impl Reader {
-    fn file(&mut self, path: &Path, children: &Path, conditional: bool) -> Result<()> {
+    fn file(&mut self, path: &Path, children: &Path, gate: Gate) -> Result<()> {
         let source =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         // A crate without annotations never has to parse with this version of `syn`.
         let parsed = syn::parse_file(&source).map_err(|error| located(path, &error))?;
-        self.items(&parsed.items, path, children, conditional)
+        self.items(&parsed.items, path, children, gate)
     }
 
-    fn items(
-        &mut self,
-        items: &[Item],
-        path: &Path,
-        children: &Path,
-        conditional: bool,
-    ) -> Result<()> {
+    fn items(&mut self, items: &[Item], path: &Path, children: &Path, gate: Gate) -> Result<()> {
         for item in items {
             let attributes = attributes(item);
             if attributes.iter().any(is_test) {
                 continue;
             }
-            let conditional = conditional || attributes.iter().any(|a| a.path().is_ident("cfg"));
+            let gate = gate.with(attributes);
             match item {
-                Item::Mod(module) => self.module(module, path, children, conditional)?,
+                Item::Mod(module) => self.module(module, path, children, gate)?,
                 Item::Macro(call) => ensure!(
                     !mentions_annotation(&call.mac.tokens.to_string()),
                     "{}: `#[whisker::…]` items cannot be inside a macro call",
@@ -82,8 +103,8 @@ impl Reader {
                 _ => {
                     if let Some((name, attribute)) = annotation(attributes) {
                         ensure!(
-                            !conditional,
-                            "{}: `#[whisker::{name}]` items cannot be behind `#[cfg]`",
+                            gate != Gate::Closed,
+                            "{}: `#[whisker::{name}]` items cannot be behind `#[cfg]`, except `#[cfg(feature = \"…\")]`",
                             path.display()
                         );
                         self.annotated(item, &name, attribute)
@@ -95,39 +116,37 @@ impl Reader {
         Ok(())
     }
 
-    fn module(
-        &mut self,
-        module: &ItemMod,
-        path: &Path,
-        children: &Path,
-        conditional: bool,
-    ) -> Result<()> {
+    fn module(&mut self, module: &ItemMod, path: &Path, children: &Path, gate: Gate) -> Result<()> {
         let name = module.ident.unraw().to_string();
         let own = children.join(&name);
         if let Some((_, items)) = &module.content {
-            return self.items(items, path, &own, conditional);
+            return self.items(items, path, &own, gate);
         }
         if let Some(relative) = explicit_path(&module.attrs) {
             let file = path.parent().unwrap_or(children).join(relative);
             let children = file.parent().unwrap_or(children).to_path_buf();
-            return self.file(&file, &children, conditional);
+            return self.file(&file, &children, gate);
         }
         let flat = children.join(format!("{name}.rs"));
         let nested = own.join("mod.rs");
         for file in [flat, nested] {
             if file.is_file() {
-                return self.file(&file, &own, conditional);
+                return self.file(&file, &own, gate);
             }
         }
         // A file for another platform or a disabled feature may not be packaged.
-        ensure!(conditional, "{}: no file for `mod {name}`", path.display());
+        ensure!(
+            gate != Gate::Open,
+            "{}: no file for `mod {name}`",
+            path.display()
+        );
         Ok(())
     }
 
     fn annotated(&mut self, item: &Item, name: &str, attribute: &Attribute) -> syn::Result<()> {
         match (name, item) {
             ("module", Item::Struct(item)) => self.modules.push(syntax::parse_module(item)?),
-            ("data", Item::Struct(item)) => self.data.push(syntax::parse_data(item)?),
+            ("data", item) => self.data.push(syntax::parse_data(item)?),
             ("methods", Item::Trait(item)) => {
                 let object = attribute.parse_args()?;
                 self.methods.push(syntax::parse_methods(object, item)?);
@@ -166,6 +185,14 @@ impl Reader {
             };
             let check = check(&methods.parts(), &by_name)
                 .with_context(|| format!("in the methods of `{name}`"))?;
+            for (argument, ty) in methods.methods.iter().flat_map(|method| &method.arguments) {
+                let is_struct = matches!(ty, Type::Data(data)
+                    if matches!(by_name[&data.unraw().to_string()].kind, DataKind::Struct(_)));
+                ensure!(
+                    !is_struct,
+                    "in the methods of `{name}`: `{argument}` is a struct, which cannot be an argument yet"
+                );
+            }
             objects.push(Object {
                 methods: methods.clone(),
                 check,
@@ -276,14 +303,30 @@ fn camel_case(name: &Ident) -> String {
     out
 }
 
+/// `Light` → `light`
+fn case_name(name: &Ident) -> String {
+    let name = name.unraw().to_string();
+    let mut characters = name.chars();
+    characters
+        .next()
+        .into_iter()
+        .flat_map(char::to_lowercase)
+        .chain(characters)
+        .collect()
+}
+
 /// Two names that differ in Rust but not on the Host.
-fn ensure_distinct<'a>(what: &str, names: impl Iterator<Item = &'a Ident>) -> Result<()> {
+fn ensure_distinct<'a>(
+    what: &str,
+    convert: fn(&Ident) -> String,
+    names: impl Iterator<Item = &'a Ident>,
+) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     for name in names {
         ensure!(
-            seen.insert(camel_case(name)),
+            seen.insert(convert(name)),
             "{what} has two names that become `{}`",
-            camel_case(name)
+            convert(name)
         );
     }
     Ok(())
@@ -292,14 +335,18 @@ fn ensure_distinct<'a>(what: &str, names: impl Iterator<Item = &'a Ident>) -> Re
 impl Contract {
     fn ensure_host_names(&self) -> Result<()> {
         for data in &self.data {
-            ensure_distinct(
-                &format!("`{}`", data.name),
-                data.fields.iter().map(|(name, _)| name),
-            )?;
+            let what = format!("`{}`", data.name);
+            match &data.kind {
+                DataKind::Struct(fields) => {
+                    ensure_distinct(&what, camel_case, fields.iter().map(|(name, _)| name))?;
+                }
+                DataKind::Enum(cases) => ensure_distinct(&what, case_name, cases.iter())?,
+            }
         }
         for object in &self.objects {
             ensure_distinct(
                 &format!("`{}`", object.methods.trait_name),
+                camel_case,
                 object.methods.methods.iter().map(|method| &method.name),
             )?;
         }
@@ -362,7 +409,10 @@ mod tests {
             fn is_open(&self) -> Result<bool, ModuleError>;
             fn last_title(&self) -> Result<Option<String>, ModuleError>;
             fn first_note(&self, find_all: &str) -> Result<Note, ModuleError>;
+            fn sort(&self, order: Order);
+            fn order(&self) -> Result<Order, ModuleError>;
         }
+        #[whisker::data] enum Order { Newest, Title }
         #[whisker::data] struct Note { title: String, sub_title: Option<String>, author: Author }
         #[whisker::data] struct Author { r#class: String, known: Option<bool> }
     ";
@@ -377,7 +427,8 @@ mod tests {
             (
                 "lib.rs",
                 "mod a; mod b { mod c; } #[path = \"else/where.rs\"] mod d;
-                 #[cfg(test)] mod tests; #[cfg(windows)] mod missing;",
+                 #[cfg(test)] mod tests; #[cfg(windows)] mod missing;
+                 #[cfg(feature = \"extra\")] mod extra;",
             ),
             ("a.rs", "mod inner;"),
             ("a/inner.rs", "#[whisker::module] struct One {}"),
@@ -387,11 +438,12 @@ mod tests {
             ),
             ("else/where.rs", "#[whisker::data] struct Two { a: bool }"),
             ("tests.rs", "#[whisker::module] struct Three {}"),
+            ("extra.rs", "#[whisker::data] enum Four { A }"),
         ])
         .unwrap()
         .unwrap();
         assert_eq!(contract.objects.len(), 1);
-        assert_eq!(contract.data.len(), 1);
+        assert_eq!(contract.data.len(), 2);
     }
 
     #[test]
@@ -411,6 +463,14 @@ mod tests {
             (one.to_owned(), "needs exactly one trait"),
             (methods.to_owned(), "needs a struct `One`"),
             (format!("#[cfg(unix)] {one} {methods}"), "behind `#[cfg]`"),
+            (
+                "#[whisker::module] struct One {} #[whisker::data] struct Two { a: bool }
+                 #[whisker::methods(One)] trait S {
+                     fn new(two: Two) -> Result<Self, ModuleError>;
+                 }"
+                .to_owned(),
+                "`two` is a struct",
+            ),
             (format!("any! {{ {one} }}"), "inside a macro call"),
             (
                 format!("{one} {methods} #[whisker::data] struct One {{ a: bool }}"),

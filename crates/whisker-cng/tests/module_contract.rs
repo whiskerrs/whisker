@@ -21,14 +21,10 @@ impl Fixture {
         let _ = std::fs::remove_dir_all(&root);
         let fixture = Self(root);
         fixture.write("module/src/lib.rs", CONTRACT);
-        fixture.write(
-            "module/Package.swift",
-            r#"path: "ios/Sources/ANotes", "./vendored/A.xcframework""#,
-        );
-        fixture.write("module/vendored/A.xcframework/x.txt", "author");
-        fixture.write("module/ios/Sources/ANotes/Notes.swift", "// author");
-        fixture.write("module/ios/Sources/ANotes/Parts/Part.swift", "// author");
-        fixture.write("module/ios/Frameworks/x.txt", "author");
+        fixture.write("module/apple/Package.swift", "// author");
+        fixture.write("module/apple/vendored/A.xcframework/x.txt", "author");
+        fixture.write("module/apple/Sources/ANotes/Notes.swift", "// author");
+        fixture.write("module/apple/Sources/ANotes/Parts/Part.swift", "// author");
         fixture.write("module/example/Cargo.toml", "author");
         fixture
     }
@@ -49,7 +45,7 @@ impl Fixture {
             platforms: ResolvedModulePlatforms {
                 ios: Some(ResolvedPlatformImplementation::NativeManifest(
                     ResolvedNativeManifest {
-                        path: root.join("Package.swift"),
+                        path: root.join("apple/Package.swift"),
                         kind: NativeManifestKind::SwiftPm,
                         kotlin_package: None,
                     },
@@ -100,10 +96,9 @@ fn the_swift_package_links_to_the_author_and_adds_the_glue() {
     );
 
     let package = out.join("whisker_modules/packages/a-notes");
-    let target = package.join("ios/Sources/ANotes");
+    let target = package.join("Sources/ANotes");
     for link in [
         package.join("Package.swift"),
-        package.join("ios/Frameworks"),
         package.join("vendored"),
         target.join("Notes.swift"),
         target.join("Parts"),
@@ -111,13 +106,12 @@ fn the_swift_package_links_to_the_author_and_adds_the_glue() {
         assert!(link.is_symlink(), "{}", link.display());
         assert!(link.exists(), "{}", link.display());
     }
-    assert!(!package.join("example").exists());
     let glue = std::fs::read_to_string(target.join("WhiskerModuleGlue.swift")).unwrap();
     assert!(glue.contains("_whiskerRegisterModules_ANotes"));
     let manifest = std::fs::read_to_string(out.join("whisker_modules/Package.swift")).unwrap();
     assert!(manifest.contains(r#".package(name: "a-notes", path: "packages/a-notes")"#));
 
-    fixture.write("module/ios/Sources/ANotes/More.swift", "// author");
+    fixture.write("module/apple/Sources/ANotes/More.swift", "// author");
     assert!(
         fixture.sync(&out, vec![fixture.module()]),
         "a file was added"
@@ -127,8 +121,8 @@ fn the_swift_package_links_to_the_author_and_adds_the_glue() {
     assert!(fixture.sync(&out, Vec::new()));
     assert!(!package.exists());
     for file in [
-        "ios/Sources/ANotes/Parts/Part.swift",
-        "ios/Frameworks/x.txt",
+        "apple/Sources/ANotes/Parts/Part.swift",
+        "apple/vendored/A.xcframework/x.txt",
     ] {
         assert!(fixture.0.join("module").join(file).is_file(), "{file}");
     }
