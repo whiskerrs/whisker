@@ -22,6 +22,7 @@ android {
 
 dependencies {
     implementation("rs.whisker:whisker-module-android:0.1.21")
+    implementation("androidx.activity:activity:1.8.2")
     implementation("androidx.browser:browser:1.8.0")
     testImplementation("junit:junit:4.13.2")
 }

@@ -4,7 +4,7 @@ import java.net.URLDecoder
 import java.util.Locale
 
 /**
- * Decides whether an incoming deep link completes a pending auth session.
+ * Decides whether an incoming URL completes a pending auth session.
  *
  * Parsing follows the generic RFC 3986 component split (Appendix B), which
  * is also how `android.net.Uri` slices a string. Unlike `java.net.URI`, it

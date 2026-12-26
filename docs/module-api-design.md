@@ -515,18 +515,17 @@ returns `WebBrowserError::InvalidUrl`. Host name characters are not restricted, 
 internationalized and underscore host names are accepted. Application callback
 schemes are not system-browser launch URLs and are not subject to this policy.
 
-## Android deep links and authentication
+## Android login redirects
 
-The generated Activity forwards an intent only when its action is ACTION_VIEW and
-its data resolves, through this package's declared intent filters, to that same
-Activity. This covers the `url_schemes` filter and any ACTION_VIEW filter a project
-plugin adds to the Activity, such as App Links or an `https` OAuth redirect.
-Explicit intents carrying other actions or undeclared data are dropped. Both
-initial launch and onNewIntent use the same Host check.
+`open_auth_session` listens for new intents of the Activity that shows the Whisker
+view while a login is open. It accepts an `ACTION_VIEW` intent whose URL matches the
+redirect URL. The Activity must be a `ComponentActivity`, and the redirect must
+reach it through an intent filter: `app.url_scheme`, or a filter that a project
+plugin adds, such as App Links or an `https` redirect.
 
-OAuth redirect interception splits URLs into RFC 3986 components and compares
-scheme, authority host, effective port and encoded path, and preserves any fixed
-callback query parameters. Scheme-only (`myapp://`), opaque (`myapp:callback`) and
+The comparison splits URLs into RFC 3986 components and looks at
+scheme, authority host, effective port, encoded path, and any fixed query
+parameters of the redirect URL. Scheme-only (`myapp://`), opaque (`myapp:callback`) and
 non-hostname authorities (`myapp://auth_cb/x`) are supported. A redirect URL that
 cannot match, for example one with a fragment or user info, fails the session
 immediately with an error. It does not infer authenticity from URL matching: the

@@ -22,7 +22,7 @@
 //! |---|---|---|
 //! | iOS | `SFSafariViewController` | `ASWebAuthenticationSession` |
 //! | macOS | default browser | `ASWebAuthenticationSession` |
-//! | Android | Custom Tab | Custom Tab and a deep link |
+//! | Android | Custom Tab | Custom Tab and an intent filter |
 //! | Web | popup | popup |
 //! | Linux and Windows | default browser | [`WebBrowserError::Unsupported`] |
 //!
@@ -39,8 +39,9 @@
 //!
 //! Use a scheme that your app owns. iOS and macOS need no registration. Android needs
 //! `app.url_scheme("myapp")` in `whisker.rs`, or an `ACTION_VIEW` filter that a plugin adds to
-//! `MainActivity`, and refuses a redirect URL with a fragment or user info. On the Web the
-//! redirect URL must have the origin of the app.
+//! `MainActivity`, and refuses a redirect URL with a fragment or user info. In an app that embeds
+//! Whisker, the redirect must reach the Activity that shows it, and that has to be a
+//! `ComponentActivity`. On the Web the redirect URL must have the origin of the app.
 
 use std::cell::Cell;
 use std::fmt;
