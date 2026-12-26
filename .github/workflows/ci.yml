@@ -284,8 +284,10 @@ jobs:
           packages: platform-tools
       - run: cargo xtask android-unit-test
 
-  mobile-link-test-ios:
-    name: Mobile consumer link (iOS)
+  # GitHub cancels a job it finds no Apple silicon runner for within 15 minutes,
+  # so the macOS checks share one job: each extra one is another chance to fail.
+  apple:
+    name: Apple Hosts (iOS / macOS)
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
@@ -295,23 +297,39 @@ jobs:
         with:
           targets: aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
+      - name: WebView origin policy (Swift)
+        if: needs.changes.outputs.webview == 'true'
+        working-directory: packages/whisker-webview
+        run: |
+          mkdir -p build
+          swiftc -parse-as-library ios/Sources/WhiskerWebview/OriginPolicy.swift tests/OriginPolicyTest.swift -o build/origin-policy
+          build/origin-policy tests
       - name: Build and inspect generated iOS consumer
+        if: ${{ !cancelled() }}
         run: cargo xtask mobile-link-test ios
         # Cross-target feature flags can emit rustc's own compatibility
         # warnings. The regular clippy job remains the source warning gate.
         env:
           RUSTFLAGS: ""
       - name: Check the packaged crates for iOS
+        if: ${{ !cancelled() }}
         run: cargo xtask packaged-check ios
         env:
           RUSTFLAGS: ""
-
-      - name: Build generated app with embedded Share Extension
-        run: cargo test -p whisker-cng --test ios_project xcode_builds_app_and_embedded_share_extension -- --ignored
       - name: Build and inspect generated macOS consumer
+        if: ${{ !cancelled() }}
         run: cargo xtask mobile-link-test macos
         env:
           RUSTFLAGS: ""
+      - name: Build generated app with embedded Share Extension
+        if: ${{ !cancelled() }}
+        run: cargo test -p whisker-cng --test ios_project xcode_builds_app_and_embedded_share_extension -- --ignored
+      - name: Host conformance (macOS)
+        if: ${{ !cancelled() }}
+        run: cargo xtask host-conformance macos
+      - name: Host conformance (iOS)
+        if: ${{ !cancelled() }}
+        run: cargo xtask host-conformance ios
 
   webview-origin-policy-kotlin:
     name: WebView origin policy (Kotlin)
@@ -329,19 +347,6 @@ jobs:
           java-version: 17
       - run: mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/elements/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar
       - run: java -jar build/origin-policy.jar tests
-
-  webview-origin-policy-swift:
-    name: WebView origin policy (Swift)
-    needs: changes
-    if: needs.changes.outputs.webview == 'true'
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: packages/whisker-webview
-    steps:
-      - uses: actions/checkout@v4
-      - run: mkdir -p build && swiftc -parse-as-library ios/Sources/WhiskerWebview/OriginPolicy.swift tests/OriginPolicyTest.swift -o build/origin-policy
-      - run: build/origin-policy tests
 
   msrv:
     name: MSRV
@@ -470,24 +475,6 @@ jobs:
           arch: x86_64
           profile: pixel_7_pro
           script: cargo xtask host-conformance android
-
-  host-conformance-ios:
-    name: Host conformance (iOS)
-    needs: changes
-    if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo xtask host-conformance ios
-
-  host-conformance-macos:
-    name: Host conformance (macOS)
-    needs: changes
-    if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo xtask host-conformance macos
 
   coverage:
     name: coverage (cargo-llvm-cov)
