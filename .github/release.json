@@ -75,8 +75,6 @@
     "whisker-video-web": "0.14.11",
     "whisker-web": "0.19.7",
     "whisker-web-browser": "0.14.11",
-    "whisker-web-browser-desktop": "0.14.11",
-    "whisker-web-browser-web": "0.14.11",
     "whisker-webview": "0.14.12",
     "whisker-wgpu": "0.1.2",
     "whisker-windows": "0.19.7"
@@ -212,8 +210,6 @@
       "whisker-video-web": "7449e162d95b24c866e70fcf958371cc3ede54a53da72378a44344cc87527cf9",
       "whisker-web": "b552cf19b22d112617e9df14966da8f47cc23c464e3aa3f84f8242505d8267bb",
       "whisker-web-browser": "6394ff0bc70381767166c5a12d5b4609ca471daf8c8a66eae7511794d2b2ac3a",
-      "whisker-web-browser-desktop": "4e12ee0cca5b32dc99e164ddb4c959db6960face15f8cfa10ad7ec17d3230c3f",
-      "whisker-web-browser-web": "7eb74c73d52ededa080088cc56f4034cc2fa25f52d079ce4ffc3c961d348bab0",
       "whisker-webview": "47b3541f702c3bc9df8b8e320f61e2850980c8079bea5113e2bc280d290df3af",
       "whisker-wgpu": "7bf32f0b8cad5af520332b272c42f404d9d192dc057133971df24498a04f9c15",
       "whisker-windows": "6b9b521e5273c7080707e771ac38c0d343914486d3d97ef180ef19099ed92c99"

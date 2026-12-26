@@ -379,7 +379,7 @@ pub mod __main_runtime {
     target_os = "windows"
 ))]
 pub mod __driver_runtime {
-    pub use whisker_driver::ffi_object::set_module_resolver;
+    pub use whisker_driver::ffi_object::{finish_module_call, set_module_resolver};
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
         dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,

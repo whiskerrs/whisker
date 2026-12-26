@@ -91,9 +91,11 @@ fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
             .collect();
         writeln!(
             out,
-            "    func {}({}){}{}",
+            "    {}func {}({}){}{}{}",
+            if method.is_async { "@MainActor " } else { "" },
             member(&method.name),
             arguments.join(", "),
+            if method.is_async { " async" } else { "" },
             if method.fallible { " throws" } else { "" },
             match &method.output {
                 Type::Unit => String::new(),
@@ -136,10 +138,23 @@ fn glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
     )?;
     writeln!(
         out,
-        "        case {}:\n            call.detach({host}.self).close()",
+        "        case {}:\n            call.end({host}.self) {{ $0.close() }}",
         syntax::CLOSE
     )?;
+    writeln!(
+        out,
+        "        case {}:\n            call.cancel()",
+        syntax::CANCEL
+    )?;
     for (number, method) in methods.numbered() {
+        if method.is_async {
+            writeln!(
+                out,
+                "        case {number}:\n{}",
+                start(method, &class, &host)
+            )?;
+            continue;
+        }
         let run = format!(
             "{}{find}.{}({})",
             if method.fallible { "try " } else { "" },
@@ -160,6 +175,34 @@ fn glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         "        default:\n            fatalError(\"{crate_name}:{class} has no method \\(method)\")\n        }}\n    }}"
     )?;
     Ok(())
+}
+
+/// The arguments are read first, because they are gone when the method runs.
+fn start(method: &Method, class: &str, host: &str) -> String {
+    let mut out = String::new();
+    for (index, (value, (_, ty))) in passed(method).zip(&method.arguments).enumerate() {
+        out += &format!("            let a{index}: {} = {value}\n", swift_type(ty));
+    }
+    let arguments: Vec<_> = (0..method.arguments.len())
+        .map(|index| format!("a{index}"))
+        .collect();
+    let run = format!(
+        "try await ($0 as any {class}Methods).{}({})",
+        member(&method.name),
+        arguments.join(", ")
+    );
+    let body = match &method.output {
+        Type::Unit => format!("{run}\n                return .done"),
+        Type::Bool => format!("return .bool({run})"),
+        Type::Data(_) => format!(
+            "let value = {run}\n                var writer = ModuleWriter()\n                writer.put(value)\n                return .data(writer)"
+        ),
+        _ => format!("return .text({run})"),
+    };
+    out + &format!(
+        "            call.start({host}.self, {}) {{\n                {body}\n            }}",
+        method.arguments.len() + 1
+    )
 }
 
 /// Reads the arguments of a call. Index 0 is the object.
@@ -261,13 +304,15 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func close()\n",
             "enum Order: UInt32 {\n    case newest, title\n}",
             ".sort(call.position(1))",
             "typealias NotesSpec = NotesBase & NotesMethods",
             "public func _whiskerRegisterModules_WhiskerNotes() {",
             "ModuleGlue.register(\"whisker-notes:Notes\", check: 0x",
             "call.answer(try (call.object(Notes.self) as any NotesMethods).isOpen())",
+            "        case 9:\n            let a0: String = call.text(1)\n            let a1: Order = call.position(2)\n            call.start(Notes.self, 3) {\n                let value = try await ($0 as any NotesMethods).find(a0, a1)\n",
+            "            call.start(Notes.self, 1) {\n                try await ($0 as any NotesMethods).sync()\n                return .done\n",
         ] {
             assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
         }

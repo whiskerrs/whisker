@@ -91,5 +91,8 @@ pub fn run_with_application_hash(
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
     whisker::__module::use_rust_hosts();
+    whisker::__module::set_host_spawner(|body| {
+        gtk4::glib::MainContext::default().spawn_local(body);
+    });
     app::run_application(config, application, application_hash)
 }

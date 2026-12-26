@@ -5,9 +5,14 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
+use std::task::{Context, Poll, Waker};
+
+use futures_util::future::{AbortHandle, Abortable};
 
 use crate::reactive::{Owner, on_cleanup};
 
@@ -97,6 +102,8 @@ pub enum Argument<'a> {
     Bool(bool),
     Case(u32),
     Text(&'a str),
+    /// The number of an `async` call, which the Host gives back to [`finish`].
+    Call(i64),
 }
 
 /// The position of an enum's case. Implemented by `#[whisker::data]`.
@@ -143,6 +150,23 @@ pub fn set_native_resolver(resolve: ResolveNative) {
 #[doc(hidden)]
 pub fn use_rust_hosts() {
     set_native_resolver(|_| None);
+}
+
+/// The body of an `async` method of a Rust implementation.
+#[doc(hidden)]
+pub type HostFuture<R> = Pin<Box<dyn Future<Output = Result<R, ModuleError>>>>;
+
+#[doc(hidden)]
+pub type SpawnHost = fn(Pin<Box<dyn Future<Output = ()>>>);
+
+static SPAWN_HOST: OnceLock<SpawnHost> = OnceLock::new();
+
+/// Runs `async` methods of Rust implementations on the platform's event loop.
+///
+/// Without it, as in tests, they run as a part of the task that waits for them.
+#[doc(hidden)]
+pub fn set_host_spawner(spawn: SpawnHost) {
+    let _ = SPAWN_HOST.set(spawn);
 }
 
 #[derive(Clone)]
@@ -318,6 +342,7 @@ pub fn close(id: Id) {
 }
 
 const CLOSE: u32 = 1;
+const CANCEL: u32 = 2;
 
 fn target(id: Id) -> Option<Target> {
     OBJECTS.with_borrow(|objects| objects.get(id).map(|live| live.target.clone()))
@@ -348,6 +373,123 @@ pub fn run<S: 'static>(id: Id, method: u32, arguments: &[Argument<'_>], rust: im
         }
         Some(Target::Rust(implementation)) => rust(specific(&implementation)),
         None => {}
+    }
+}
+
+/// Calls an `async` method. Nothing starts before the first poll. The last of `arguments` is a
+/// placeholder for the number of the call.
+#[doc(hidden)]
+pub async fn wait<S: 'static, R: Returned + 'static>(
+    id: Id,
+    method: u32,
+    arguments: &mut [Argument<'_>],
+    rust: impl FnOnce(&S) -> HostFuture<R>,
+) -> Result<R, ModuleError> {
+    let body = match target(id).ok_or(ModuleError::Detached)? {
+        Target::Native(class) => {
+            let call = Call::begin(id, class);
+            if let Some(last) = arguments.last_mut() {
+                *last = Argument::Call(call.number);
+            }
+            class.call(method, arguments)?;
+            return call.await.map(R::from_answer);
+        }
+        Target::Rust(implementation) => rust(specific(&implementation)),
+    };
+    let Some(spawn) = SPAWN_HOST.get() else {
+        return body.await;
+    };
+    struct Cancel(AbortHandle);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let (abort, registration) = AbortHandle::new_pair();
+    let _cancel = Cancel(abort);
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    spawn(Box::pin(async move {
+        if let Ok(result) = Abortable::new(body, registration).await {
+            let _ = sender.send(result);
+        }
+    }));
+    receiver.await.unwrap_or(Err(ModuleError::Detached))
+}
+
+enum Progress {
+    Waiting(Option<Waker>),
+    Finished(Result<Answer, ModuleError>),
+}
+
+#[derive(Default)]
+struct Calls {
+    last: i64,
+    running: HashMap<i64, Progress>,
+}
+
+thread_local!(static CALLS: RefCell<Calls> = RefCell::default());
+
+/// One `async` call into generated glue. Dropping it cancels the Host's work.
+struct Call {
+    number: i64,
+    id: Id,
+    class: &'static dyn NativeClass,
+}
+
+impl Call {
+    fn begin(id: Id, class: &'static dyn NativeClass) -> Self {
+        let number = CALLS.with_borrow_mut(|calls| {
+            calls.last += 1;
+            calls.running.insert(calls.last, Progress::Waiting(None));
+            calls.last
+        });
+        Self { number, id, class }
+    }
+}
+
+impl Future for Call {
+    type Output = Result<Answer, ModuleError>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        CALLS.with_borrow_mut(|calls| {
+            if let Some(Progress::Waiting(waker)) = calls.running.get_mut(&self.number) {
+                *waker = Some(context.waker().clone());
+                return Poll::Pending;
+            }
+            match calls.running.remove(&self.number) {
+                Some(Progress::Finished(result)) => Poll::Ready(result),
+                _ => panic!("a module call was polled after it finished"),
+            }
+        })
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        let progress = CALLS.with_borrow_mut(|calls| calls.running.remove(&self.number));
+        if let Some(Progress::Waiting(_)) = progress {
+            let _ = self.class.call(
+                CANCEL,
+                &[Argument::Object(self.id), Argument::Call(self.number)],
+            );
+        }
+    }
+}
+
+/// Gives an `async` call its result, on the UI thread. Does nothing after the call was cancelled.
+#[doc(hidden)]
+pub fn finish(call: i64, result: Result<Answer, ModuleError>) {
+    let waker = CALLS.with_borrow_mut(|calls| match calls.running.get_mut(&call) {
+        Some(progress @ Progress::Waiting(_)) => {
+            match std::mem::replace(progress, Progress::Finished(result)) {
+                Progress::Waiting(waker) => waker,
+                Progress::Finished(_) => None,
+            }
+        }
+        _ => None,
+    });
+    if let Some(waker) = waker {
+        waker.wake();
     }
 }
 
@@ -548,6 +690,44 @@ pub const fn hash_number(hash: u64, number: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Recording(std::sync::Mutex<Vec<(u32, i64)>>);
+
+    impl NativeClass for Recording {
+        fn check(&self) -> u64 {
+            0
+        }
+
+        fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+            let Some(Argument::Call(call)) = arguments.last() else {
+                panic!("an async call has a number");
+            };
+            self.0.lock().unwrap().push((method, *call));
+            Ok(Answer::default())
+        }
+    }
+
+    #[test]
+    fn dropping_a_call_cancels_it_unless_it_has_finished() {
+        static CLASS: Recording = Recording(std::sync::Mutex::new(Vec::new()));
+        let id = Id::new(3, 1);
+        let mut context = Context::from_waker(Waker::noop());
+
+        let mut first = Call::begin(id, &CLASS);
+        let mut second = Call::begin(id, &CLASS);
+        assert!(Pin::new(&mut first).poll(&mut context).is_pending());
+        finish(second.number, Err(ModuleError::Unavailable));
+        assert!(matches!(
+            Pin::new(&mut second).poll(&mut context),
+            Poll::Ready(Err(ModuleError::Unavailable))
+        ));
+        let cancelled = first.number;
+        drop((first, second));
+        assert_eq!(*CLASS.0.lock().unwrap(), [(CANCEL, cancelled)]);
+
+        finish(cancelled, Ok(Answer::default()));
+        assert!(CALLS.with_borrow(|calls| calls.running.is_empty()));
+    }
 
     #[test]
     fn reads_the_layout_the_hosts_pack() {

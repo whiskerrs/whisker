@@ -77,12 +77,17 @@ fn declarations(contract: &Contract) -> Result<String> {
             methods.trait_name.unraw()
         )?;
         for (_, method) in methods.numbered() {
+            let mut parameters: Vec<_> = parameters(method).collect();
+            let mut output = typescript_type(&method.output);
+            if method.is_async {
+                parameters.push(format!("{}: AbortSignal", signal(method)));
+                output = format!("Promise<{output}>");
+            }
             writeln!(
                 out,
-                "  abstract {}({}): {};",
+                "  abstract {}({}): {output};",
                 camel_case(&method.name),
-                parameters(method).collect::<Vec<_>>().join(", "),
-                typescript_type(&method.output)
+                parameters.join(", "),
             )?;
         }
         writeln!(out, "  abstract close(): void;\n}}")?;
@@ -186,10 +191,30 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
     )?;
     writeln!(
         out,
-        "    case {}:\n      try {{\n        call.detach().close();\n      }} catch (error) {{\n        $.crash(error);\n      }}\n      return;",
+        "    case {}:\n      call.end();\n      return;",
         syntax::CLOSE
     )?;
+    writeln!(
+        out,
+        "    case {}:\n      call.cancel();\n      return;",
+        syntax::CANCEL
+    )?;
     for (number, method) in methods.numbered() {
+        if method.is_async {
+            let arguments: String = passed(method).map(|value| format!("{value}, ")).collect();
+            let convert = match &method.output {
+                Type::Data(name) => format!("$.pack($write{})", name.unraw()),
+                _ => "(value) => value".into(),
+            };
+            writeln!(
+                out,
+                "    case {number}:\n      call.start({}, \"{}\", [{}], {convert});\n      return;",
+                method.arguments.len() + 1,
+                camel_case(&method.name),
+                arguments.trim_end_matches(", "),
+            )?;
+            continue;
+        }
         let run = format!(
             "call.object().{}({})",
             camel_case(&method.name),
@@ -235,6 +260,16 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         Type::Data(name) => format!("$cases{}[call.position({index})]", name.unraw()),
         _ => format!("call.text({index})"),
     })
+}
+
+/// The name of the last parameter of an `async` method.
+fn signal(method: &Method) -> &'static str {
+    let taken = |(name, _): &(Ident, Type)| name.unraw() == "signal";
+    if method.arguments.iter().any(taken) {
+        "abortSignal"
+    } else {
+        "signal"
+    }
 }
 
 fn parameters(method: &Method) -> impl Iterator<Item = String> {
@@ -338,6 +373,15 @@ mod tests {
                 "call.object().sort($casesOrder[call.position(1)]);",
             ),
             ("glue.js", "      return call.object().lastTitle();"),
+            (
+                "whisker.d.ts",
+                "  abstract find(signal: string, order: Order, abortSignal: AbortSignal): Promise<Note>;\n  abstract sync(signal: AbortSignal): Promise<void>;\n",
+            ),
+            (
+                "glue.js",
+                "call.start(3, \"find\", [call.text(1), $casesOrder[call.position(2)]], $.pack($writeNote));",
+            ),
+            ("glue.js", "call.start(1, \"sync\", [], (value) => value);"),
         ] {
             assert!(
                 files[file].contains(expected),

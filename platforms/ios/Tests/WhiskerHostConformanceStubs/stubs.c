@@ -149,3 +149,13 @@ bool whisker_view_dispatch_resource_event(
 }
 
 void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve) { (void)resolve; }
+
+void whisker_module_finish(int64_t call, bool failed, int64_t integer, uint32_t kind,
+                           const void *data, size_t count) {
+  (void)call;
+  (void)failed;
+  (void)integer;
+  (void)kind;
+  (void)data;
+  (void)count;
+}

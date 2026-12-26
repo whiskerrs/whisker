@@ -31,6 +31,12 @@ public enum WhiskerInsetsDispatcher {
     private static var views: [WeakView] = []
     private static var listeners: [UUID: Registration] = [:]
 
+    static var current: WhiskerPlatformView? {
+        lock.lock()
+        defer { lock.unlock() }
+        return views.last { $0.value != nil }?.value
+    }
+
     /** Register a view as the current inset source. Called by `WhiskerView`. */
     public static func attach(_ view: WhiskerPlatformView) {
         let callbacks: [Registration]

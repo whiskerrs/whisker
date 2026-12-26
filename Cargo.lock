@@ -6765,6 +6765,7 @@ dependencies = [
 name = "whisker"
 version = "0.19.7"
 dependencies = [
+ "futures-channel",
  "serde",
  "serde_json",
  "syn 2.0.119",
@@ -7732,25 +7733,8 @@ dependencies = [
 name = "whisker-web-browser"
 version = "0.14.11"
 dependencies = [
- "futures-channel",
- "whisker",
-]
-
-[[package]]
-name = "whisker-web-browser-desktop"
-version = "0.14.11"
-dependencies = [
  "open",
  "whisker",
-]
-
-[[package]]
-name = "whisker-web-browser-web"
-version = "0.14.11"
-dependencies = [
- "web-sys",
- "whisker",
- "whisker-web",
 ]
 
 [[package]]

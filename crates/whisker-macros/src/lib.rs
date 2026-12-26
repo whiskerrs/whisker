@@ -473,6 +473,23 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             ::whisker::__driver_runtime::set_module_resolver(resolve)
         }
 
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_finish(
+            call: i64,
+            failed: bool,
+            integer: i64,
+            kind: u32,
+            data: *const ::std::ffi::c_void,
+            count: usize,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::finish_module_call(
+                    call, failed, integer, kind, data, count,
+                )
+            }
+        }
+
         // Anchor symbol the vendored subsecond fork uses to compute
         // the ASLR slide between this dylib's static layout and its
         // runtime load address. Both the host dylib and every patch

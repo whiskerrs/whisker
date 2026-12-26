@@ -14,7 +14,7 @@ This doc covers the **shape**: which Rust surface to expose to the
 app author, and why. For the **mechanics** (how the crate is laid
 out, and how Kotlin / Swift wire to Rust through the bridge), scaffold
 a crate with `whisker new-module`, read an existing module such as
-[`whisker-web-browser`](../packages/whisker-web-browser/), and see the
+[`whisker-keyboard`](../packages/whisker-keyboard/), and see the
 crate-graph / bridge overview in [`architecture.md`](./architecture.md).
 
 > **Audience.** Authors of new module crates, and reviewers of new
@@ -476,7 +476,7 @@ and prone to drift. Pick one.
 
 - Concrete how-to for wiring Kotlin / Swift / Rust together →
   scaffold with `whisker new-module`, then crib from the reference
-  module [`whisker-web-browser`](../packages/whisker-web-browser/)
+  module [`whisker-keyboard`](../packages/whisker-keyboard/)
   (function module) or [`whisker-image`](../packages/whisker-image/)
   (view module); crate-graph + bridge overview in
   [`architecture.md`](./architecture.md).
@@ -508,14 +508,12 @@ Local-store is plaintext storage; use secure-store for secrets.
 
 ## System-browser URL policy
 
-`open_browser_async` and `open_auth_session_async` accept only absolute
-HTTP(S) URLs with a non-empty host. The check runs in the shared Rust API before
-the native module is invoked, so every platform applies the same policy and a
-refused URL resolves immediately with `BrowserResult::Error` /
-`AuthSessionResult::Error` instead of waiting for a completion event. Host name
-characters are not restricted, so internationalized and underscore host names
-are accepted. Application callback schemes are not system-browser launch URLs
-and are not subject to this policy.
+`whisker_web_browser::open` and `open_auth_session` accept only absolute HTTP(S)
+URLs with a non-empty host. The check runs in the shared Rust API before the
+module is called, so every platform applies the same policy, and a refused URL
+returns `WebBrowserError::InvalidUrl`. Host name characters are not restricted, so
+internationalized and underscore host names are accepted. Application callback
+schemes are not system-browser launch URLs and are not subject to this policy.
 
 ## Android deep links and authentication
 

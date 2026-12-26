@@ -29,7 +29,7 @@ typedef struct {
 static JavaVM* g_vm;
 static jclass g_glue;
 static jmethodID g_resolve, g_describe;
-static jclass g_class;
+static jclass g_class, g_string;
 static jfieldID g_class_check, g_class_glue, g_class_methods;
 
 static JNIEnv* current_env(void) {
@@ -176,6 +176,26 @@ static bool resolve_module(const uint8_t* name, size_t length, WhiskerMobileModu
     return true;
 }
 
+static void JNICALL finish(JNIEnv* env, jclass glue, jlong call, jboolean failed, jlong integer,
+                          jobject value) {
+    (void)glue;
+    if (value == NULL) {
+        whisker_module_finish(call, failed, integer, WHISKER_MODULE_ANSWER_NONE, NULL, 0);
+    } else if ((*env)->IsInstanceOf(env, value, g_string)) {
+        const jchar* units = (*env)->GetStringChars(env, value, NULL);
+        if (units == NULL) abort();
+        whisker_module_finish(call, failed, integer, WHISKER_MODULE_ANSWER_UTF16, units,
+                              (size_t)(*env)->GetStringLength(env, value));
+        (*env)->ReleaseStringChars(env, value, units);
+    } else {
+        jbyte* bytes = (*env)->GetByteArrayElements(env, value, NULL);
+        if (bytes == NULL) abort();
+        whisker_module_finish(call, failed, integer, WHISKER_MODULE_ANSWER_BYTES, bytes,
+                              (size_t)(*env)->GetArrayLength(env, value));
+        (*env)->ReleaseByteArrayElements(env, value, bytes, JNI_ABORT);
+    }
+}
+
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     g_vm = vm;
     jclass glue = (*env)->FindClass(env, "rs/whisker/module/ModuleGlue");
@@ -186,6 +206,14 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     if (class == NULL) return false;
     g_class = (*env)->NewGlobalRef(env, class);
     (*env)->DeleteLocalRef(env, class);
+    jclass string = (*env)->FindClass(env, "java/lang/String");
+    if (string == NULL) return false;
+    g_string = (*env)->NewGlobalRef(env, string);
+    (*env)->DeleteLocalRef(env, string);
+    static const JNINativeMethod natives[] = {
+        {"nativeFinish", "(JZJLjava/lang/Object;)V", (void*)finish},
+    };
+    if ((*env)->RegisterNatives(env, g_glue, natives, 1) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
     g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");

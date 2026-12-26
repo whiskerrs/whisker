@@ -1,5 +1,8 @@
 package rs.whisker.module
 
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import rs.whisker.runtime.WhiskerApplication
 
 /** The generated glue of one class. Read by `whisker_module_android.c`. */
@@ -57,11 +60,58 @@ public object ModuleGlue {
 
     @JvmStatic
     public fun close(id: Long) {
-        val closing = get(id)
+        val ended = get(id)
         objects[id.toInt()] = null
         ids[id.toInt()] = 0
-        orCrash { closing.close() }
+        ended.ended = true
+        ended.closeWhenIdle()
     }
+
+    private fun ModuleObject.closeWhenIdle() {
+        if (ended && running == 0) orCrash { close() }
+    }
+
+    private val scope = MainScope()
+    private val calls = HashMap<Long, Job>()
+
+    /** Runs the [body] of an `async` method after the current Rust work. */
+    @JvmStatic
+    public fun start(id: Long, call: Long, body: suspend (ModuleObject) -> Any?) {
+        val target = get(id)
+        target.running++
+        val job = scope.launch {
+            try {
+                finish(call, body(target))
+            } catch (thrown: Throwable) {
+                finish(call, true, 0, describe(thrown))
+            }
+        }
+        calls[call] = job
+        job.invokeOnCompletion {
+            calls.remove(call)
+            target.running--
+            target.closeWhenIdle()
+        }
+    }
+
+    @JvmStatic
+    public fun cancel(call: Long) {
+        calls[call]?.cancel()
+    }
+
+    private fun finish(call: Long, value: Any?) {
+        when (value) {
+            is Boolean -> finish(call, false, if (value) 1 else 0, null)
+            Unit -> finish(call, false, 0, null)
+            else -> finish(call, false, 0, value)
+        }
+    }
+
+    /** The last argument is a `String`, a `ByteArray` or `null`. Replaced in tests. */
+    internal var finish: (Long, Boolean, Long, Any?) -> Unit = ::nativeFinish
+
+    @JvmStatic
+    private external fun nativeFinish(call: Long, failed: Boolean, integer: Long, value: Any?)
 
     /** For methods that cannot report an error. */
     public inline fun orCrash(body: () -> Unit) {

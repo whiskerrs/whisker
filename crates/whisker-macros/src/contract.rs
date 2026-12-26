@@ -124,17 +124,40 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     let new_arguments = parameters(new);
     let new_names: Vec<_> = new.arguments.iter().map(|(name, _)| name).collect();
     let new_types: Vec<_> = new.arguments.iter().map(|(_, ty)| rust_type(ty)).collect();
-    let new_boundary = boundary(new, quote!(__id));
+    let new_crossing = boundary(new, quote!(__id));
     let create = contract::CREATE;
 
     let calls = methods.numbered().map(|(number, method)| {
         let documentation = documentation(method);
         let name = &method.name;
         let arguments = parameters(method);
+        let value = rust_type(&method.output);
+        let mut crossing = boundary(method, quote!(self.__id));
+        if method.is_async {
+            crossing.push(quote!(__m::Argument::Call(0)));
+            let owned = method.arguments.iter().map(|(name, ty)| match ty {
+                Type::Str => quote!(::std::string::String::from(#name)),
+                _ => quote!(#name),
+            });
+            return quote! {
+                #(#documentation)*
+                #visibility async fn #name(&self, #(#arguments),*)
+                    -> ::std::result::Result<#value, __m::ModuleError>
+                {
+                    __m::wait(
+                        self.__id,
+                        #number,
+                        &mut [#(#crossing),*],
+                        |__implementation: &::std::rc::Rc<dyn Calls>| {
+                            Calls::#name(::std::rc::Rc::clone(__implementation), #(#owned),*)
+                        },
+                    )
+                    .await
+                }
+            };
+        }
         let names = method.arguments.iter().map(|(name, _)| name);
-        let boundary = boundary(method, quote!(self.__id));
         let (output, function) = if method.fallible {
-            let value = rust_type(&method.output);
             (
                 quote!(-> ::std::result::Result<#value, __m::ModuleError>),
                 quote!(call),
@@ -148,15 +171,57 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 __m::#function(
                     self.__id,
                     #number,
-                    &#boundary,
-                    |__implementation: &::std::rc::Rc<dyn #trait_name>| {
-                        __implementation.#name(#(#names),*)
+                    &[#(#crossing),*],
+                    |__implementation: &::std::rc::Rc<dyn Calls>| {
+                        Calls::#name(&**__implementation, #(#names),*)
                     },
                 )
             }
         }
     });
     let calls = quote!(#(#calls)*);
+
+    let (declared, forwarded): (Vec<_>, Vec<_>) = methods
+        .numbered()
+        .map(|(_, method)| {
+            let name = &method.name;
+            let names: Vec<_> = method.arguments.iter().map(|(name, _)| name).collect();
+            let value = rust_type(&method.output);
+            if !method.is_async {
+                let arguments = parameters(method);
+                let output = method
+                    .fallible
+                    .then(|| quote!(-> ::std::result::Result<#value, __m::ModuleError>));
+                let signature = quote!(fn #name(&self, #(#arguments),*) #output);
+                return (
+                    quote!(#signature;),
+                    quote!(#signature { <__H as #trait_name>::#name(self, #(#names),*) }),
+                );
+            }
+            let arguments = method.arguments.iter().map(|(name, ty)| match ty {
+                Type::Str => quote!(#name: ::std::string::String),
+                ty => {
+                    let ty = rust_type(ty);
+                    quote!(#name: #ty)
+                }
+            });
+            let signature = quote! {
+                fn #name(self: ::std::rc::Rc<Self>, #(#arguments),*) -> __m::HostFuture<#value>
+            };
+            let passed = method.arguments.iter().map(|(name, ty)| match ty {
+                Type::Str => quote!(&#name),
+                _ => quote!(#name),
+            });
+            (
+                quote!(#signature;),
+                quote!(#signature {
+                    ::std::boxed::Box::pin(async move {
+                        <__H as #trait_name>::#name(&*self, #(#passed),*).await
+                    })
+                }),
+            )
+        })
+        .unzip();
 
     for trait_item in &mut item.items {
         if let TraitItem::Fn(function) = trait_item
@@ -175,17 +240,32 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
         }
     }
 
+    let allow = methods
+        .numbered()
+        .any(|(_, method)| method.is_async)
+        .then(|| quote!(#[allow(async_fn_in_trait)]));
+
     Ok(quote! {
+        #allow
         #item
 
         const _: () = {
             use ::whisker::__module as __m;
 
+            /// The contract's trait in a form that `dyn` accepts.
+            trait Calls {
+                #(#declared)*
+            }
+
+            impl<__H: #trait_name + 'static> Calls for __H {
+                #(#forwarded)*
+            }
+
             type Constructor = ::std::rc::Rc<
                 dyn Fn(
                     __m::ModuleContext<#object>,
                     #(#new_types),*
-                ) -> ::std::result::Result<::std::rc::Rc<dyn #trait_name>, __m::ModuleError>,
+                ) -> ::std::result::Result<::std::rc::Rc<dyn Calls>, __m::ModuleError>,
             >;
 
             impl __m::Object for #object {
@@ -219,7 +299,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                             let implementation =
                                 ::std::rc::Rc::new(<__H as #trait_name>::new(context, #(#new_names),*)?);
                             created(id, &implementation);
-                            Ok(implementation as ::std::rc::Rc<dyn #trait_name>)
+                            Ok(implementation as ::std::rc::Rc<dyn Calls>)
                         },
                     );
                     ::std::rc::Rc::new(constructor)
@@ -233,7 +313,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                     -> ::std::result::Result<Self, __m::ModuleError>
                 {
                     __m::create(
-                        |__id, __native| __native.call(#create, &#new_boundary),
+                        |__id, __native| __native.call(#create, &[#(#new_crossing),*]),
                         |__constructor, __context| {
                             let __constructor = __constructor
                                 .downcast_ref::<Constructor>()
@@ -318,14 +398,16 @@ fn parameters(method: &Method) -> Vec<TokenStream> {
 }
 
 /// The arguments as they cross the boundary, the object first.
-fn boundary(method: &Method, id: TokenStream) -> TokenStream {
+fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
     let arguments = method.arguments.iter().map(|(name, ty)| match ty {
         Type::Bool => quote!(__m::Argument::Bool(#name)),
         Type::Str => quote!(__m::Argument::Text(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
     });
-    quote!([__m::Argument::Object(#id), #(#arguments),*])
+    std::iter::once(quote!(__m::Argument::Object(#id)))
+        .chain(arguments)
+        .collect()
 }
 
 fn rust_type(ty: &Type) -> TokenStream {

@@ -15,6 +15,12 @@ pub enum Order {
     Title,
 }
 
+#[whisker::data]
+#[derive(Debug, PartialEq)]
+pub enum Format {
+    Plain,
+}
+
 #[whisker::module]
 pub struct Notes {}
 
@@ -26,4 +32,5 @@ pub trait NotesSpec {
     fn first(&self) -> Result<Note, ModuleError>;
     fn sort(&self, order: Order);
     fn order(&self) -> Result<Order, ModuleError>;
+    async fn load(&self, name: &str, order: Order, format: Format) -> Result<Note, ModuleError>;
 }

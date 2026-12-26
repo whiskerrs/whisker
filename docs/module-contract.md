@@ -1,10 +1,14 @@
 # Module contract
 
-> **Status: agreed design, implemented in part.** Objects with synchronous
-> methods work on Android, iOS, macOS, and the Web, and in Rust on every platform.
-> `whisker-paths`, `whisker-secure-store`, `whisker-haptics`, and
-> `whisker-local-store` use them. An annotation or type that is not implemented
-> yet is a compile error. Every other module still uses the API
+> **Status: agreed design, implemented in part.** Objects with synchronous and
+> `async` methods work on Android, iOS, macOS, and the Web, and in Rust on every
+> platform. `whisker-paths`, `whisker-secure-store`, `whisker-haptics`,
+> `whisker-local-store`, and `whisker-web-browser` use them. An annotation or type
+> that is not implemented yet is a compile error. `ModuleContext` has the
+> application context and the Activity on Android, and the window and view
+> controller on iOS and macOS. The body of an `async fn` in Rust runs on the
+> platform's event loop on Linux and the Web, and as a part of the task that waits
+> for it elsewhere. Every other module still uses the API
 > described in [`module-api-design.md`](module-api-design.md). The implementation
 > plan, the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
