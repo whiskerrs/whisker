@@ -30,7 +30,7 @@ use whisker_firebase_core::FirebaseApp;
 const SERVICE: &str = "messaging";
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseMessaging")
+    whisker::PlatformModule::named("whisker-firebase-messaging:FirebaseMessaging")
 }
 
 fn invoke(method: &str, args: Vec<Wire>) -> Result<Wire> {

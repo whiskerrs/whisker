@@ -46,7 +46,7 @@ pub use whisker_firebase_core::{FirebaseError, ListenerRegistration, Result, Tim
 const SERVICE: &str = "auth";
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseAuth")
+    whisker::PlatformModule::named("whisker-firebase-auth:FirebaseAuth")
 }
 
 whisker::runtime_local! {

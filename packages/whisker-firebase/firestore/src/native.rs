@@ -43,7 +43,7 @@ impl Source {
 }
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("Firestore")
+    whisker::PlatformModule::named("whisker-firebase-firestore:Firestore")
 }
 
 whisker::runtime_local! {

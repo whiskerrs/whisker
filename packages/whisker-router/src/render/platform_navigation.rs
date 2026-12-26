@@ -26,7 +26,7 @@ use whisker::platform_module::WhiskerValue;
 use whisker::runtime::event::bind_typed;
 use whisker::runtime::reactive::on_mount;
 use whisker::runtime::view::{BindType, Element, set_pointer_capture};
-use whisker::{AnimationController, module, on_cleanup};
+use whisker::{AnimationController, PlatformModule, on_cleanup};
 
 use crate::render::handle::{PoseBinding, RouterHandle, StackBridge};
 use crate::render::transition::{self, PoseMode, Role, RouteTransition, SwipeEdge};
@@ -49,9 +49,7 @@ const SWIPE_VELOCITY_GAIN: f32 = 4.0;
 const SWIPE_VELOCITY_MAX: f32 = 6.0;
 
 // The Android predictive-back native protocol, centralized so a rename is a
-// single-site change (the failure mode otherwise is a silent no-op). The
-// module name itself must stay a literal — `module!` `concat!`s the package
-// name — so it lives in [`pb_module`].
+// single-site change (the failure mode otherwise is a silent no-op).
 /// Predictive-back event names (must match the native emitter).
 const PB_EV_STARTED: &str = "backStarted";
 const PB_EV_PROGRESSED: &str = "backProgressed";
@@ -66,10 +64,9 @@ const PB_K_TOUCH_Y: &str = "touchY";
 const PB_K_PROGRESS: &str = "progress";
 const PB_K_SWIPE_EDGE: &str = "swipeEdge";
 
-/// The Android predictive-back native module. One site for the module name
-/// (`module!` needs a literal, so this helper is the single source).
-fn pb_module() -> whisker::PlatformModule {
-    module!("PredictiveBack")
+/// The Android predictive-back native module.
+fn pb_module() -> PlatformModule {
+    PlatformModule::named("whisker-router:PredictiveBack")
 }
 
 /// In-flight gesture state. `None` when no swipe is active.

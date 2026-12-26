@@ -69,7 +69,8 @@ fn directories() -> &'static Directories {
 }
 
 fn resolve() -> Directories {
-    let result = whisker::module!("WhiskerPaths").invoke("directories", Vec::new());
+    let result = whisker::PlatformModule::named("whisker-paths:WhiskerPaths")
+        .invoke("directories", Vec::new());
 
     if let WhiskerValue::Map(map) = &result {
         let get = |k: &str| match map.get(k) {
@@ -154,7 +155,7 @@ pub fn temp_dir() -> PathBuf {
 /// Best-effort: callers generally ignore the error (matching the
 /// platform behaviour of a directory that simply isn't excluded).
 pub fn set_excluded_from_backup(path: &Path, excluded: bool) -> Result<(), WhiskerModuleError> {
-    let result = whisker::module!("WhiskerPaths").invoke(
+    let result = whisker::PlatformModule::named("whisker-paths:WhiskerPaths").invoke(
         "setExcludedFromBackup",
         vec![
             WhiskerValue::String(path.to_string_lossy().into_owned()),

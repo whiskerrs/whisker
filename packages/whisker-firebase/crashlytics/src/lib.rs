@@ -32,7 +32,7 @@ use whisker_firebase_core::FirebaseApp;
 const SERVICE: &str = "crashlytics";
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseCrashlytics")
+    whisker::PlatformModule::named("whisker-firebase-crashlytics:FirebaseCrashlytics")
 }
 
 fn invoke(method: &str, args: Vec<Wire>) -> Result<Wire> {

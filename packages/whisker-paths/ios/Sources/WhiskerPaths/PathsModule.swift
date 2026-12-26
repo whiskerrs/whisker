@@ -3,8 +3,7 @@
 // A view-less DSL module: `definition()` has no `View(...)` block, just
 // a module-level `Function`. The SwiftPM codegen plugin discovers the
 // `Module` subclass, emits a `@_cdecl` dispatch shim, and registers it
-// so `whisker::module!("WhiskerPaths").invoke(...)` from Rust routes
-// into this handler.
+// so calls from the Rust crate reach this handler.
 //
 // The resolution logic lives in `Paths.swift`.
 

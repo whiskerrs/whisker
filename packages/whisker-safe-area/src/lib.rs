@@ -73,9 +73,9 @@
 #[cfg(test)]
 use whisker::Owner;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
-use whisker::WhiskerValue;
+use whisker::PlatformModule;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
-use whisker::module;
+use whisker::WhiskerValue;
 use whisker::runtime::module::ModuleSubscription;
 use whisker::{ReadSignal, RwSignal};
 
@@ -139,16 +139,21 @@ whisker::runtime_local! {
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 fn subscribe_to_native(signal: RwSignal<SafeAreaInsets>) -> Option<ModuleSubscription> {
-    let sub = module!("SafeArea").on_event("insetsChanged", move |payload| {
-        if let Some(insets) = decode_payload(payload) {
-            signal.set(insets);
-        }
-    });
+    let sub = PlatformModule::named("whisker-safe-area:SafeArea").on_event(
+        "insetsChanged",
+        move |payload| {
+            if let Some(insets) = decode_payload(payload) {
+                signal.set(insets);
+            }
+        },
+    );
     if let Some(err) = sub.error() {
         eprintln!("[whisker-safe-area] failed to subscribe: {err}");
     }
     #[cfg(any(target_os = "android", test))]
-    if let Some(insets) = decode_payload(module!("SafeArea").invoke("getInsets", vec![])) {
+    if let Some(insets) = decode_payload(
+        PlatformModule::named("whisker-safe-area:SafeArea").invoke("getInsets", vec![]),
+    ) {
         signal.set(insets);
     }
     Some(sub)

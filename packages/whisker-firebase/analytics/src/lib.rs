@@ -28,7 +28,7 @@ use whisker_firebase_core::FirebaseApp;
 const SERVICE: &str = "analytics";
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseAnalytics")
+    whisker::PlatformModule::named("whisker-firebase-analytics:FirebaseAnalytics")
 }
 
 fn invoke(method: &str, args: Vec<Wire>) -> Result<()> {

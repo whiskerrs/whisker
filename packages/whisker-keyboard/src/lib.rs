@@ -59,10 +59,10 @@
 //! - iOS: `packages/whisker-keyboard/ios/Sources/WhiskerKeyboard/KeyboardModule.swift`
 //! - Android: `packages/whisker-keyboard/android/src/main/kotlin/rs/whisker/modules/keyboard/KeyboardModule.kt`
 
+#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
+use whisker::PlatformModule;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test))]
 use whisker::WhiskerValue;
-#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-use whisker::module;
 use whisker::runtime::module::ModuleSubscription;
 use whisker::{ReadSignal, RwSignal};
 
@@ -76,7 +76,7 @@ use whisker::{ReadSignal, RwSignal};
 pub fn dismiss() {
     #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
     {
-        let _ = module!("Keyboard").invoke("dismiss", vec![]);
+        let _ = PlatformModule::named("whisker-keyboard:Keyboard").invoke("dismiss", vec![]);
     }
 }
 
@@ -110,11 +110,14 @@ fn subscribe_to_native(writer: RwSignal<f64>) -> Option<ModuleSubscription> {
     }
     #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
     {
-        let sub = module!("Keyboard").on_event("keyboardChanged", move |payload| {
-            if let Some(height) = decode_payload(payload) {
-                writer.set(height);
-            }
-        });
+        let sub = PlatformModule::named("whisker-keyboard:Keyboard").on_event(
+            "keyboardChanged",
+            move |payload| {
+                if let Some(height) = decode_payload(payload) {
+                    writer.set(height);
+                }
+            },
+        );
         if let Some(err) = sub.error() {
             eprintln!("[whisker-keyboard] failed to subscribe: {err}");
         }

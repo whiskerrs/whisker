@@ -40,7 +40,7 @@
 //!   and [`Fragment`]. The `render!` macro lowers each invocation into the
 //!   same public builder chain; [`ElementBuilder`] provides the
 //!   shared `style` / semantics / `on_<event>` methods.
-//! - **Platform bridges** — [`PlatformModule`] + [`module!`] for
+//! - **Platform bridges** — [`PlatformModule`] for
 //!   function-shaped native modules, [`ElementRef`]
 //!   for imperative methods on mounted components, [`ElementHandle`]
 //!   et al for the typed return values.
@@ -129,24 +129,6 @@ pub mod event {
         Point, ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
         SelectionChangeEvent, SelectionDetail, Size, SnapDetail, SnapEvent, Target,
         TextLayoutDetail, TextLayoutEvent, TextLineInfo, Touch, TouchEvent, WheelEvent,
-    };
-}
-
-/// Build a [`PlatformModule`] handle for the native module named
-/// `$name`, with the calling crate's name prepended
-/// (`<crate>:<$name>`) so two crates can ship same-named modules
-/// without colliding in the dispatch registry. `env!("CARGO_PKG_NAME")`
-/// resolves in the *calling* crate, so the prefix is always the
-/// crate that wrote the `module!(...)` call.
-///
-/// ```ignore
-/// let store = whisker::module!("WhiskerLocalStore"); // -> <crate>:WhiskerLocalStore
-/// let v = store.invoke("save", vec![key.into(), value.into()]);
-/// ```
-#[macro_export]
-macro_rules! module {
-    ($name:literal) => {
-        $crate::PlatformModule::named(concat!(env!("CARGO_PKG_NAME"), ":", $name))
     };
 }
 
