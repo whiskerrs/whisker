@@ -88,20 +88,19 @@ In words:
 
 ---
 
-## The two macros, and the native side
+## The Rust side, and the native side
 
-Every shape below uses one of two Rust-side macros:
+Every shape below uses one of two Rust-side declarations:
 
 - `#[whisker::module_element(name = "package:Name", ...)]` — declares a
   **Host view** element and its portable schema for `render!`. The element
   name is explicit, stable, and versionless. Shapes 1 and 2 use it.
-- `whisker::module!("Name")` — resolves a **function module** handle
-  (`PlatformModule`) you `.invoke(method, args)` / `.on_event(...)` on.
-  Shapes 3, 4 and 5 build their typed wrappers over it. The name is
-  likewise crate-namespaced to `<crate>:Name`.
+- `whisker::PlatformModule::named("package:Name")` — a **function module**
+  handle you `.invoke(method, args)` / `.on_event(...)` on. Shapes 3, 4 and
+  5 build their typed wrappers over it.
 
 There is **no** `#[whisker::platform_module]` attribute — function
-modules are plain Rust wrappers over `module!`, not macro-generated.
+modules are plain Rust wrappers over `PlatformModule`, not macro-generated.
 
 The matching **Host** half is written with the `definition()`
 `ModuleDefinition` DSL. A module subclass overrides `definition()` and returns

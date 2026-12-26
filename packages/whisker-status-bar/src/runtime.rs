@@ -1,7 +1,7 @@
 //! `WhiskerStatusBar` runtime API — hand-written wrapper over the
 //! framework primitive: each method builds the raw `Vec<WhiskerValue>`
 //! arg list, dispatches via
-//! `whisker::module!("WhiskerStatusBar").invoke(method, args)`, and
+//! `PlatformModule::named("whisker-status-bar:WhiskerStatusBar").invoke(method, args)`, and
 //! lifts the returned `WhiskerValue` into a typed result.
 //!
 //! **Android-only.** On iOS, Web, and Desktop the methods are a no-op. The only status-bar
@@ -48,7 +48,7 @@ impl WhiskerStatusBar {
     pub fn set_hidden(hidden: bool) -> Result<(), WhiskerModuleError> {
         #[cfg(target_os = "android")]
         {
-            let result = whisker::module!("WhiskerStatusBar")
+            let result = whisker::PlatformModule::named("whisker-status-bar:WhiskerStatusBar")
                 .invoke("setHidden", vec![WhiskerValue::Bool(hidden)]);
             if let WhiskerValue::Error(msg) = result {
                 return Err(WhiskerModuleError(msg));
@@ -64,10 +64,11 @@ impl WhiskerStatusBar {
     pub fn set_style(style: StatusBarStyle) -> Result<(), WhiskerModuleError> {
         #[cfg(target_os = "android")]
         {
-            let result = whisker::module!("WhiskerStatusBar").invoke(
-                "setStyle",
-                vec![WhiskerValue::String(style.as_str().to_string())],
-            );
+            let result = whisker::PlatformModule::named("whisker-status-bar:WhiskerStatusBar")
+                .invoke(
+                    "setStyle",
+                    vec![WhiskerValue::String(style.as_str().to_string())],
+                );
             if let WhiskerValue::Error(msg) = result {
                 return Err(WhiskerModuleError(msg));
             }

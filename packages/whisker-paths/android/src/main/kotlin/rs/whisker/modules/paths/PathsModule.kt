@@ -3,8 +3,7 @@
 // A view-less DSL module: `definition()` has no `View(...)` block, just
 // a module-level `Function`. The KSP processor finds the `Module`
 // subclass and registers its functions with `WhiskerModuleRegistry`
-// under the `Name(...)`, so `whisker::module!("WhiskerPaths").invoke(...)`
-// from Rust routes into this handler.
+// under the `Name(...)`, so calls from the Rust crate reach this handler.
 //
 // The resolution logic lives in `Paths.kt`.
 

@@ -8,7 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 mod implementation {
     use whisker::runtime::module::ModuleSubscription;
-    use whisker::{WhiskerValue, module};
+    use whisker::{PlatformModule, WhiskerValue};
 
     pub(crate) struct InitialLocation {
         pub(crate) target: String,
@@ -19,7 +19,8 @@ mod implementation {
     }
 
     pub(crate) fn initialize() -> Option<InitialLocation> {
-        let value = module!("History").invoke("initialize", Vec::new());
+        let value =
+            PlatformModule::named("whisker-router:History").invoke("initialize", Vec::new());
         let WhiskerValue::Map(fields) = value else {
             report("initialize", &value);
             return None;
@@ -42,7 +43,7 @@ mod implementation {
     }
 
     pub(crate) fn back() -> Option<bool> {
-        let value = module!("History").invoke("back", Vec::new());
+        let value = PlatformModule::named("whisker-router:History").invoke("back", Vec::new());
         match value {
             WhiskerValue::Bool(handled) => Some(handled),
             other => {
@@ -53,14 +54,15 @@ mod implementation {
     }
 
     pub(crate) fn subscribe(callback: impl Fn(String) + 'static) -> Option<Subscription> {
-        let subscription = module!("History").on_event("changed", move |payload| {
-            let WhiskerValue::Map(fields) = payload else {
-                return;
-            };
-            if let Some(WhiskerValue::String(target)) = fields.get("target") {
-                callback(target.clone());
-            }
-        });
+        let subscription =
+            PlatformModule::named("whisker-router:History").on_event("changed", move |payload| {
+                let WhiskerValue::Map(fields) = payload else {
+                    return;
+                };
+                if let Some(WhiskerValue::String(target)) = fields.get("target") {
+                    callback(target.clone());
+                }
+            });
         if let Some(error) = subscription.error() {
             eprintln!("[whisker-router] failed to subscribe to browser history: {error}");
             None
@@ -72,7 +74,7 @@ mod implementation {
     }
 
     fn invoke_write(method: &str, url: &str, target: &str) {
-        let value = module!("History").invoke(
+        let value = PlatformModule::named("whisker-router:History").invoke(
             method,
             vec![
                 WhiskerValue::String(url.to_owned()),

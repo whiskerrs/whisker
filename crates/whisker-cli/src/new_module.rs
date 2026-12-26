@@ -561,7 +561,7 @@ impl whisker::WhiskerModule for {module_class} {{
     type Definition = LinuxModuleDefinition;
 
     fn definition() -> Self::Definition {{
-        // The package-qualified form of the Rust side's `module!("Whisker{tag}")`.
+        // Must match the name the Rust side passes to `PlatformModule::named`.
         LinuxModuleDefinition::new()
             .name("{name}:Whisker{tag}")
             .function("_placeholder", |_, _| {{
@@ -630,7 +630,7 @@ namespace {{
 class {module_class} : public whisker::Module {{
  public:
   whisker::ModuleDefinition Definition() override {{
-    // The package-qualified form of the Rust side's `module!("Whisker{tag}")`.
+    // Must match the name the Rust side passes to `PlatformModule::named`.
     return whisker::ModuleDefinition().Name("{name}:Whisker{tag}").Function(
         "_placeholder", [](const whisker::Arguments&) {{
           // TODO: implement the function the Rust API calls.
@@ -703,6 +703,7 @@ fn lib_rs_module(v: &Vars) -> String {
 //! UI. Platform-side classes live under `ios/`, `android/`, `linux/`,
 //! and `windows/`.
 
+use whisker::PlatformModule;
 use whisker::platform_module::{{WhiskerModuleError, WhiskerValue}};
 
 /// Empty visual schema paired with the service-only Rust Host modules.
@@ -718,16 +719,14 @@ pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition
 ///
 /// Hand-written wrapper over the framework primitive: each method
 /// builds the raw `Vec<WhiskerValue>` arg list, dispatches via
-/// `whisker::module!("Whisker{tag}").invoke(method, args)`, and lifts
-/// the returned `WhiskerValue` into a typed `Result`. The `module!`
-/// name MUST match the `Name("...")` in the platform-side
-/// `definition()`; `module!` auto-prepends this crate's name so two
-/// crates can ship same-named modules without colliding.
+/// `PlatformModule::invoke(method, args)`, and lifts the returned
+/// `WhiskerValue` into a typed `Result`. The name is this crate's name,
+/// a colon, and the `Name("...")` in the platform-side `definition()`.
 pub struct Whisker{tag};
 impl Whisker{tag} {{
     pub fn placeholder() -> Result<(), WhiskerModuleError> {{
         // Build args, dispatch, lift the WhiskerValue into a typed result.
-        match whisker::module!("Whisker{tag}").invoke("_placeholder", vec![]) {{
+        match PlatformModule::named("{name}:Whisker{tag}").invoke("_placeholder", vec![]) {{
             WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
             _ => Ok(()),
         }}

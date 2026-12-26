@@ -77,7 +77,7 @@ fn first_party_element_names_match_every_declared_host() {
 }
 
 #[test]
-fn rust_host_module_names_are_package_qualified() {
+fn module_names_are_package_qualified() {
     let root = super::workspace_root().expect("resolve workspace root");
     let mut failures = Vec::new();
 
@@ -91,10 +91,14 @@ fn rust_host_module_names_are_package_qualified() {
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        expected_names.extend(
-            string_values_after(&rust_source, "module!(\"")
-                .map(|name| format!("{package_name}:{name}")),
-        );
+        for name in string_values_after(&compact_source(&rust_source), "PlatformModule::named(\"") {
+            if !name.starts_with(&expected_prefix) {
+                failures.push(format!(
+                    "{package_name}: Rust module handle {name:?} must start with {expected_prefix:?}"
+                ));
+            }
+            expected_names.push(name.to_owned());
+        }
 
         let mut checked_roots = std::collections::HashSet::new();
         for host in ["web", "linux", "windows"] {
@@ -147,7 +151,7 @@ fn rust_host_module_names_are_package_qualified() {
 
     assert!(
         failures.is_empty(),
-        "first-party Rust Host module names are inconsistent:\n{}",
+        "first-party module names are inconsistent:\n{}",
         failures.join("\n")
     );
 }

@@ -47,7 +47,8 @@ impl FirebaseApp {
         }
         let value = unwrap_response(
             "app",
-            whisker::module!("FirebaseCore").invoke("initialize", vec![]),
+            whisker::PlatformModule::named("whisker-firebase-core:FirebaseCore")
+                .invoke("initialize", vec![]),
         )?;
         let WhiskerValue::Map(fields) = value else {
             return Err(FirebaseError::invalid_response(

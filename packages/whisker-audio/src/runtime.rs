@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use whisker::platform_module::WhiskerValue;
 use whisker::runtime::module::ModuleSubscription;
-use whisker::{ArcReadSignal, ArcRwSignal, ReadSignal, module};
+use whisker::{ArcReadSignal, ArcRwSignal, PlatformModule, ReadSignal};
 
 /// Current playback state. Updated by the native side and read
 /// through the reactive signal returned by [`Player::status`].
@@ -73,7 +73,7 @@ impl PlayerInner {
         // Native side keys its player map on arg 0; prepend so
         // callers don't have to remember the convention.
         args.insert(0, WhiskerValue::Int(self.id as i64));
-        module!("WhiskerAudio").invoke(method, args)
+        PlatformModule::named("whisker-audio:WhiskerAudio").invoke(method, args)
     }
 }
 
@@ -81,7 +81,8 @@ impl Drop for PlayerInner {
     fn drop(&mut self) {
         // Best-effort: a bridge teardown before us turns this into a
         // silent `WhiskerValue::Error`; the OS reclaims at exit.
-        let _ = module!("WhiskerAudio").invoke("release", vec![WhiskerValue::Int(self.id as i64)]);
+        let _ = PlatformModule::named("whisker-audio:WhiskerAudio")
+            .invoke("release", vec![WhiskerValue::Int(self.id as i64)]);
         self.runtime.borrow_mut().entries.remove(&self.id);
     }
 }
@@ -101,7 +102,7 @@ impl Player {
         let runtime = AUDIO.with(Clone::clone);
         let status = ArcRwSignal::new(PlaybackStatus::default());
         runtime.borrow_mut().entries.insert(id, status.clone());
-        module!("WhiskerAudio").invoke(
+        PlatformModule::named("whisker-audio:WhiskerAudio").invoke(
             "create",
             vec![WhiskerValue::Int(id as i64), WhiskerValue::String(source)],
         );
@@ -416,7 +417,7 @@ impl std::error::Error for AudioModeError {}
 /// Returns the [`AudioModeError`] from [`AudioMode::validate`].
 pub fn set_audio_mode(mode: AudioMode) -> Result<(), AudioModeError> {
     mode.validate()?;
-    let _ = module!("WhiskerAudio").invoke(
+    let _ = PlatformModule::named("whisker-audio:WhiskerAudio").invoke(
         "setAudioMode",
         vec![
             WhiskerValue::Bool(mode.plays_in_silent_mode),
@@ -451,29 +452,32 @@ fn install_status_listener(runtime: &Rc<RefCell<AudioRuntimeState>>) {
         return;
     }
     let weak_runtime = Rc::downgrade(runtime);
-    let sub = module!("WhiskerAudio").on_event("statusChanged", move |payload| {
-        let Some(runtime) = weak_runtime.upgrade() else {
-            return;
-        };
-        let WhiskerValue::Map(fields) = payload else {
-            return;
-        };
-        let id = match fields.get("playerId") {
-            Some(WhiskerValue::Int(v)) => *v as u64,
-            Some(WhiskerValue::Float(v)) => *v as u64,
-            _ => return,
-        };
-        let status = PlaybackStatus {
-            position: read_f64(&fields, "position"),
-            duration: read_f64(&fields, "duration"),
-            is_loaded: read_bool(&fields, "isLoaded"),
-            is_playing: read_bool(&fields, "isPlaying"),
-        };
-        let runtime = runtime.borrow();
-        if let Some(rw) = runtime.entries.get(&id) {
-            rw.set(status);
-        }
-    });
+    let sub = PlatformModule::named("whisker-audio:WhiskerAudio").on_event(
+        "statusChanged",
+        move |payload| {
+            let Some(runtime) = weak_runtime.upgrade() else {
+                return;
+            };
+            let WhiskerValue::Map(fields) = payload else {
+                return;
+            };
+            let id = match fields.get("playerId") {
+                Some(WhiskerValue::Int(v)) => *v as u64,
+                Some(WhiskerValue::Float(v)) => *v as u64,
+                _ => return,
+            };
+            let status = PlaybackStatus {
+                position: read_f64(&fields, "position"),
+                duration: read_f64(&fields, "duration"),
+                is_loaded: read_bool(&fields, "isLoaded"),
+                is_playing: read_bool(&fields, "isPlaying"),
+            };
+            let runtime = runtime.borrow();
+            if let Some(rw) = runtime.entries.get(&id) {
+                rw.set(status);
+            }
+        },
+    );
     runtime.borrow_mut().subscription = Some(sub);
 }
 
@@ -511,7 +515,7 @@ mod tests {
                 let player = owner.with(|| Player::new("test.mp3"));
                 owner.dispose();
                 host.dispatch_event(
-                    module!("WhiskerAudio").name(),
+                    PlatformModule::named("whisker-audio:WhiskerAudio").name(),
                     "statusChanged",
                     WhiskerValue::Map(BTreeMap::from([
                         ("playerId".into(), WhiskerValue::Int(player.inner.id as i64)),

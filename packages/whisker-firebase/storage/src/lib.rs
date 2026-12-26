@@ -19,7 +19,7 @@ pub use whisker_firebase_core::{FirebaseError, Result, Timestamp};
 const SERVICE: &str = "storage";
 
 fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseStorage")
+    whisker::PlatformModule::named("whisker-firebase-storage:FirebaseStorage")
 }
 
 /// Both SDKs report the same numeric codes; map them to the JavaScript SDK's names.

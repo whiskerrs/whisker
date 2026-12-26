@@ -56,7 +56,7 @@
 //!   released only after the last clone drops.
 //! - Methods (`play`, `pause`, `stop`, `seek_to`, `set_source`,
 //!   `set_volume`, `set_loop`) dispatch through
-//!   `whisker::module!("WhiskerAudio").invoke(method, args)`.
+//!   `whisker::PlatformModule::named("whisker-audio:WhiskerAudio").invoke(method, args)`.
 //! - The Host module emits a per-player `statusChanged` event every
 //!   time playback state changes (and at a ~200 ms cadence while
 //!   playing). Each Whisker runtime owns its subscription and status

@@ -41,8 +41,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use whisker::WhiskerValue;
-use whisker::module;
+use whisker::{PlatformModule, WhiskerValue};
 
 /// Empty visual schema paired with the service-only Web/Desktop browser module.
 #[doc(hidden)]
@@ -92,7 +91,7 @@ pub async fn open_auth_session_async(
     if let Err(error) = validate_browser_url(url) {
         return AuthSessionResult::Error(error);
     }
-    let module = module!("WebBrowser");
+    let module = PlatformModule::named("whisker-web-browser:WebBrowser");
     let (tx, rx) = futures_channel::oneshot::channel::<AuthSessionResult>();
     let tx = Arc::new(Mutex::new(Some(tx)));
     // Held as a plain local across the `.await` below so it drops only once
@@ -132,7 +131,8 @@ pub async fn open_auth_session_async(
 /// Cancel an in-flight [`open_auth_session_async`] call — it resolves
 /// with [`AuthSessionResult::Dismiss`].
 pub fn dismiss_auth_session() {
-    let _ = module!("WebBrowser").invoke("dismissAuthSession", vec![]);
+    let _ = PlatformModule::named("whisker-web-browser:WebBrowser")
+        .invoke("dismissAuthSession", vec![]);
 }
 
 /// Open `url` in a plain in-app browser (`SFSafariViewController` /
@@ -144,7 +144,7 @@ pub async fn open_browser_async(url: &str) -> BrowserResult {
     if let Err(error) = validate_browser_url(url) {
         return BrowserResult::Error(error);
     }
-    let module = module!("WebBrowser");
+    let module = PlatformModule::named("whisker-web-browser:WebBrowser");
     let (tx, rx) = futures_channel::oneshot::channel::<BrowserResult>();
     let tx = Arc::new(Mutex::new(Some(tx)));
     let subscription = module.on_event("browserClosed", move |payload| {
@@ -169,7 +169,8 @@ pub async fn open_browser_async(url: &str) -> BrowserResult {
 /// Close a browser opened via [`open_browser_async`] — it resolves
 /// with [`BrowserResult::Dismiss`].
 pub fn dismiss_browser() {
-    let _ = module!("WebBrowser").invoke("dismissBrowser", vec![]);
+    let _ =
+        PlatformModule::named("whisker-web-browser:WebBrowser").invoke("dismissBrowser", vec![]);
 }
 
 const BROWSER_URL_ERROR: &str = "browser URL must be an absolute HTTP or HTTPS URL";

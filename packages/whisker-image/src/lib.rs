@@ -274,7 +274,7 @@ pub fn prefetch(urls: &[String], headers: &str) {
     let list = urls.to_vec();
     let headers = headers.to_string();
     whisker::task::spawn_local(async move {
-        let _ = whisker::module!("Image")
+        let _ = whisker::PlatformModule::named("whisker-image:Image")
             .invoke_async(
                 "prefetch",
                 vec![

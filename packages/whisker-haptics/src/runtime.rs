@@ -1,10 +1,8 @@
 //! `WhiskerHaptics` runtime API — hand-written wrapper over the
 //! framework primitive: each method builds the raw `Vec<WhiskerValue>`
 //! arg list, dispatches via
-//! `whisker::module!("WhiskerHaptics").invoke(method, args)`, and
-//! lifts the returned `WhiskerValue` into a typed result. `module!`
-//! prepends this crate's name (→ `whisker-haptics:WhiskerHaptics`) so
-//! module names never collide across crates.
+//! `PlatformModule::named("whisker-haptics:WhiskerHaptics").invoke(method, args)`, and
+//! lifts the returned `WhiskerValue` into a typed result.
 
 use whisker::platform_module::WhiskerModuleError;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
@@ -107,7 +105,8 @@ impl WhiskerHaptics {
 
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 fn invoke(function: &str, arguments: Vec<WhiskerValue>) -> Result<(), WhiskerModuleError> {
-    let result = whisker::module!("WhiskerHaptics").invoke(function, arguments);
+    let result = whisker::PlatformModule::named("whisker-haptics:WhiskerHaptics")
+        .invoke(function, arguments);
     match result {
         WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
         _ => Ok(()),

@@ -72,10 +72,8 @@ use whisker::platform_module::{WhiskerModuleError, WhiskerValue};
 ///
 /// Hand-written wrapper over the framework primitive: each method
 /// builds the raw `Vec<WhiskerValue>` arg list, dispatches via
-/// `whisker::module!("WhiskerSecureStore").invoke(method, args)`, and
+/// `PlatformModule::named("whisker-secure-store:WhiskerSecureStore").invoke(method, args)`, and
 /// lifts the returned `WhiskerValue` into the matching typed result.
-/// `module!` prepends this crate's name (→ `<crate>:WhiskerSecureStore`)
-/// so module names never collide across crates.
 pub struct WhiskerSecureStore;
 
 impl WhiskerSecureStore {
@@ -88,10 +86,11 @@ impl WhiskerSecureStore {
     /// `Err(WhiskerModuleError)` if the platform secure store rejects
     /// the write (Keychain `OSStatus` / Keystore / Tink failure).
     pub fn save(key: String, value: String) -> Result<bool, WhiskerModuleError> {
-        let result = whisker::module!("WhiskerSecureStore").invoke(
-            "save",
-            vec![WhiskerValue::String(key), WhiskerValue::String(value)],
-        );
+        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
+            .invoke(
+                "save",
+                vec![WhiskerValue::String(key), WhiskerValue::String(value)],
+            );
         match result {
             WhiskerValue::Bool(b) => Ok(b),
             WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
@@ -107,8 +106,8 @@ impl WhiskerSecureStore {
     /// the keyset was invalidated) surfaces as `Err` — callers should
     /// generally treat that like a miss and re-authenticate.
     pub fn load(key: String) -> Result<Option<String>, WhiskerModuleError> {
-        let result =
-            whisker::module!("WhiskerSecureStore").invoke("load", vec![WhiskerValue::String(key)]);
+        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
+            .invoke("load", vec![WhiskerValue::String(key)]);
         match result {
             WhiskerValue::Null => Ok(None),
             WhiskerValue::String(s) => Ok(Some(s)),
@@ -121,7 +120,7 @@ impl WhiskerSecureStore {
 
     /// Drop `key`'s entry (if any). No-op when the key isn't present.
     pub fn remove(key: String) -> Result<(), WhiskerModuleError> {
-        let result = whisker::module!("WhiskerSecureStore")
+        let result = whisker::PlatformModule::named("whisker-secure-store:WhiskerSecureStore")
             .invoke("remove", vec![WhiskerValue::String(key)]);
         match result {
             WhiskerValue::Null => Ok(()),

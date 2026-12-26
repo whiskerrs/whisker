@@ -27,7 +27,7 @@
 //! - A hand-written typed wrapper — `pub struct WhiskerLocalStore` —
 //!   whose methods build the raw `Vec<WhiskerValue>` arg list,
 //!   dispatch via
-//!   `whisker::module!("WhiskerLocalStore").invoke(method, args)`,
+//!   `whisker::PlatformModule::named("whisker-local-store:WhiskerLocalStore").invoke(method, args)`,
 //!   and lift the returned `WhiskerValue` into a typed `Result`.
 //!   Validation / defaults / ergonomic types live here; the
 //!   framework primitive (`PlatformModule::invoke`) stays a
@@ -36,8 +36,7 @@
 //! The platform side declares the matching `@WhiskerModule` DSL
 //! (`Name("WhiskerLocalStore")` + module-level `Function`s); the
 //! per-platform codegen registers a dispatch shim under the
-//! crate-namespaced `<crate>:WhiskerLocalStore` key, which is what
-//! `module!` resolves to.
+//! crate-namespaced `whisker-local-store:WhiskerLocalStore` key.
 //!
 //! ## Usage
 //!
@@ -89,12 +88,10 @@ pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition
 ///
 /// Hand-written wrapper over the framework primitive: each method
 /// builds the raw `Vec<WhiskerValue>` arg list, dispatches via
-/// `whisker::module!("WhiskerLocalStore").invoke(method, args)`, and
+/// `PlatformModule::named("whisker-local-store:WhiskerLocalStore").invoke(method, args)`, and
 /// lifts the returned `WhiskerValue` into the matching typed result.
 ///
-/// `module!` prepends this crate's name (→ `<crate>:WhiskerLocalStore`)
-/// so two crates can ship same-named modules without colliding. The
-/// wrapper is the recommended shape for first-party + community
+/// The wrapper is the recommended shape for first-party + community
 /// modules — the bridge wire stays uniform (`WhiskerValue`-only)
 /// while the public API is ergonomic Rust.
 pub struct WhiskerLocalStore;
@@ -106,10 +103,11 @@ impl WhiskerLocalStore {
     /// the same key resolve to `Some(value)` even across app
     /// launches. Overwrites any previously-stored value.
     pub fn save(key: String, value: String) -> Result<bool, WhiskerModuleError> {
-        let result = whisker::module!("WhiskerLocalStore").invoke(
-            "save",
-            vec![WhiskerValue::String(key), WhiskerValue::String(value)],
-        );
+        let result = whisker::PlatformModule::named("whisker-local-store:WhiskerLocalStore")
+            .invoke(
+                "save",
+                vec![WhiskerValue::String(key), WhiskerValue::String(value)],
+            );
         match result {
             WhiskerValue::Bool(b) => Ok(b),
             WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
@@ -126,8 +124,8 @@ impl WhiskerLocalStore {
     /// `None`. Use [`save`](WhiskerLocalStore::save) to set a
     /// sentinel value if you need that distinction.
     pub fn load(key: String) -> Result<Option<String>, WhiskerModuleError> {
-        let result =
-            whisker::module!("WhiskerLocalStore").invoke("load", vec![WhiskerValue::String(key)]);
+        let result = whisker::PlatformModule::named("whisker-local-store:WhiskerLocalStore")
+            .invoke("load", vec![WhiskerValue::String(key)]);
         match result {
             WhiskerValue::Null => Ok(None),
             WhiskerValue::String(s) => Ok(Some(s)),
@@ -141,8 +139,8 @@ impl WhiskerLocalStore {
     /// Drop `key`'s entry (if any). No-op when the key isn't
     /// present.
     pub fn remove(key: String) -> Result<(), WhiskerModuleError> {
-        let result =
-            whisker::module!("WhiskerLocalStore").invoke("remove", vec![WhiskerValue::String(key)]);
+        let result = whisker::PlatformModule::named("whisker-local-store:WhiskerLocalStore")
+            .invoke("remove", vec![WhiskerValue::String(key)]);
         match result {
             WhiskerValue::Null => Ok(()),
             WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
