@@ -97,6 +97,7 @@ pub fn run_with_application_hash(
     _application: fn() -> Element,
     _application_hash: fn() -> u64,
 ) -> Result<(), WindowsError> {
+    whisker::__module::use_rust_hosts();
     link_rust_modules(config.modules.into_iter().map(|module| module.service));
     let options = WhiskerWindowsAppOptions {
         title: config.title.as_ptr(),

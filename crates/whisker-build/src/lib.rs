@@ -31,6 +31,7 @@ pub mod gc;
 pub mod ios;
 pub mod macos;
 pub mod modules;
+mod typescript;
 pub mod ui;
 pub mod web;
 

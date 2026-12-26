@@ -16,10 +16,9 @@ description = "Whisker platform module — hardware-backed secure key-value stor
 # `src/lib.rs`, but never the local Gradle / Xcode build artifacts.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/lib.rs",
-    "android/**/*.kt",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
     "README.md",
 ]
@@ -31,8 +30,8 @@ include = [
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts", package = "rs.whisker.modules.securestore" }
-ios = { manifest = "Package.swift" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.securestore" }
+ios = { manifest = "ios/Package.swift" }
 
 [dependencies]
 whisker = { path = "../../crates/whisker", version = "0.19.6" }

@@ -42,3 +42,6 @@ serde_json = { workspace = true }
 # layers all hit the same look + feel.
 indicatif = "0.17"
 wasm-bindgen-cli-support = "=0.2.127"
+# Erases the types of modules written in TypeScript. Major versions are frequent.
+swc_common = { version = "28", default-features = false }
+swc_ts_fast_strip = "=62.0.0"

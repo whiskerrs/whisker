@@ -14,25 +14,16 @@ yanked = "deny"
 # Unmaintained (not vulnerable) transitive crates with no available
 # safe upgrade. Accepted as noise — revisit if a maintained
 # replacement reaches our tree or the upstream lib drops them:
-#   RUSTSEC-2024-0436  paste         ← ratatui   (dev-loop TUI)
 #   RUSTSEC-2025-0119  number_prefix ← indicatif (progress output)
 #   RUSTSEC-2026-0173  proc-macro-error2 ← age's i18n-embed-fl proc-macro
 #     (whisker-credentials' file encryption). Build-time only — never
 #     compiled into shipped binaries. age has no feature to drop its
 #     localization layer; revisit when age moves off i18n-embed-fl.
-#
-# Vulnerability accepted with rationale (no compatible fixed version):
-#   RUSTSEC-2026-0002 / RUSTSEC-2026-0253  lru 0.12.5 <- ratatui 0.29.
-#     Whisker's own image cache uses fixed lru >=0.18.2. ratatui only uses
-#     resize/get_or_insert, not the affected IterMut or key-based pop() APIs.
 ignore = [
     # Syntect decodes bundled syntax/theme data; external bincode input is never accepted.
     "RUSTSEC-2025-0141",
-    "RUSTSEC-2024-0436",
     "RUSTSEC-2025-0119",
     "RUSTSEC-2026-0173",
-    "RUSTSEC-2026-0002",
-    "RUSTSEC-2026-0253",
     # Unmaintained `basic-toml` only parses age's bundled i18n.toml inside its
     # proc-macro; the latest age and i18n-config still require it.
     "RUSTSEC-2026-0374",

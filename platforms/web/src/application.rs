@@ -66,6 +66,7 @@ pub fn run_with_application_hash(
     application: fn() -> Element,
     _application_hash: fn() -> u64,
 ) -> Result<(), WebError> {
+    crate::module_object::install();
     RETRYING_FAILED_FRAME.set(false);
     #[cfg(feature = "hot-reload")]
     MOUNTED_APPLICATION_HASH.set(_application_hash());

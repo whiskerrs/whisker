@@ -104,10 +104,15 @@ public class ModuleWriter {
         bytes[length++] = if (value) 1 else 0
     }
 
+    public fun position(value: Int) {
+        reserve(4)
+        for (shift in 0..24 step 8) bytes[length++] = (value ushr shift).toByte()
+    }
+
     public fun text(value: String) {
         val encoded = value.toByteArray()
-        reserve(4 + encoded.size)
-        for (shift in 0..24 step 8) bytes[length++] = (encoded.size ushr shift).toByte()
+        position(encoded.size)
+        reserve(encoded.size)
         encoded.copyInto(bytes, length)
         length += encoded.size
     }

@@ -7,11 +7,12 @@ use whisker_macro_syntax::contract;
 const SOURCE: &str = include_str!("module_contract/notes.rs");
 #[path = "module_contract/notes.rs"]
 mod notes;
-use notes::{Note, Notes, NotesSpec};
+use notes::{Note, Notes, NotesSpec, Order};
 
 struct FakeNotes {
     folder: String,
     calls: RefCell<Vec<String>>,
+    order: Cell<Order>,
 }
 
 thread_local!(static DROPPED: Cell<u32> = const { Cell::new(0) });
@@ -26,6 +27,7 @@ impl NotesSpec for FakeNotes {
         Ok(Self {
             folder: folder.into(),
             calls: RefCell::default(),
+            order: Cell::new(Order::Newest),
         })
     }
 
@@ -43,6 +45,14 @@ impl NotesSpec for FakeNotes {
             body: None,
             pinned: true,
         })
+    }
+
+    fn sort(&self, order: Order) {
+        self.order.set(order);
+    }
+
+    fn order(&self) -> Result<Order, ModuleError> {
+        Ok(self.order.get())
     }
 }
 
@@ -66,6 +76,8 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     assert_eq!(notes.read("known"), Ok(Some("inbox text".into())));
     assert_eq!(notes.read("unknown"), Ok(None));
     assert!(notes.first().unwrap().pinned);
+    notes.sort(Order::Title);
+    assert_eq!(notes.order(), Ok(Order::Title));
 
     let copy = notes;
     notes.close();
@@ -140,8 +152,11 @@ fn the_generator_and_the_compiler_agree_on_the_check_value() {
     let mut methods = None;
     for item in &file.items {
         match item {
-            syn::Item::Struct(item) if item.ident == "Note" => {
-                data.insert("Note".to_owned(), contract::parse_data(item).unwrap());
+            syn::Item::Struct(syn::ItemStruct { ident, .. })
+            | syn::Item::Enum(syn::ItemEnum { ident, .. })
+                if ident != "Notes" =>
+            {
+                data.insert(ident.to_string(), contract::parse_data(item).unwrap());
             }
             syn::Item::Trait(item) => {
                 let object = syn::parse_str("Notes").unwrap();

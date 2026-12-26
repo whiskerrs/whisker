@@ -10,7 +10,7 @@
 //! ```ignore
 //! use whisker_haptics::WhiskerHaptics;
 //!
-//! app.plugin::<WhiskerHaptics>(|c| c);
+//! app.plugin::<WhiskerHaptics>(|_| {});
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -24,12 +24,7 @@ impl PluginConfig for WhiskerHapticsConfig {
     const NAME: &'static str = "whisker-haptics";
 }
 
-/// The plugin the Whisker engine drives — either in-process or as a
-/// subprocess via the bundled `whisker-haptics-plugin` binary,
-/// depending on the engine's plugin pipeline. Also the namespace for
-/// the runtime API (`impact`/`selection`/`notification`, defined in
-/// `runtime.rs`) — one unit struct serves both roles, since haptics has
-/// no handle to carry, just static methods (Shape 5).
+/// Adds `android.permission.VIBRATE` to the app.
 pub struct WhiskerHaptics;
 
 impl Plugin for WhiskerHaptics {

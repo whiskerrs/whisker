@@ -1,5 +1,10 @@
 # Module API Design Guide
 
+> New modules without a View use the [module contract](module-contract.md).
+> `whisker-paths`, `whisker-secure-store`, `whisker-haptics`, and
+> `whisker-local-store` already do. This guide covers the modules that have not
+> moved yet.
+
 How to choose the user-facing shape for a new Whisker module crate
 (`whisker-audio`, `whisker-image`, `whisker-notifications`, …) so it
 slots into the rest of the framework instead of becoming a new
@@ -8,8 +13,8 @@ five-th paradigm.
 This doc covers the **shape**: which Rust surface to expose to the
 app author, and why. For the **mechanics** (how the crate is laid
 out, and how Kotlin / Swift wire to Rust through the bridge), scaffold
-a crate with `whisker new-module`, read the reference module
-[`whisker-local-store`](../packages/whisker-local-store/), and see the
+a crate with `whisker new-module`, read an existing module such as
+[`whisker-web-browser`](../packages/whisker-web-browser/), and see the
 crate-graph / bridge overview in [`architecture.md`](./architecture.md).
 
 > **Audience.** Authors of new module crates, and reviewers of new
@@ -38,7 +43,7 @@ your module to the shape that fits its semantics and stop:
 | 2. **Component + ref-bound handle** | `<Video ref:=h.r() />` + `h.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
 | 3. **Clone value-type handle** | `Player::new(url)` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
 | 4. **Free fn returning a signal** | `safe_area_insets() -> ReadSignal<…>` | `whisker-safe-area` | Singleton environment observable (viewport, network, battery) |
-| 5. **Static methods / free fns** | `WhiskerLocalStore::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
+| 5. **Static methods / free fns** | `whisker_local_store::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
 
 The rest of this doc walks the decision and explains why each shape
 exists.
@@ -130,11 +135,11 @@ receives the resolved inherited text style. A synchronous `Measurement` hook
 returns an intrinsic size or reports the request unsupported.
 
 ```swift
-// iOS — packages/whisker-local-store/ios/.../LocalStoreModule.swift
-public final class LocalStoreModule: Module {
+// iOS
+public final class PreferencesModule: Module {
     public override func definition() -> ModuleDefinition {
         ModuleDefinition {
-            Name("WhiskerLocalStore")
+            Name("Preferences")
             Function("save") { (args: [WhiskerValue]) -> WhiskerValue in /* … */ }
             // view modules add `View(WhiskerImageView.self)` + `Prop("src")` here
         }
@@ -338,30 +343,23 @@ process — never disposed.
 ## Shape 5 — Static methods / free fns
 
 ```rust
-pub struct WhiskerLocalStore;
-
-impl WhiskerLocalStore {
-    pub fn save(key: String, value: String) -> Result<bool, WhiskerModuleError>;
-    pub fn load(key: String) -> Result<Option<String>, WhiskerModuleError>;
-    pub fn remove(key: String) -> Result<(), WhiskerModuleError>;
-}
+pub fn save(key: &str, value: &str) -> Result<(), ModuleError>;
+pub fn load(key: &str) -> Result<Option<String>, ModuleError>;
+pub fn remove(key: &str) -> Result<(), ModuleError>;
 ```
 
 ```rust
 // Usage
-let _ = WhiskerLocalStore::save("user_id".into(), "abc".into())?;
-let loaded = WhiskerLocalStore::load("user_id".into())?;
+whisker_local_store::save("user_id", "abc")?;
+let loaded = whisker_local_store::load("user_id")?;
 ```
 
 **When:** the operation is **stateless and one-shot** — fire it,
 get a `Result`, done. No identity to carry across calls. No
 observation worth binding.
 
-**Why static methods (or free functions):** the unit struct
-`WhiskerLocalStore` is a namespace, nothing more. The functions
-could be free `whisker_local_store::save(…)` — it's a style
-preference; the unit-struct form lets the rustdoc page render the
-operations grouped under one heading.
+**Why free functions:** there is no value to hold, and the crate name already
+groups the operations.
 
 **Lifetime:** none.
 
@@ -370,8 +368,7 @@ state changing (e.g. someone else wrote to the same key), they
 should poll via a `resource()` — but that's the caller's concern,
 not the module's.
 
-**Examples:** `whisker-local-store::WhiskerLocalStore::{save, load,
-remove}`.
+**Examples:** `whisker_local_store::{save, load, remove}`.
 
 ---
 
@@ -454,7 +451,7 @@ Fix: make it Shape 3 (value identity is in the handle).
 Symptoms: `new` doesn't do anything meaningful; the user has to
 think about lifetime where there is none.
 
-Fix: make it Shape 5 (`WhiskerLocalStore::save`).
+Fix: make it Shape 5 (`whisker_local_store::save`).
 
 ### Anti-pattern D: Shape 5 for observable state
 
@@ -479,7 +476,7 @@ and prone to drift. Pick one.
 
 - Concrete how-to for wiring Kotlin / Swift / Rust together →
   scaffold with `whisker new-module`, then crib from the reference
-  module [`whisker-local-store`](../packages/whisker-local-store/)
+  module [`whisker-web-browser`](../packages/whisker-web-browser/)
   (function module) or [`whisker-image`](../packages/whisker-image/)
   (view module); crate-graph + bridge overview in
   [`architecture.md`](./architecture.md).

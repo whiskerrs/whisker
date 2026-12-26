@@ -3,8 +3,8 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{ItemFn, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
-use whisker_macro_syntax::contract::{self, Method, Part, Type};
+use syn::{Item, ItemFn, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
+use whisker_macro_syntax::contract::{self, DataKind, Method, Part, Type};
 
 pub(crate) struct NoArguments;
 
@@ -29,11 +29,37 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
     })
 }
 
-pub(crate) fn data(item: ItemStruct) -> Result<TokenStream> {
+pub(crate) fn data(item: Item) -> Result<TokenStream> {
     let data = contract::parse_data(&item)?;
     let name = &data.name;
     let check = check_value(&data.parts());
-    let fields = data.fields.iter().map(|(field, _)| field);
+    let (read, argument) = match &data.kind {
+        DataKind::Struct(fields) => {
+            let fields = fields.iter().map(|(field, _)| field);
+            (
+                quote!(Self { #(#fields: __m::Field::read(reader),)* }),
+                quote!(),
+            )
+        }
+        DataKind::Enum(cases) => {
+            let positions: Vec<_> = (0..cases.len() as u32).collect();
+            (
+                quote!(match reader.position() {
+                    #(#positions => Self::#cases,)*
+                    other => __m::unknown_case(::std::stringify!(#name), other),
+                }),
+                quote! {
+                    impl __m::Case for #name {
+                        fn position(&self) -> u32 {
+                            match self {
+                                #(Self::#cases => #positions,)*
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    };
     Ok(quote! {
         #item
 
@@ -46,9 +72,11 @@ pub(crate) fn data(item: ItemStruct) -> Result<TokenStream> {
 
             impl __m::Field for #name {
                 fn read(reader: &mut __m::Reader<'_>) -> Self {
-                    Self { #(#fields: __m::Field::read(reader),)* }
+                    #read
                 }
             }
+
+            #argument
 
             impl __m::Returned for #name {
                 fn from_answer(answer: __m::Answer) -> Self {
@@ -66,6 +94,18 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
     let check = check_value(&methods.parts());
+
+    let linked = linked_hosts()?.into_iter().map(|(condition, module)| {
+        quote! {
+            #[cfg(#condition)]
+            return ::std::option::Option::Some(
+                <#object as __m::Hosts<#module::#object>>::constructor(
+                    ::std::rc::Rc::new(|_, _| {}),
+                ),
+            );
+        }
+    });
+    let linked = quote!(#(#linked)*);
 
     let documentation = |method: &Method| {
         let source = item.items.iter().find_map(|item| match item {
@@ -157,6 +197,16 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 fn from_id(id: __m::Id) -> Self {
                     Self { __id: id }
                 }
+
+                #[allow(unreachable_code)]
+                fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
+                    // Cargo does not rebuild a crate when only its metadata changes.
+                    const _: &[u8] = ::std::include_bytes!(::std::concat!(
+                        ::std::env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"
+                    ));
+                    #linked
+                    ::std::option::Option::None
+                }
             }
 
             impl<__H: #trait_name + 'static> __m::Hosts<__H> for #object {
@@ -234,6 +284,31 @@ pub(crate) fn test(mut function: ItemFn) -> Result<TokenStream> {
     })
 }
 
+/// The `module = "…"` entries of the crate being compiled, with the target each one is for.
+fn linked_hosts() -> Result<Vec<(TokenStream, syn::Path)>> {
+    let Some(source) = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|directory| {
+        std::fs::read_to_string(std::path::Path::new(&directory).join("Cargo.toml")).ok()
+    }) else {
+        return Ok(Vec::new());
+    };
+    contract::rust_modules(&source)
+        .into_iter()
+        .map(|(platform, module)| {
+            let condition = match platform.as_str() {
+                "web" => quote!(target_arch = "wasm32"),
+                other => quote!(target_os = #other),
+            };
+            let module = syn::parse_str::<syn::Path>(&module).map_err(|_| {
+                syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    format!("`{module}`, the module for `{platform}` in Cargo.toml, is not a path"),
+                )
+            })?;
+            Ok((condition, parse_quote!(crate::#module)))
+        })
+        .collect()
+}
+
 fn parameters(method: &Method) -> Vec<TokenStream> {
     let parameter = |(name, ty): &(Ident, Type)| {
         let ty = rust_type(ty);
@@ -247,6 +322,7 @@ fn boundary(method: &Method, id: TokenStream) -> TokenStream {
     let arguments = method.arguments.iter().map(|(name, ty)| match ty {
         Type::Bool => quote!(__m::Argument::Bool(#name)),
         Type::Str => quote!(__m::Argument::Text(#name)),
+        Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
     });
     quote!([__m::Argument::Object(#id), #(#arguments),*])

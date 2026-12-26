@@ -102,6 +102,11 @@ fn encode(argument: &Argument<'_>) -> MobileModuleArgument {
             integer: id.number(),
             ..EMPTY
         },
+        // The glue reads a position the way it reads an object's id.
+        Argument::Case(position) => MobileModuleArgument {
+            integer: i64::from(*position),
+            ..EMPTY
+        },
         Argument::Bool(value) => MobileModuleArgument {
             kind: MODULE_ARGUMENT_BOOL,
             integer: i64::from(*value),

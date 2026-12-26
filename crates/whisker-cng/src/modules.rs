@@ -95,9 +95,7 @@ impl ResolvedModule {
         }?;
         match implementation {
             ResolvedPlatformImplementation::RustHost(host) => Some(host),
-            ResolvedPlatformImplementation::Common
-            | ResolvedPlatformImplementation::NativeManifest(_)
-            | ResolvedPlatformImplementation::CppSources(_) => None,
+            _ => None,
         }
     }
 
@@ -105,6 +103,14 @@ impl ResolvedModule {
     pub fn windows_sources(&self) -> Option<&Path> {
         match self.platforms.windows.as_ref()? {
             ResolvedPlatformImplementation::CppSources(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Folder of the TypeScript sources that implement the module on the Web.
+    pub fn typescript(&self) -> Option<&Path> {
+        match self.platforms.web.as_ref()? {
+            ResolvedPlatformImplementation::TypeScript(folder) => Some(folder),
             _ => None,
         }
     }
@@ -118,9 +124,7 @@ impl ResolvedModule {
         }?;
         match implementation {
             ResolvedPlatformImplementation::NativeManifest(manifest) => Some(manifest),
-            ResolvedPlatformImplementation::Common
-            | ResolvedPlatformImplementation::RustHost(_)
-            | ResolvedPlatformImplementation::CppSources(_) => None,
+            _ => None,
         }
     }
 }
@@ -253,6 +257,7 @@ pub(crate) fn discover_from_metadata(
         } else {
             resolve_legacy_platforms(&pkg.name, &package_version, &manifest_dir, &manifest)?
         };
+        ensure_macro_reads(&pkg.name, pkg.manifest_path.as_std_path(), &platforms)?;
         let mut ios_swift: Vec<PathBuf> = Vec::new();
         if let Some(ios) = manifest.ios {
             for raw_path in ios.swift_sources {
@@ -320,6 +325,49 @@ pub(crate) fn discover_from_metadata(
     // gradle / cargo don't re-run downstream tasks on a permutation.
     resolved.sort_by(|a, b| a.package.cmp(&b.package));
     Ok(resolved)
+}
+
+/// `#[whisker::methods]` reads `module = "…"` with its own small reader, so a
+/// form it does not know would leave the module without an implementation.
+fn ensure_macro_reads(
+    package: &str,
+    cargo_toml: &Path,
+    platforms: &ResolvedModulePlatforms,
+) -> Result<()> {
+    let ResolvedModulePlatforms {
+        android,
+        ios,
+        web,
+        macos,
+        windows,
+        linux,
+    } = platforms;
+    let declared: std::collections::BTreeMap<_, _> = [
+        ("android", android),
+        ("ios", ios),
+        ("web", web),
+        ("macos", macos),
+        ("windows", windows),
+        ("linux", linux),
+    ]
+    .into_iter()
+    .filter_map(|(platform, implementation)| match implementation {
+        Some(ResolvedPlatformImplementation::RustModule(module)) => {
+            Some((platform.to_owned(), module.clone()))
+        }
+        _ => None,
+    })
+    .collect();
+    if declared.is_empty() {
+        return Ok(());
+    }
+    let source = std::fs::read_to_string(cargo_toml)
+        .with_context(|| format!("read {}", cargo_toml.display()))?;
+    anyhow::ensure!(
+        whisker_macro_syntax::contract::rust_modules(&source) == declared,
+        "module `{package}`: write each Rust module on one line of [package.metadata.whisker.module.platforms], like `linux = {{ module = \"desktop\" }}`"
+    );
+    Ok(())
 }
 
 /// Flatten every discovered module's Android Kotlin sources into a

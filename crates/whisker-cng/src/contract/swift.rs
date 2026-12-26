@@ -28,13 +28,29 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
 
 fn data_struct(out: &mut String, data: &Data) -> Result<()> {
     let object = name(&data.name.unraw().to_string());
+    let fields = match &data.kind {
+        DataKind::Struct(fields) => fields,
+        DataKind::Enum(cases) => {
+            let cases: Vec<_> = cases.iter().map(|case| name(&case_name(case))).collect();
+            writeln!(
+                out,
+                "\nenum {object}: UInt32 {{\n    case {}\n}}",
+                cases.join(", ")
+            )?;
+            writeln!(
+                out,
+                "\nprivate extension ModuleWriter {{\n    mutating func put(_ value: {object}) {{\n        position(value.rawValue)\n    }}\n}}"
+            )?;
+            return Ok(());
+        }
+    };
     writeln!(out, "\nstruct {object}: Equatable {{")?;
-    for (field, ty) in &data.fields {
+    for (field, ty) in fields {
         writeln!(out, "    var {}: {}", member(field), swift_type(ty))?;
     }
     writeln!(out, "}}\n\nprivate extension ModuleWriter {{")?;
     writeln!(out, "    mutating func put(_ value: {object}) {{")?;
-    for (field, ty) in &data.fields {
+    for (field, ty) in fields {
         writeln!(
             out,
             "        {}",
@@ -154,6 +170,7 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         .enumerate()
         .map(|(index, (_, ty))| match ty {
             Type::Bool => format!("call.bool({})", index + 1),
+            Type::Data(_) => format!("call.position({})", index + 1),
             _ => format!("call.text({})", index + 1),
         })
 }
@@ -244,7 +261,9 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    func close()\n",
+            "enum Order: UInt32 {\n    case newest, title\n}",
+            ".sort(call.position(1))",
             "typealias NotesSpec = NotesBase & NotesMethods",
             "public func _whiskerRegisterModules_WhiskerNotes() {",
             "ModuleGlue.register(\"whisker-notes:Notes\", check: 0x",

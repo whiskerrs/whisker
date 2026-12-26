@@ -1,19 +1,7 @@
-//! `WhiskerHaptics` runtime API — hand-written wrapper over the
-//! framework primitive: each method builds the raw `Vec<WhiskerValue>`
-//! arg list, dispatches via
-//! `PlatformModule::named("whisker-haptics:WhiskerHaptics").invoke(method, args)`, and
-//! lifts the returned `WhiskerValue` into a typed result.
+use whisker::ModuleError;
 
-use whisker::platform_module::WhiskerModuleError;
-#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-use whisker::platform_module::WhiskerValue;
-
-use crate::plugin::WhiskerHaptics;
-
-/// Physical "bump" intensity for [`WhiskerHaptics::impact`]. Matches
-/// `expo-haptics`'s `ImpactFeedbackStyle` (`Soft`/`Rigid` aren't
-/// exposed — no call site needs them, and Android has no equivalent
-/// predefined effect).
+/// How strong the bump of [`impact`] is.
+#[whisker::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImpactStyle {
     Light,
@@ -21,19 +9,8 @@ pub enum ImpactStyle {
     Heavy,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-impl ImpactStyle {
-    fn as_str(self) -> &'static str {
-        match self {
-            ImpactStyle::Light => "light",
-            ImpactStyle::Medium => "medium",
-            ImpactStyle::Heavy => "heavy",
-        }
-    }
-}
-
-/// Outcome pattern for [`WhiskerHaptics::notification`]. Matches
-/// `expo-haptics`'s `NotificationFeedbackType`.
+/// The outcome [`notification`] communicates.
+#[whisker::data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationType {
     Success,
@@ -41,89 +18,96 @@ pub enum NotificationType {
     Error,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-impl NotificationType {
-    fn as_str(self) -> &'static str {
-        match self {
-            NotificationType::Success => "success",
-            NotificationType::Warning => "warning",
-            NotificationType::Error => "error",
-        }
+#[whisker::module]
+struct Haptics {}
+
+#[whisker::methods(Haptics)]
+trait HapticsSpec {
+    fn new() -> Result<Self, ModuleError>;
+    fn impact(&self, style: ImpactStyle);
+    fn selection(&self);
+    fn notification(&self, kind: NotificationType);
+}
+
+whisker::runtime_local! {
+    static HAPTICS: Option<Haptics> = match Haptics::new() {
+        Ok(haptics) => Some(haptics),
+        Err(ModuleError::Unavailable) => None,
+        Err(error) => panic!("haptic feedback could not start: {error}"),
+    };
+}
+
+fn with_haptics(run: impl FnOnce(Haptics)) {
+    if let Some(haptics) = HAPTICS.with(|haptics| *haptics) {
+        run(haptics);
     }
 }
 
-/// Typed Rust API for the `WhiskerHaptics` platform module. The struct
-/// itself lives in `plugin.rs` — one unit struct serves as both the
-/// plugin and this namespace.
-impl WhiskerHaptics {
-    /// Fire a physical "bump", scaled by `style`. Use when a tap
-    /// resolves (e.g. inside an `on_tap` handler) — not on every
-    /// touchstart, since a touch that turns into a scroll/drag and
-    /// never becomes a real tap shouldn't buzz.
-    pub fn impact(style: ImpactStyle) -> Result<(), WhiskerModuleError> {
-        #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-        {
-            return invoke(
-                "impact",
-                vec![WhiskerValue::String(style.as_str().to_string())],
-            );
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        {
-            let _ = style;
-            Ok(())
-        }
-    }
-
-    /// Fire a light tick — for discrete value changes, e.g. a drag
-    /// gesture starting.
-    pub fn selection() -> Result<(), WhiskerModuleError> {
-        #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-        {
-            return invoke("selection", vec![]);
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        Ok(())
-    }
-
-    /// Fire a longer pattern communicating success/warning/error.
-    pub fn notification(kind: NotificationType) -> Result<(), WhiskerModuleError> {
-        #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-        {
-            return invoke(
-                "notification",
-                vec![WhiskerValue::String(kind.as_str().to_string())],
-            );
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        {
-            let _ = kind;
-            Ok(())
-        }
-    }
+/// Makes a physical bump.
+///
+/// Call it when a tap resolves, such as in `on_tap`. A touch that starts may
+/// still become a scroll, which should not bump.
+pub fn impact(style: ImpactStyle) {
+    with_haptics(|haptics| haptics.impact(style));
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-fn invoke(function: &str, arguments: Vec<WhiskerValue>) -> Result<(), WhiskerModuleError> {
-    let result = whisker::PlatformModule::named("whisker-haptics:WhiskerHaptics")
-        .invoke(function, arguments);
-    match result {
-        WhiskerValue::Error(msg) => Err(WhiskerModuleError(msg)),
-        _ => Ok(()),
-    }
+/// Makes a light tick for a value that changes in steps, such as in a picker.
+pub fn selection() {
+    with_haptics(|haptics| haptics.selection());
 }
 
-#[cfg(all(
-    test,
-    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
-))]
+/// Makes a longer pattern that communicates an outcome.
+pub fn notification(kind: NotificationType) {
+    with_haptics(|haptics| haptics.notification(kind));
+}
+
+#[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use whisker::ModuleContext;
+
     use super::*;
 
-    #[test]
-    fn desktop_fallback_is_a_successful_no_op() {
-        assert!(WhiskerHaptics::impact(ImpactStyle::Heavy).is_ok());
-        assert!(WhiskerHaptics::selection().is_ok());
-        assert!(WhiskerHaptics::notification(NotificationType::Success).is_ok());
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<String>>);
+
+    impl HapticsSpec for Recorder {
+        fn new(_: ModuleContext<Haptics>) -> Result<Self, ModuleError> {
+            Ok(Self::default())
+        }
+
+        fn impact(&self, style: ImpactStyle) {
+            self.0.borrow_mut().push(format!("impact {style:?}"));
+        }
+
+        fn selection(&self) {
+            self.0.borrow_mut().push("selection".into());
+        }
+
+        fn notification(&self, kind: NotificationType) {
+            self.0.borrow_mut().push(format!("notification {kind:?}"));
+        }
+    }
+
+    #[whisker::test]
+    async fn one_object_receives_every_call() {
+        let hosts = whisker::test::set_host::<Haptics, Recorder>();
+        impact(ImpactStyle::Heavy);
+        selection();
+        notification(NotificationType::Success);
+        let hosts = hosts.alive();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(
+            *hosts[0].0.borrow(),
+            ["impact Heavy", "selection", "notification Success"]
+        );
+    }
+
+    #[whisker::test]
+    async fn does_nothing_without_an_implementation() {
+        impact(ImpactStyle::Light);
+        selection();
+        notification(NotificationType::Error);
     }
 }

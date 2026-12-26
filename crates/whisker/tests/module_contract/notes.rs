@@ -8,6 +8,13 @@ pub struct Note {
     pub pinned: bool,
 }
 
+#[whisker::data]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Order {
+    Newest,
+    Title,
+}
+
 #[whisker::module]
 pub struct Notes {}
 
@@ -17,4 +24,6 @@ pub trait NotesSpec {
     fn rename(&self, to: &str);
     fn read(&self, name: &str) -> Result<Option<String>, ModuleError>;
     fn first(&self) -> Result<Note, ModuleError>;
+    fn sort(&self, order: Order);
+    fn order(&self) -> Result<Order, ModuleError>;
 }

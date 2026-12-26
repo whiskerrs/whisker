@@ -1,5 +1,5 @@
       import init, * as whisker from "{{base_path}}whisker_app.js";
-      const reportDevelopmentError = (error) => {
+{{module_imports}}      const reportDevelopmentError = (error) => {
         const output = document.getElementById("whisker-dev-error");
         output.hidden = false;
         output.textContent = `Whisker Web: ${error}`;

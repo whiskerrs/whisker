@@ -36,8 +36,7 @@
 //!
 //! ## Errors
 //!
-//! Unlike `whisker-local-store` (whose backends never fail), a secure
-//! store genuinely can: a Keychain `OSStatus`, a Keystore exception, or
+//! A secure store can fail on a working device: a Keychain `OSStatus`, a Keystore exception, or
 //! a Tink decrypt failure (e.g. the keyset was invalidated by a factory
 //! reset / credential change) all surface as [`ModuleError::Host`]. Treat a
 //! `load` error the same as a miss that requires re-authentication rather

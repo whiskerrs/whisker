@@ -1,8 +1,9 @@
 # Module contract
 
 > **Status: agreed design, implemented in part.** Objects with synchronous
-> methods work on Android and iOS, and `whisker-paths` and
-> `whisker-secure-store` use them. An annotation or type that is not implemented
+> methods work on Android, iOS, macOS, and the Web, and in Rust on every platform.
+> `whisker-paths`, `whisker-secure-store`, `whisker-haptics`, and
+> `whisker-local-store` use them. An annotation or type that is not implemented
 > yet is a compile error. Every other module still uses the API
 > described in [`module-api-design.md`](module-api-design.md). The implementation
 > plan, the evidence behind this design, and the open questions are tracked in
@@ -101,9 +102,11 @@ handlers of a module taken together.
   Ordinary `impl` blocks are unlimited.
 - Annotated type names are unique within the crate, because they become Kotlin
   and Swift class names.
-- Annotated items do not appear inside `#[cfg]` or another macro. The CLI reads
-  the source before compilation to generate the glue. For the same reason, write
-  the full path, `#[whisker::module]`, rather than importing the name.
+- Annotated items do not appear inside another macro or a `#[cfg]` that depends on
+  the platform, because every Host shares one contract. `#[cfg(feature = "…")]` is
+  allowed. The CLI reads the source before compilation to generate the glue. For
+  the same reason, write the full path, `#[whisker::module]`, rather than
+  importing the name.
 - Generics are not supported.
 
 ## Objects
@@ -687,6 +690,9 @@ export class Player extends PlayerSpec {
   may.
 - `wasm-bindgen` remains as the bridge between Rust and JavaScript, as JNI is on
   Android.
+- A class is in a file of the same name directly in `web/`. Its base class and the
+  types of the contract are imported from `./whisker.js`, which is generated.
+  Other files are free.
 - Only syntax that becomes JavaScript by erasing types is allowed
   (`erasableSyntaxOnly` in `tsc`).
 - **An `async` method receives an `AbortSignal` as its last argument.** It fires
@@ -701,11 +707,11 @@ async load(source: string, signal: AbortSignal) {
 }
 ```
 
-- **`whisker run` and `whisker build` type-check local modules with `tsc`** and
-  stop on an error. If `tsc` is missing, they explain how to install it. Modules
-  from crates.io only have their types erased, so an app developer without local
-  TypeScript modules needs neither Node nor `tsc`. Erasing types alone would not
-  find a missing method.
+- **The CLI erases the types itself,** so using a module from crates.io or a git
+  repository needs neither Node nor `tsc`.
+- **`whisker run` and `whisker build` also check local modules with `tsc`** 5.8 or
+  newer and stop on an error, because erasing types would not find a missing method.
+  If `tsc` is missing, they explain how to install it.
 - External libraries come from npm and are listed in `package.json`, the
   counterpart of `build.gradle.kts`. A module that uses them requires a package
   manager on the app developer's machine too.
@@ -858,7 +864,7 @@ async fn shows_the_position() {
 | `Vec<T>` | `List<T>` | `[T]` | `T[]` |
 | `BTreeMap<String, T>` | `Map<String, T>` | `[String: T]` | `Map<string, T>` |
 | `struct` | `data class` | `struct` | `type` (object) |
-| `enum` without values | `enum class` | `enum` | Union of strings |
+| `enum` without values, `Mode::Short` | `enum class`, `Mode.Short` | `enum`, `.short` | Union of strings, `"short"` |
 | `enum` with values | `sealed interface` | `enum` with associated values | Union discriminated by `type` |
 | Object (`Player`) | The author's class | Same | Same |
 | `WhiskerValue` | Same name | Same name | Same name |
@@ -906,20 +912,17 @@ whisker-audio/
   src/
     lib.rs          struct, trait, impl, data
     linux.rs        Linux implementation, behind cfg
-  build.gradle.kts  external libraries for Android
-  android/…         Kotlin
-  Package.swift     external libraries for iOS and macOS
-  ios/…             Swift
-  package.json      external libraries for the Web, only if used
-  web/…             TypeScript
+  android/          build.gradle.kts with external libraries, and Kotlin
+  apple/            Package.swift with external libraries, and Swift
+  web/              package.json with external libraries, and TypeScript
 ```
 
 ```toml
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts", package = "rs.whisker.modules.audio" }
-ios     = { manifest = "Package.swift" }        # app_events = "…" to receive platform events
-macos   = { manifest = "Package.swift" }
-web     = { source = "web" }                    # and manifest = "package.json" when it uses npm
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.audio" }
+ios     = { manifest = "apple/Package.swift" }  # app_events = "…" to receive platform events
+macos   = { manifest = "apple/Package.swift" }
+web     = { manifest = "web/package.json" }
 linux   = { module = "linux" }                  # the module with the Rust implementation
 windows = { module = "windows" }
 
@@ -930,6 +933,11 @@ gstreamer = "…"
 windows = { version = "…", features = ["…"] }
 ```
 
+- Each platform has one of two keys. **`manifest` names the build file of an
+  implementation in the platform's language. `module` names a module of the crate
+  that implements the contract in Rust,** and works for every platform.
+- `apple/` holds what iOS and macOS share. An implementation for iOS alone is in
+  `ios/`.
 - The Host class has the same name as the Rust `struct`, and Whisker looks for it
   in the place given here. A wrong name fails to compile in the generated
   registration code.
@@ -1573,7 +1581,7 @@ APIs, for example `UIApplication.shared`. A module that supports extensions says
 for `ios` and `macos`:
 
 ```toml
-ios = { manifest = "Package.swift", app_extension = true }
+ios = { manifest = "ios/Package.swift", app_extension = true }
 ```
 
 - **Without it, the module cannot be used in an extension,** so an unchecked
@@ -1700,8 +1708,8 @@ and returning to the existing app does not stop, for example, music kept in
    TypeScript base classes and glue;
 3. place the glue under the app's `gen/`. The Host files stay in the module and are
    compiled together with the glue;
-4. generate the registration of all classes. Rust implementations need only this,
-   not glue;
+4. generate the registration of all classes. Rust implementations need neither
+   this nor glue: the annotated `trait` refers to them;
 5. add everything to the Gradle and Xcode projects. On the Web, add the JavaScript
    with types erased.
 

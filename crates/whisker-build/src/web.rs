@@ -102,6 +102,7 @@ pub fn compile(config: &WebBuild) -> Result<PathBuf> {
     );
     std::fs::create_dir_all(&config.target_dir)
         .with_context(|| format!("create {}", config.target_dir.display()))?;
+    crate::typescript::check(&config.project_dir, &plan)?;
     std::fs::create_dir_all(&config.dist_dir)
         .with_context(|| format!("create {}", config.dist_dir.display()))?;
 
@@ -188,6 +189,7 @@ pub fn bindgen(config: &WebBuild, raw_wasm: &Path) -> Result<WebArtifacts> {
 fn bindgen_inner(config: &WebBuild, raw_wasm: &Path) -> Result<WebArtifacts> {
     let plan = whisker_cng::web::load_build_plan(&config.project_dir)?;
     let mut files = whisker_cng::web::distribution_files(&config.project_dir, &plan)?;
+    files.extend(crate::typescript::javascript(&plan)?);
     let document = files
         .remove(&plan.document)
         .context("Web document missing from distribution")?;

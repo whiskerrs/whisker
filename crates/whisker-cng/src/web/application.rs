@@ -100,6 +100,7 @@ fn declarations(inputs: &WebInputs) -> Result<WebProjectIr> {
             },
         );
     }
+    let resources = module_glue::add(&mut files, &inputs.typescript_modules)?;
     Ok(WebProjectIr {
         wasm: Some(RustBuild {
             manifest: ProjectPath::new("Cargo.toml")?,
@@ -138,6 +139,7 @@ fn declarations(inputs: &WebInputs) -> Result<WebProjectIr> {
             ),
         ],
         files,
+        resources,
         ..Default::default()
     })
 }

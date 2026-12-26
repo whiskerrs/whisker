@@ -112,6 +112,7 @@ impl App {
         };
         web::WebProjectInputs {
             project: *project,
+            typescript: Default::default(),
             app_crate_dir: Some(self.0.clone()),
             cargo_selection: Default::default(),
             template_version: 16,

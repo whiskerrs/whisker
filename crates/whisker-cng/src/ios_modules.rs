@@ -29,7 +29,7 @@ pub const WHISKER_IOS_SPM_VERSION: &str = "0.1.26";
 /// │   └── RegisterAll.swift               registers the built-in elements and the modules
 /// └── packages/<crate>/                   one per module with a contract
 ///     ├── Package.swift                   link to the author's file
-///     └── ios/Sources/<Target>/
+///     └── Sources/<Target>/
 ///         ├── Player.swift                link to the author's file
 ///         └── WhiskerModuleGlue.swift     generated from the Rust contract
 /// ```
@@ -69,6 +69,15 @@ pub(crate) fn module_files(
             continue;
         };
         let target = crate_to_spm_target(&module.package);
+        anyhow::ensure!(
+            module
+                .native_manifest(platform)
+                .and_then(|manifest| manifest.path.parent())
+                .is_some_and(|folder| folder != module.manifest_dir
+                    && folder.join(target_sources(&target)).is_dir()),
+            "module `{}` needs its Package.swift in a folder such as `ios` or `apple`, with the Swift files in `Sources/{target}` beside it",
+            module.package,
+        );
         let glue = crate::contract::render_swift(&contract, &module.package, &target)
             .with_context(|| format!("generate the Swift code of `{}`", module.package))?;
         files.insert(
@@ -102,7 +111,7 @@ fn linked_package(crate_name: &str) -> String {
 }
 
 fn target_sources(target: &str) -> String {
-    format!("ios/Sources/{target}")
+    format!("Sources/{target}")
 }
 
 /// Links that make the folder of a module with a contract look like the author's package.
@@ -128,18 +137,9 @@ pub(crate) fn module_links(
             .context("Package.swift without a directory")?
             .to_path_buf();
         let mut link = linked_package(&module.package);
-        let text = std::fs::read_to_string(&manifest.path)
-            .with_context(|| format!("read {}", manifest.path.display()))?;
         // Real folders lead down to the target. Everything beside them is a link.
-        for (depth, next) in Path::new(&sources)
-            .iter()
-            .map(Some)
-            .chain([None])
-            .enumerate()
-        {
-            // Xcode opens every project it finds below a package, such as the one of an example app.
-            let wanted = |name: &str| depth > 0 || manifest_uses(&text, name);
-            link_entries(&mut links, &source, &link, next, wanted)
+        for next in Path::new(&sources).iter().map(Some).chain([None]) {
+            link_entries(&mut links, &source, &link, next)
                 .with_context(|| format!("link the Swift files of `{}`", module.package))?;
             if let Some(next) = next {
                 source.push(next);
@@ -150,21 +150,11 @@ pub(crate) fn module_links(
     Ok(links)
 }
 
-/// Whether a manifest names an entry of its folder in a path.
-fn manifest_uses(manifest: &str, name: &str) -> bool {
-    matches!(name, "Package.swift" | "Package.resolved")
-        || ["\"", "\"./"].iter().any(|start| {
-            manifest.contains(&format!("{start}{name}\""))
-                || manifest.contains(&format!("{start}{name}/"))
-        })
-}
-
 fn link_entries(
     links: &mut BTreeMap<ProjectPath, PathBuf>,
     source: &Path,
     link: &str,
     except: Option<&OsStr>,
-    wanted: impl Fn(&str) -> bool,
 ) -> Result<()> {
     let entries =
         std::fs::read_dir(source).with_context(|| format!("read {}", source.display()))?;
@@ -175,7 +165,7 @@ fn link_entries(
             continue;
         }
         let name = name.to_str().context("file name is not UTF-8")?;
-        if name.starts_with('.') || !wanted(name) {
+        if name.starts_with('.') {
             continue;
         }
         links.insert(ProjectPath::new(format!("{link}/{name}"))?, entry.path());
@@ -315,10 +305,7 @@ fn render_platform_modules_package_swift(
         ));
     }
     for m in modules {
-        // The module's SwiftPM package is rooted at the package
-        // directory (Package.swift lives there, identity = the
-        // crate's dir name — unique). Its target sources live under
-        // the package's `ios/` subdir (Expo-style layout).
+        // SwiftPM identifies a local package by its folder's name, which has to be unique.
         let path = if linked.contains(m.package.as_str()) {
             format!("packages/{}", m.package)
         } else {

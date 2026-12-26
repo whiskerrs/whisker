@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
-    Error, Fields, FnArg, GenericArgument, Ident, ItemStruct, ItemTrait, Pat, PathArguments,
-    Result, ReturnType, TraitItem,
+    Error, Fields, FnArg, GenericArgument, Ident, Item, ItemEnum, ItemStruct, ItemTrait, Pat,
+    PathArguments, Result, ReturnType, TraitItem,
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
@@ -35,7 +35,14 @@ pub enum Type {
 #[derive(Clone, Debug)]
 pub struct Data {
     pub name: Ident,
-    pub fields: Vec<(Ident, Type)>,
+    pub kind: DataKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum DataKind {
+    Struct(Vec<(Ident, Type)>),
+    /// Cases without values. The boundary passes the position of the case.
+    Enum(Vec<Ident>),
 }
 
 /// `#[whisker::methods(Type)]`
@@ -83,7 +90,40 @@ pub fn parse_module(item: &ItemStruct) -> Result<Ident> {
     Ok(item.ident.clone())
 }
 
-pub fn parse_data(item: &ItemStruct) -> Result<Data> {
+pub fn parse_data(item: &Item) -> Result<Data> {
+    match item {
+        Item::Struct(item) => parse_struct(item),
+        Item::Enum(item) => parse_enum(item),
+        _ => Err(Error::new(
+            item.span(),
+            "`#[whisker::data]` needs a struct or an enum",
+        )),
+    }
+}
+
+fn parse_enum(item: &ItemEnum) -> Result<Data> {
+    no_generics(&item.generics)?;
+    if item.variants.is_empty() {
+        return Err(Error::new(item.ident.span(), "an enum needs a case"));
+    }
+    let cases = item
+        .variants
+        .iter()
+        .map(|case| match case.fields {
+            Fields::Unit => Ok(case.ident.clone()),
+            _ => Err(Error::new(
+                case.span(),
+                "cases with values are not implemented yet",
+            )),
+        })
+        .collect::<Result<_>>()?;
+    Ok(Data {
+        name: item.ident.clone(),
+        kind: DataKind::Enum(cases),
+    })
+}
+
+fn parse_struct(item: &ItemStruct) -> Result<Data> {
     no_generics(&item.generics)?;
     let Fields::Named(fields) = &item.fields else {
         return Err(Error::new(
@@ -104,7 +144,7 @@ pub fn parse_data(item: &ItemStruct) -> Result<Data> {
         .collect::<Result<_>>()?;
     Ok(Data {
         name: item.ident.clone(),
-        fields,
+        kind: DataKind::Struct(fields),
     })
 }
 
@@ -184,10 +224,10 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
                 return Err(Error::new(argument.pat.span(), "an argument needs a name"));
             };
             let ty = parse_type(&argument.ty)?;
-            if !matches!(ty, Type::Bool | Type::Str) {
+            if !matches!(ty, Type::Bool | Type::Str | Type::Data(_)) {
                 return Err(Error::new(
                     argument.ty.span(),
-                    "only `bool` and `&str` arguments are implemented so far",
+                    "only `bool`, `&str` and enum arguments are implemented so far",
                 ));
             }
             Ok((pattern.ident.clone(), ty))
@@ -346,6 +386,45 @@ fn generic(ty: &syn::Type) -> Option<(String, Vec<syn::Type>)> {
     Some((segment.ident.to_string(), arguments))
 }
 
+/// Platforms whose implementation is a Rust module of the crate itself, read from
+/// `[package.metadata.whisker.module.platforms]` of its `Cargo.toml`.
+///
+/// It understands the two forms `linux = { module = "…" }` and
+/// `[….platforms.linux]`, which is what Cargo writes into a published package.
+/// The CLI compares the result with a real TOML parser.
+pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, String> {
+    const TABLE: &str = "package.metadata.whisker.module.platforms";
+    let mut modules = BTreeMap::new();
+    let mut table = String::new();
+    for line in cargo_toml.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            table = header.split(']').next().unwrap_or_default().trim().into();
+        } else if table == TABLE {
+            let Some((platform, value)) = line.split_once('=') else {
+                continue;
+            };
+            let entries = value.trim().strip_prefix('{').unwrap_or_default();
+            let entries = entries.split('}').next().unwrap_or_default();
+            if let Some(module) = entries.split(',').find_map(module_entry) {
+                modules.insert(platform.trim().to_owned(), module);
+            }
+        } else if let Some(platform) = table
+            .strip_prefix(TABLE)
+            .and_then(|rest| rest.strip_prefix('.'))
+            && let Some(module) = module_entry(line)
+        {
+            modules.insert(platform.to_owned(), module);
+        }
+    }
+    modules
+}
+
+fn module_entry(entry: &str) -> Option<String> {
+    let (key, value) = entry.split_once('=')?;
+    let value = value.trim().strip_prefix('"')?;
+    (key.trim() == "module").then(|| value.split('"').next().unwrap_or_default().to_owned())
+}
+
 /// What the check value of an item is computed from, in order.
 ///
 /// The compiler evaluates types through trait constants and the generator
@@ -358,12 +437,21 @@ pub enum Part {
 
 impl Data {
     pub fn parts(&self) -> Vec<Part> {
-        let mut parts = vec![Part::Text(format!("data {}", self.name.unraw()))];
-        for (name, ty) in &self.fields {
-            parts.push(Part::Text(name.unraw().to_string()));
-            parts.push(Part::Type(ty.clone()));
+        let name = self.name.unraw();
+        match &self.kind {
+            DataKind::Struct(fields) => {
+                let mut parts = vec![Part::Text(format!("data {name}"))];
+                for (name, ty) in fields {
+                    parts.push(Part::Text(name.unraw().to_string()));
+                    parts.push(Part::Type(ty.clone()));
+                }
+                parts
+            }
+            DataKind::Enum(cases) => std::iter::once(format!("enum {name}"))
+                .chain(cases.iter().map(|case| case.unraw().to_string()))
+                .map(Part::Text)
+                .collect(),
         }
-        parts
     }
 }
 
@@ -491,6 +579,41 @@ mod tests {
             let message = message(&format!("trait S {{ {source} }}"));
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn an_enum_is_its_cases_in_order() {
+        let parse = |source: &str| parse_data(&syn::parse_str(source).unwrap());
+        let value = |source| check_value(&parse(source).unwrap().parts(), &BTreeMap::new());
+        assert_eq!(value("enum A { B, C }"), value("pub enum A { B, C, }"));
+        assert_ne!(value("enum A { B, C }"), value("enum A { C, B }"));
+        for (source, expected) in [
+            ("enum A { B(bool) }", "not implemented yet"),
+            ("enum A {}", "needs a case"),
+            ("trait A {}", "needs a struct or an enum"),
+        ] {
+            let message = parse(source).unwrap_err().to_string();
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn reads_the_rust_modules_an_author_or_cargo_wrote() {
+        let written = r#"
+            [package.metadata.whisker.module.platforms]
+            android = { manifest = "android/build.gradle.kts", package = "a.module" }
+            linux = { module = "desktop" } # it's shared
+            windows={module="desktop"}
+
+            [dependencies]
+            linux = { module = "no" }
+        "#;
+        let published = "[package.metadata.whisker.module.platforms.linux]\nmodule = \"desktop\"\n
+            [package.metadata.whisker.module.platforms.windows]\nmodule = \"desktop\"\n
+            [package.metadata.whisker.module.platforms.web]\nmanifest = \"web/package.json\"";
+        let expected = ["linux", "windows"].map(|name| (name.to_owned(), "desktop".to_owned()));
+        assert_eq!(rust_modules(written), expected.clone().into());
+        assert_eq!(rust_modules(published), expected.into());
     }
 
     #[test]
