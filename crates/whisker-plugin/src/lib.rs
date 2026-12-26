@@ -345,7 +345,7 @@ pub struct IosProjectIr {
     #[serde(default)]
     pub scheme: Option<String>,
     /// pbxproj `IPHONEOS_DEPLOYMENT_TARGET` source. Seeded from
-    /// `Config.ios.deployment_target` (default `"13.0"`).
+    /// `Config.ios.deployment_target` (default `"15.0"`).
     #[serde(default)]
     pub deployment_target: Option<String>,
 

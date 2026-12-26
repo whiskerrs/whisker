@@ -472,7 +472,7 @@ fn min_os_version() -> String {
     std::env::var("IPHONEOS_DEPLOYMENT_TARGET").unwrap_or_else(|_| DEFAULT_MIN_OS.to_string())
 }
 
-const DEFAULT_MIN_OS: &str = "13.0";
+const DEFAULT_MIN_OS: &str = "15.0";
 
 /// Minimal Info.plist that satisfies codesign + dyld for an embedded
 /// iOS framework. CFBundleExecutable must match the binary filename

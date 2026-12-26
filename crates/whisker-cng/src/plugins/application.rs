@@ -179,7 +179,7 @@ pub(crate) fn ios(ir: &IosProjectIr) -> Result<IosApplication> {
         deployment_target: ir
             .deployment_target
             .clone()
-            .unwrap_or_else(|| "13.0".into()),
+            .unwrap_or_else(|| "15.0".into()),
     })
 }
 
@@ -343,5 +343,14 @@ mod tests {
             !ios.info_plist
                 .contains_key("UISupportedInterfaceOrientations~ipad")
         );
+    }
+
+    #[test]
+    fn unset_deployment_target_resolves_to_ios_15() {
+        let mut config = Config::default();
+        config.name("Demo").bundle_id("rs.example.demo");
+        let ctx = initial_context(&config, EnabledTargets::ios_only());
+        let app = ios(&ctx.ios.expect("iOS is enabled")).unwrap();
+        assert_eq!(app.deployment_target, "15.0");
     }
 }
