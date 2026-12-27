@@ -33,6 +33,14 @@ const RETIRED_CRATES: &[&str] = &[
     "whisker-image-desktop",
     "whisker-input-desktop",
     "whisker-svg-desktop",
+    "whisker-audio-web",
+    "whisker-haptics-web",
+    "whisker-keyboard-web",
+    "whisker-local-store-desktop",
+    "whisker-local-store-web",
+    "whisker-router-web",
+    "whisker-web-browser-desktop",
+    "whisker-web-browser-web",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

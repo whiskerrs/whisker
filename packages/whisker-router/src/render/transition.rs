@@ -284,23 +284,11 @@ impl PoseContext {
 /// centred. (iOS edge swipe is always treated as `Left`.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum SwipeEdge {
-    /// Gesture from the left edge — Android `BackEventCompat.EDGE_LEFT`
-    /// (`swipeEdge == 0`). The default.
+    /// Gesture from the left edge. The default.
     #[default]
     Left,
-    /// Gesture from the right edge — Android `EDGE_RIGHT` (`swipeEdge == 1`).
+    /// Gesture from the right edge.
     Right,
-}
-
-impl SwipeEdge {
-    /// Decode Android's `BackEventCompat.swipeEdge` (0 = left, 1 = right).
-    pub fn from_android(swipe_edge: i64) -> Self {
-        if swipe_edge == 1 {
-            SwipeEdge::Right
-        } else {
-            SwipeEdge::Left
-        }
-    }
 }
 
 /// Minimum scale the cards shrink to at full back progress (Android's
@@ -334,8 +322,7 @@ pub(crate) const PB_PREVIEW_SPLIT: f32 = 0.5;
 
 /// The corner radius (dp) the predictive-back card rounds to at full
 /// progress, stored as `f32` bits. Defaults to [`PB_DEFAULT_RADIUS`]; the
-/// Android gesture overrides it once with the real display radius (queried
-/// from the `PredictiveBack` module's `getDeviceCornerRadius`).
+/// Android gesture overrides it once with the real display radius.
 ///
 /// **Global** (not thread-local) so a value installed from the gesture
 /// event handler is visible to the pose `computed` even if they run on

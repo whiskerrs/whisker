@@ -75,6 +75,14 @@ class WhiskerView(context: Context) :
         }
     }
     private var frameScheduled = false
+    private var runningFrame = false
+    // Android's own animations, such as the progress of a back gesture, reach a frame only when they run before it.
+    private val moveFrameLast = Runnable {
+        if (frameScheduled) {
+            choreographer.removeFrameCallback(this)
+            choreographer.postFrameCallback(this)
+        }
+    }
     private var windowVisible = true
     private var viewFrames = LinkedHashSet<WhiskerUI<*>>()
     private var runningViewFrames = false
@@ -665,6 +673,7 @@ class WhiskerView(context: Context) :
         if (!frameScheduled) {
             frameScheduled = true
             choreographer.postFrameCallback(this)
+            if (!runningFrame) mainHandler.post(moveFrameLast)
         }
     }
 
@@ -675,6 +684,7 @@ class WhiskerView(context: Context) :
             mountWhenSized()
             return
         }
+        runningFrame = true
         runViewFrames(frameTimeNanos)
         // Queued module events (such as the first safe-area insets) must land before this frame lays out.
         moduleEventFlush.run()
@@ -688,6 +698,7 @@ class WhiskerView(context: Context) :
         )
         measurements.endFrame()
         if (!idle || viewFrames.isNotEmpty()) requestFrameFromNative()
+        runningFrame = false
     }
 
     override fun requestViewFrame(view: WhiskerUI<*>) {

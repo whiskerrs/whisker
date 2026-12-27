@@ -8,6 +8,7 @@
 //! mount/swap behaviour is verified on-device.
 
 mod android_back;
+mod browser_history;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1155,27 +1156,8 @@ fn unmounting_the_stack_cleans_up_a_retired_entry() {
     });
 }
 
-// The native module delivery can't run headless, but the mapping Android's
-// internal platform driver performs — `backProgressed{progress}`
-// -> scrub the top controller, `backInvoked` -> commit -> `back()` — is
-// the shared `begin`/`scrub`/`settle` logic, which IS testable.
-
-use crate::render::platform_navigation::{back_progress, begin, scrub, settle};
+use crate::render::platform_navigation::{begin, scrub, settle};
 use crate::render::transition::SwipeEdge;
-use whisker::platform_module::WhiskerValue;
-
-#[test]
-fn back_progress_reads_payload() {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert("progress".to_string(), WhiskerValue::Float(0.42));
-    m.insert("swipeEdge".to_string(), WhiskerValue::Int(0));
-    assert!((back_progress(&WhiskerValue::Map(m)) - 0.42).abs() < 1e-6);
-    // Int progress coerces; out-of-range clamps; wrong shape → 0.
-    let mut mi = std::collections::BTreeMap::new();
-    mi.insert("progress".to_string(), WhiskerValue::Int(1));
-    assert_eq!(back_progress(&WhiskerValue::Map(mi)), 1.0);
-    assert_eq!(back_progress(&WhiskerValue::Null), 0.0);
-}
 
 #[test]
 fn predictive_back_progress_scrubs_top_controller() {
@@ -1201,11 +1183,11 @@ fn predictive_back_progress_scrubs_top_controller() {
         );
 
         // backProgressed{progress} → scrub: controller = 1 - progress.
-        scrub(&bridge, back_progress(&progress_payload(0.0)));
+        scrub(&bridge, 0.0);
         assert_eq!(ctrl.value().get_untracked(), 1.0, "progress 0 → present");
-        scrub(&bridge, back_progress(&progress_payload(0.5)));
+        scrub(&bridge, 0.5);
         assert_eq!(ctrl.value().get_untracked(), 0.5, "progress .5 → half away");
-        scrub(&bridge, back_progress(&progress_payload(1.0)));
+        scrub(&bridge, 1.0);
         assert_eq!(ctrl.value().get_untracked(), 0.0, "progress 1 → fully away");
     });
 }
@@ -1416,30 +1398,6 @@ fn predictive_back_works_with_grouped_tabs() {
             "commits the pop to home"
         );
     });
-}
-
-fn progress_payload(p: f64) -> WhiskerValue {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert("progress".to_string(), WhiskerValue::Float(p));
-    WhiskerValue::Map(m)
-}
-
-#[test]
-fn back_edge_decodes_payload() {
-    use crate::render::transition::SwipeEdge;
-    let mk = |edge: i64| {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert("swipeEdge".to_string(), WhiskerValue::Int(edge));
-        WhiskerValue::Map(m)
-    };
-    assert_eq!(SwipeEdge::from_android(0), SwipeEdge::Left);
-    assert_eq!(SwipeEdge::from_android(1), SwipeEdge::Right);
-    // Unknown / missing → Left default.
-    assert_eq!(SwipeEdge::from_android(7), SwipeEdge::Left);
-    assert_eq!(
-        crate::render::platform_navigation::back_progress(&mk(1)),
-        0.0
-    ); // no progress key
 }
 
 #[test]

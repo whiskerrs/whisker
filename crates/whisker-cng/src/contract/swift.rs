@@ -197,8 +197,9 @@ fn glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         );
         let body = match &method.output {
             Type::Unit => run,
-            Type::Data(_) => format!(
-                "var writer = ModuleWriter()\n            writer.put({run})\n            call.answer(writer)"
+            ty if ty.is_packed() => format!(
+                "let value = {run}\n            var writer = ModuleWriter()\n            writer.{}\n            call.answer(writer)",
+                write_value("value", ty)
             ),
             _ => format!("call.answer({run})"),
         };
@@ -230,8 +231,9 @@ fn start(method: &Method, class: &str, host: &str) -> String {
         Type::Bool => format!("return .bool({run})"),
         Type::I32 | Type::I64 => format!("return .integer(Int64({run}))"),
         Type::F32 | Type::F64 => format!("return .number(Double({run}))"),
-        Type::Data(_) => format!(
-            "let value = {run}\n                var writer = ModuleWriter()\n                writer.put(value)\n                return .data(writer)"
+        ty if ty.is_packed() => format!(
+            "let value = {run}\n                var writer = ModuleWriter()\n                writer.{}\n                return .data(writer)",
+            write_value("value", ty)
         ),
         _ => format!("return .text({run})"),
     };
@@ -346,7 +348,9 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func width() throws -> Float?\n    @MainActor func next() async throws -> Note?\n    func close()\n",
+            "            let value = try (call.object(Notes.self) as any NotesMethods).width()\n            var writer = ModuleWriter()\n            writer.optional(value) { $0.f32($1) }\n            call.answer(writer)\n",
+            "                writer.optional(value) { $0.put($1) }\n                return .data(writer)\n",
             "class NotesBase: ModuleObject {\n    final func onChange(_ note: Note?, _ by: Order) {\n        ModuleGlue.notify(self, 0) {\n            $0.optional(note) { $0.put($1) }\n            $0.put(by)\n        }\n    }\n",
             "    final func onEnd() {\n        ModuleGlue.notify(self, 2) { _ in }\n    }\n}\n",
             ".seek(call.integer(1), call.number(2)))",

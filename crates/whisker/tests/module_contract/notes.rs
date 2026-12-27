@@ -38,6 +38,8 @@ pub trait NotesSpec {
     fn order(&self) -> Result<Order, ModuleError>;
     fn scale(&self, by: f32, times: i32) -> Result<f64, ModuleError>;
     fn seek(&self, to: i64) -> Result<i64, ModuleError>;
+    fn width(&self) -> Result<Option<f64>, ModuleError>;
+    fn last(&self) -> Result<Option<Note>, ModuleError>;
     async fn load(&self, name: &str, order: Order, format: Format) -> Result<Note, ModuleError>;
 }
 

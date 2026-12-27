@@ -36,6 +36,17 @@ pub enum Type {
     Data(Ident),
 }
 
+impl Type {
+    /// Whether a method returns it as bytes instead of as one plain value.
+    pub fn is_packed(&self) -> bool {
+        match self {
+            Self::Data(_) => true,
+            Self::Option(inner) => **inner != Self::String,
+            _ => false,
+        }
+    }
+}
+
 /// `#[whisker::data]`
 #[derive(Clone, Debug)]
 pub struct Data {
@@ -394,15 +405,8 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
         };
     }
     let value_type = parse_type(value)?;
-    let supported = match &value_type {
-        Type::Option(inner) => **inner == Type::String,
-        ty => *ty != Type::Str,
-    };
-    if !supported {
-        return Err(Error::new(
-            value.span(),
-            "this return type is not implemented yet",
-        ));
+    if contains(&value_type, &Type::Str) {
+        return Err(Error::new(value.span(), "a method returns `String`"));
     }
     Ok((value_type, true))
 }
@@ -421,7 +425,13 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
         && name == "Option"
         && let [inner] = &arguments[..]
     {
-        return Ok(Type::Option(Box::new(parse_type(inner)?)));
+        return match parse_type(inner)? {
+            Type::Option(_) | Type::Unit => Err(Error::new(
+                inner.span(),
+                "the Host has only one empty value, so an `Option` cannot contain this type",
+            )),
+            inner => Ok(Type::Option(Box::new(inner))),
+        };
     }
     let Some(name) = plain_name(ty) else {
         return Err(Error::new(
@@ -688,17 +698,24 @@ mod tests {
     fn numbers_methods_after_new_in_source_order() {
         let methods = methods(
             "trait S { fn stop(&self); fn new(url: &str) -> Result<Self, ModuleError>;
-             fn title(&self) -> Result<Option<String>, whisker::ModuleError>; }",
+             fn title(&self) -> Result<Option<String>, whisker::ModuleError>;
+             fn at(&self) -> Result<Option<f64>, ModuleError>; }",
         )
         .unwrap();
         assert_eq!(methods.constructor().arguments[0].1, Type::Str);
+        assert!(!methods.methods[2].output.is_packed());
+        assert!(methods.methods[3].output.is_packed());
         let numbered: Vec<_> = methods
             .numbered()
             .map(|(number, method)| (number, method.name.to_string(), method.fallible))
             .collect();
         assert_eq!(
             numbered,
-            [(3, "stop".into(), false), (4, "title".into(), true)]
+            [
+                (3, "stop".into(), false),
+                (4, "title".into(), true),
+                (5, "at".into(), true)
+            ]
         );
     }
 
@@ -714,6 +731,14 @@ mod tests {
             (format!("{new} fn close(&self);"), "reserved"),
             (format!("{new} fn all();"), "needs `&self`"),
             (format!("{new} fn set(&self, to: u32);"), "Use `i64`"),
+            (
+                format!("{new} fn title(&self) -> Result<Option<&str>, ModuleError>;"),
+                "returns `String`",
+            ),
+            (
+                format!("{new} fn title(&self) -> Result<Option<Option<bool>>, ModuleError>;"),
+                "only one empty value",
+            ),
             (
                 format!("{new} fn set<T>(&self, to: T);"),
                 "cannot be generic",

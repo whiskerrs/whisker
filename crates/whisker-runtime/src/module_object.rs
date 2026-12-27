@@ -1270,6 +1270,11 @@ pub trait Shape {
 #[doc(hidden)]
 pub trait Field: Shape + Sized {
     fn read(reader: &mut Reader<'_>) -> Self;
+
+    /// Text has its own place in an answer, everything else is packed.
+    fn from_optional(answer: Answer) -> Option<Self> {
+        unpack(&answer)
+    }
 }
 
 /// A method's return value.
@@ -1350,6 +1355,10 @@ impl Field for String {
         let bytes = reader.take(length as usize);
         String::from_utf8_lossy(bytes).into_owned()
     }
+
+    fn from_optional(answer: Answer) -> Option<Self> {
+        answer.text
+    }
 }
 
 impl<T: Field> Field for Option<T> {
@@ -1398,9 +1407,9 @@ impl Returned for String {
     }
 }
 
-impl Returned for Option<String> {
+impl<T: Field> Returned for Option<T> {
     fn from_answer(answer: Answer) -> Self {
-        answer.text
+        T::from_optional(answer)
     }
 }
 
@@ -1493,5 +1502,24 @@ mod tests {
         assert_eq!(Option::<String>::read(&mut reader), None);
         assert_eq!(Option::<String>::read(&mut reader), Some(String::new()));
         assert!(reader.0.is_empty());
+    }
+
+    #[test]
+    fn reads_an_optional_answer_from_text_or_bytes() {
+        let answer = |text: Option<&str>, bytes: &[u8]| Answer {
+            text: text.map(Into::into),
+            bytes: bytes.into(),
+            ..Answer::default()
+        };
+        assert_eq!(Option::<String>::from_answer(answer(None, &[])), None);
+        assert_eq!(
+            Option::<String>::from_answer(answer(Some("a"), &[])),
+            Some("a".into())
+        );
+        assert_eq!(Option::<i32>::from_answer(answer(None, &[0])), None);
+        assert_eq!(
+            Option::<i32>::from_answer(answer(None, &[1, 7, 0, 0, 0])),
+            Some(7)
+        );
     }
 }

@@ -4,21 +4,13 @@
 //!
 //! ## Why not a global dismiss
 //!
-//! The obvious implementation — call [`whisker_keyboard::dismiss`] on
-//! every navigation — is *more* aggressive than React Navigation. A
-//! global unfocus dispatched at navigation time is fire-and-forget on
-//! the native side, so it can land *after* the screen being entered has
-//! auto-focused its own input, resigning it: focus appears, then drops
-//! half a second later.
+//! `whisker_keyboard::dismiss` takes the focus from whichever input has it,
+//! which can be one that the entered screen focused itself. It also does not
+//! tell which field to restore when a gesture is cancelled.
 //!
-//! React Navigation avoids this by capturing the concrete focused input
-//! (`TextInput.State.currentlyFocusedInput()`) and blurring *that ref*,
-//! never a blanket dismiss on a forward push. Whisker mirrors it: the
-//! focused-element registry ([`whisker::focus`]) is the
-//! `currentlyFocusedInput()` analogue, and we blur/refocus that exact
-//! [`ElementRef`]. Blurring a field that has since unmounted (the screen
-//! we left) is a no-op, so a late-landing blur can never steal the
-//! incoming screen's focus.
+//! The focused-element registry ([`whisker::focus`]) names that field, and we
+//! blur or refocus exactly this [`ElementRef`]. Blurring a field that has
+//! since unmounted is a no-op.
 //!
 //! ## The three hooks (named after the RN originals)
 //!
@@ -67,10 +59,8 @@ fn focus(el: ElementRef) {
 /// A back gesture began: blur the currently-focused field and remember it
 /// so [`on_page_change_cancel`] can put it back. (RN `onPageChangeStart`.)
 pub(crate) fn on_page_change_start() {
-    // Idempotent: a gesture can signal "start" more than once (Android
-    // retries `begin()` on the first progress event when `backStarted`
-    // was dropped). Only the first capture of a gesture counts, else a
-    // second call would overwrite the remembered field with `None`.
+    // A second call within one gesture would replace the remembered field
+    // with `None`.
     if STARTED_AT.with(|s| s.get().is_some()) {
         return;
     }
