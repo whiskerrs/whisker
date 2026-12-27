@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -8,7 +9,8 @@ use whisker::runtime::module::RustModuleRuntime;
 use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime, WhiskerModule};
 use whisker_engine::LayoutOptions;
 use whisker_protocol::{
-    InputEvent, InputEventKind, InputPoint, ResourceCommand, ResourceEvent, ResourceId, SurfaceId,
+    HostPresentationUpdate, InputEvent, InputEventKind, InputPoint, ResourceCommand, ResourceEvent,
+    ResourceId, SurfaceId,
 };
 use whisker_style::StyleEnvironment;
 
@@ -27,7 +29,7 @@ use crate::{
 type ViewFrame = Box<dyn FnOnce(f64)>;
 
 thread_local! {
-    static APPLICATION: RefCell<Option<WebApplication>> = const { RefCell::new(None) };
+    static APPLICATION: RefCell<Option<Rc<WebApplication>>> = const { RefCell::new(None) };
     static FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static RETRYING_FAILED_FRAME: Cell<bool> = const { Cell::new(false) };
     static URGENT_FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
@@ -36,19 +38,19 @@ thread_local! {
     static FRAME_CALLBACK: Closure<dyn FnMut(f64)> = Closure::new(|timestamp_ms| {
         FRAME_SCHEDULED.with(|scheduled| scheduled.set(false));
         run_view_frames(timestamp_ms);
-        let result = APPLICATION.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            slot.as_mut()
-                .ok_or_else(|| WebError("Web application is not mounted".into()))?
-                .drive_frame(timestamp_ms)
-        });
-        finish_frame(result);
+        finish_frame(mounted().and_then(|application| application.drive_frame(timestamp_ms)));
         if VIEW_FRAMES.with_borrow(|frames| !frames.is_empty()) {
             request_frame();
         }
     });
     #[cfg(feature = "hot-reload")]
     static MOUNTED_APPLICATION_HASH: Cell<u64> = const { Cell::new(0) };
+}
+
+fn mounted() -> Result<Rc<WebApplication>, WebError> {
+    APPLICATION
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| WebError("a Web application is not mounted".into()))
 }
 
 /// Mounts a Whisker application into the current browser document.
@@ -70,40 +72,16 @@ pub fn run_with_application_hash(
     RETRYING_FAILED_FRAME.set(false);
     #[cfg(feature = "hot-reload")]
     MOUNTED_APPLICATION_HASH.set(_application_hash());
-    APPLICATION.with(|slot| {
-        if slot.borrow().is_some() {
-            return Err(WebError("a Web application is already mounted".into()));
-        }
-        *slot.borrow_mut() = Some(WebApplication::new(config)?);
-        Ok(())
-    })?;
-
-    let mount = APPLICATION.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let application_host = slot.as_mut().expect("application was installed");
-        application_host
-            .modules
-            .with_host(|| application_host.runtime.mount(application))
-            .map(|_| ())
-            .map_err(|error| WebError(format!("mount Whisker application: {error}")))
-    });
-    if let Err(error) = mount {
-        APPLICATION.with(|slot| *slot.borrow_mut() = None);
-        return Err(error);
+    if mounted().is_ok() {
+        return Err(WebError("a Web application is already mounted".into()));
     }
-
-    let pointer_listeners = APPLICATION.with(|slot| {
-        let slot = slot.borrow();
-        let application = slot
-            .as_ref()
-            .ok_or_else(|| WebError("Web application is not mounted".into()))?;
-        install_pointer_listeners(&application.root)?;
-        install_wheel_listener(&application.root)
-    });
-    if let Err(error) = pointer_listeners {
-        APPLICATION.with(|slot| *slot.borrow_mut() = None);
-        return Err(error);
-    }
+    let mut host = WebApplication::new(config)?;
+    host.modules
+        .with_host(|| host.runtime.mount(application))
+        .map_err(|error| WebError(format!("mount Whisker application: {error}")))?;
+    install_pointer_listeners(&host.root)?;
+    install_wheel_listener(&host.root)?;
+    APPLICATION.with(|slot| *slot.borrow_mut() = Some(Rc::new(host)));
 
     let resize = Closure::<dyn FnMut()>::new(request_frame);
     browser_window()?
@@ -169,29 +147,24 @@ fn reflect_hot_patch(
     application: fn() -> Element,
     application_hash: fn() -> u64,
 ) -> Result<(), WebError> {
-    APPLICATION.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let host = slot
-            .as_mut()
-            .ok_or_else(|| WebError("a Web application is not mounted".into()))?;
-        host.modules.with_host(|| {
-            let current_hash = application_hash();
-            let mut remount_root = MOUNTED_APPLICATION_HASH.get() != current_hash;
-            if !remount_root {
-                let stats = host
-                    .runtime
-                    .remount_changed_components()
-                    .map_err(|error| WebError(error.to_string()))?;
-                remount_root = stats.remounted == 0 || stats.layout_changed > 0;
-            }
-            if remount_root {
-                host.runtime
-                    .remount_root(application)
-                    .map_err(|error| WebError(error.to_string()))?;
-            }
-            MOUNTED_APPLICATION_HASH.set(current_hash);
-            Ok(())
-        })
+    let host = mounted()?;
+    host.modules.with_host(|| {
+        let current_hash = application_hash();
+        let mut remount_root = MOUNTED_APPLICATION_HASH.get() != current_hash;
+        if !remount_root {
+            let stats = host
+                .runtime
+                .remount_changed_components()
+                .map_err(|error| WebError(error.to_string()))?;
+            remount_root = stats.remounted == 0 || stats.layout_changed > 0;
+        }
+        if remount_root {
+            host.runtime
+                .remount_root(application)
+                .map_err(|error| WebError(error.to_string()))?;
+        }
+        MOUNTED_APPLICATION_HASH.set(current_hash);
+        Ok(())
     })?;
     request_frame();
     Ok(())
@@ -237,13 +210,7 @@ fn decode_patch_header(header_json: &str) -> Result<subsecond::JumpTable, WebErr
 /// acquisition has completed, the provider calls this entry point before a
 /// frame references the corresponding [`ResourceId`].
 pub fn register_resource_url(resource: ResourceId, url: impl Into<String>) -> Result<(), WebError> {
-    APPLICATION.with(|slot| {
-        let slot = slot.borrow();
-        let application = slot
-            .as_ref()
-            .ok_or_else(|| WebError("a Web application is not mounted".into()))?;
-        application.frames.register_resource_url(resource, url)
-    })?;
+    mounted()?.resource_store.register_url(resource, url)?;
     request_frame();
     Ok(())
 }
@@ -253,12 +220,7 @@ pub fn register_resource_url(resource: ResourceId, url: impl Into<String>) -> Re
 pub async fn handle_resource_command(
     command: ResourceCommand,
 ) -> Result<Option<ResourceEvent>, WebError> {
-    let resources = APPLICATION.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|application| application.resources.clone())
-            .ok_or_else(|| WebError("a Web application is not mounted".into()))
-    })?;
+    let resources = mounted()?.resources.clone();
     let event = resources.handle(command).await?;
     resources.take_events();
     if event.is_some() {
@@ -270,10 +232,16 @@ pub async fn handle_resource_command(
 struct WebApplication {
     root: web_sys::Element,
     runtime: RuntimeInstance,
-    measurements: DomMeasurementProvider,
-    frames: DomFrameSink,
+    resource_store: WebResourceStore,
     resources: WebResourceService,
     modules: RustModuleRuntime,
+    /// Borrowed while a frame runs, during which a DOM call can dispatch events.
+    frame: RefCell<FrameState>,
+}
+
+struct FrameState {
+    measurements: DomMeasurementProvider,
+    frames: DomFrameSink,
     viewport: (f32, f32, f32),
     viewport_epoch: u32,
     environment_epoch: u64,
@@ -325,39 +293,50 @@ impl WebApplication {
         let wake = RuntimeWakeHandle::new(request_frame);
         let resource_store = WebResourceStore::new();
         let resources = WebResourceService::new(resource_store.clone());
-        let mut application = Self {
-            root: root.clone(),
+        let measurements = DomMeasurementProvider::with_elements(
+            document.clone(),
+            &registrations,
+            &element_factories,
+        )?;
+        let mut frames = DomFrameSink::new_with_resources(
+            document,
+            root.clone(),
+            surface_id,
+            &registrations,
+            &element_factories,
+            resource_store.clone(),
+            capabilities,
+        )?;
+        frames.prepared_paragraphs = measurements.prepared.clone();
+        Ok(Self {
+            root,
             runtime: RuntimeInstance::new(surface, wake),
-            measurements: DomMeasurementProvider::with_elements(
-                document.clone(),
-                &registrations,
-                &element_factories,
-            )?,
-            frames: DomFrameSink::new_with_resources(
-                document,
-                root,
-                surface_id,
-                &registrations,
-                &element_factories,
-                resource_store,
-                capabilities,
-            )?,
+            resource_store,
             resources,
             modules,
-            viewport,
-            viewport_epoch: 1,
-            environment_epoch: 1,
-        };
-        application.frames.prepared_paragraphs = application.measurements.prepared.clone();
-        Ok(application)
+            frame: RefCell::new(FrameState {
+                measurements,
+                frames,
+                viewport,
+                viewport_epoch: 1,
+                environment_epoch: 1,
+            }),
+        })
     }
 
-    fn drive_frame(&mut self, timestamp_ms: f64) -> Result<(), WebError> {
+    fn drive_frame(&self, timestamp_ms: f64) -> Result<(), WebError> {
+        if self
+            .runtime
+            .hold_frame(|message| web_sys::console::warn_1(&message.into()))
+        {
+            return Ok(());
+        }
         self.start_resource_commands();
         self.modules
             .dispatch_pending_events(&self.runtime)
             .map_err(|error| WebError(format!("dispatch Web module event: {error}")))?;
-        for event in self.frames.take_events() {
+        let events = self.frame.borrow().frames.take_events();
+        for event in events {
             self.modules
                 .with_host(|| {
                     self.runtime.dispatch_input(&InputEvent {
@@ -373,25 +352,34 @@ impl WebApplication {
                 .map_err(|error| WebError(format!("dispatch Web provider event: {error}")))?;
         }
         let current = viewport(&browser_window()?)?;
-        if current != self.viewport {
-            self.viewport = current;
-            self.viewport_epoch = self.viewport_epoch.wrapping_add(1).max(1);
-            self.environment_epoch = self.environment_epoch.wrapping_add(1).max(1);
+        let mut frame = self.frame.borrow_mut();
+        let FrameState {
+            measurements,
+            frames,
+            viewport,
+            viewport_epoch,
+            environment_epoch,
+        } = &mut *frame;
+        if current != *viewport {
+            *viewport = current;
+            *viewport_epoch = viewport_epoch.wrapping_add(1).max(1);
+            *environment_epoch = environment_epoch.wrapping_add(1).max(1);
         }
         let drive = self
             .modules
             .with_host(|| {
                 self.runtime.drive_frame(
                     timestamp_ms,
-                    StyleEnvironment::new(self.viewport.0, self.viewport.1, self.viewport.2, 16.0),
-                    self.environment_epoch,
-                    self.viewport_epoch,
-                    &mut self.measurements,
-                    &mut self.frames,
+                    StyleEnvironment::new(viewport.0, viewport.1, viewport.2, 16.0),
+                    *environment_epoch,
+                    *viewport_epoch,
+                    measurements,
+                    frames,
                     LayoutOptions::default(),
                 )
             })
             .map_err(|error| WebError(format!("drive Web frame: {error}")))?;
+        drop(frame);
         self.modules
             .dispatch_pending_events(&self.runtime)
             .map_err(|error| WebError(format!("dispatch Web module event: {error}")))?;
@@ -402,6 +390,14 @@ impl WebApplication {
         Ok(())
     }
 
+    /// Empty while a frame runs, which leaves the updates for the next event.
+    fn take_presentation_updates(&self) -> Vec<HostPresentationUpdate> {
+        self.frame
+            .try_borrow()
+            .map(|frame| frame.frames.take_presentation_updates())
+            .unwrap_or_default()
+    }
+
     fn start_resource_commands(&self) {
         for command in self.runtime.surface().take_resource_commands() {
             let resources = self.resources.clone();
@@ -409,21 +405,16 @@ impl WebApplication {
                 let result = async {
                     resources.handle(command).await?;
                     let events = resources.take_events();
-                    APPLICATION.with(|slot| {
-                        let slot = slot.borrow();
-                        let application = slot
-                            .as_ref()
-                            .ok_or_else(|| WebError("a Web application is not mounted".into()))?;
-                        for event in events {
-                            application
-                                .modules
-                                .with_host(|| application.runtime.dispatch_resource_event(&event))
-                                .map_err(|error| {
-                                    WebError(format!("dispatch Web resource event: {error}"))
-                                })?;
-                        }
-                        Ok::<_, WebError>(())
-                    })
+                    let application = mounted()?;
+                    for event in events {
+                        application
+                            .modules
+                            .with_host(|| application.runtime.dispatch_resource_event(&event))
+                            .map_err(|error| {
+                                WebError(format!("dispatch Web resource event: {error}"))
+                            })?;
+                    }
+                    Ok::<_, WebError>(())
                 }
                 .await;
                 if let Err(error) = result {
@@ -442,8 +433,8 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
         ("pointercancel", WebPointerPhase::Cancel),
     ] {
         let event_root = root.clone();
-        let listener = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(
-            move |event: web_sys::PointerEvent| {
+        let listener =
+            Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
                 let bounds = event_root.get_bounding_client_rect();
                 let input = WebPointerEvent {
                     phase,
@@ -457,15 +448,11 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
                     buttons: u32::from(event.buttons()),
                     changed_button: event.button(),
                 };
-                let result = APPLICATION.with(|slot| {
-                    let slot = slot.borrow();
-                    let application = slot
-                        .as_ref()
-                        .ok_or_else(|| WebError("Web application is not mounted".into()))?;
+                let result = mounted().and_then(|application| {
                     application
                         .modules
                         .with_host(|| {
-                            let presentation = application.frames.take_presentation_updates();
+                            let presentation = application.take_presentation_updates();
                             dispatch_pointer(
                                 &application.runtime,
                                 InputPoint {
@@ -481,8 +468,7 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
                 if let Err(error) = result {
                     web_sys::console::error_1(&error.to_string().into());
                 }
-            },
-        );
+            });
         root.add_event_listener_with_callback(event_name, listener.as_ref().unchecked_ref())
             .map_err(|error| js_error("register pointer listener", error))?;
         listener.forget();
@@ -493,7 +479,7 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
 fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
     let event_root = root.clone();
     let listener =
-        Closure::<dyn FnMut(web_sys::WheelEvent)>::new(move |event: web_sys::WheelEvent| {
+        Closure::<dyn Fn(web_sys::WheelEvent)>::new(move |event: web_sys::WheelEvent| {
             let bounds = event_root.get_bounding_client_rect();
             let scale = match event.delta_mode() {
                 web_sys::WheelEvent::DOM_DELTA_LINE => 40.0,
@@ -511,11 +497,7 @@ fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
             } else {
                 wheel_scroller(target, delta_x, delta_y)
             };
-            let result = APPLICATION.with(|slot| {
-                let slot = slot.borrow();
-                let application = slot
-                    .as_ref()
-                    .ok_or_else(|| WebError("Web application is not mounted".into()))?;
+            let result = mounted().and_then(|application| {
                 let input = WebWheelEvent {
                     timestamp_ms: event.time_stamp(),
                     client_position: InputPoint {
@@ -525,11 +507,13 @@ fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
                     delta_x,
                     delta_y,
                     ctrl_key: event.ctrl_key(),
-                    scroller: scroller
-                        .and_then(|element| application.frames.node_presenting(&element)),
+                    scroller: scroller.and_then(|element| {
+                        let frame = application.frame.try_borrow().ok()?;
+                        frame.frames.node_presenting(&element)
+                    }),
                 };
                 application.modules.with_host(|| {
-                    let presentation = application.frames.take_presentation_updates();
+                    let presentation = application.take_presentation_updates();
                     dispatch_wheel(
                         &application.runtime,
                         InputPoint {
@@ -605,11 +589,7 @@ pub(crate) fn request_frame() {
 /// Drives latency-sensitive Host input after the current browser callback but
 /// before the browser can paint a newer native scroll offset with stale rows.
 pub(crate) fn request_urgent_frame() {
-    let application_is_mounted = APPLICATION.with(|slot| {
-        slot.try_borrow()
-            .is_ok_and(|application| application.is_some())
-    });
-    if !application_is_mounted {
+    if mounted().is_err() {
         return;
     }
     URGENT_FRAME_SCHEDULED.with(|scheduled| {
@@ -621,14 +601,9 @@ pub(crate) fn request_urgent_frame() {
             let timestamp_ms = web_sys::window()
                 .and_then(|window| window.performance())
                 .map_or_else(js_sys::Date::now, |performance| performance.now());
-            let result = APPLICATION.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                match slot.as_mut() {
-                    Some(application) => application.drive_frame(timestamp_ms),
-                    None => Ok(()),
-                }
-            });
-            finish_frame(result);
+            if let Ok(application) = mounted() {
+                finish_frame(application.drive_frame(timestamp_ms));
+            }
         });
     });
 }

@@ -916,8 +916,10 @@ pub struct RuntimeInstance {
     context: RuntimeContext,
     surface: SurfaceRuntime,
     wake: RuntimeWakeHandle,
-    owner: Option<Owner>,
-    lifecycle: RuntimeLifecycle,
+    owner: Cell<Option<Owner>>,
+    lifecycle: Cell<RuntimeLifecycle>,
+    /// A frame arrived while Rust was running.
+    frame_waiting: Rc<Cell<bool>>,
     pending_host_events: RefCell<VecDeque<PendingHostEvent>>,
     activations: RefCell<ActivationRecognizer>,
     wake_enabled: Arc<AtomicBool>,
@@ -925,6 +927,7 @@ pub struct RuntimeInstance {
 }
 
 enum PendingHostEvent {
+    Presentation(Vec<HostPresentationUpdate>),
     Input {
         event: InputEvent,
         presentation: Vec<HostPresentationUpdate>,
@@ -1186,8 +1189,9 @@ impl RuntimeInstance {
             context: RuntimeContext::new(wake.clone()),
             surface,
             wake,
-            owner: None,
-            lifecycle: RuntimeLifecycle::Created,
+            owner: Cell::new(None),
+            lifecycle: Cell::new(RuntimeLifecycle::Created),
+            frame_waiting: Rc::default(),
             pending_host_events: RefCell::new(VecDeque::new()),
             activations: RefCell::new(ActivationRecognizer::default()),
             wake_enabled,
@@ -1204,8 +1208,46 @@ impl RuntimeInstance {
     }
 
     /// Returns the current lifecycle state.
-    pub const fn lifecycle(&self) -> RuntimeLifecycle {
-        self.lifecycle
+    pub fn lifecycle(&self) -> RuntimeLifecycle {
+        self.lifecycle.get()
+    }
+
+    /// Whether this instance's Rust code is on the stack, below the caller.
+    ///
+    /// A Host sees `true` when a platform API that Rust called runs an event loop before it
+    /// returns. Events that arrive then wait inside this instance, frames wait with
+    /// [`Self::hold_frame`], and anything else with [`Self::after_current_work`].
+    #[doc(hidden)]
+    pub fn is_running(&self) -> bool {
+        self.context.is_entered()
+    }
+
+    /// Runs `work` as soon as the Rust code that is running now has returned.
+    #[doc(hidden)]
+    pub fn after_current_work(&self, work: impl FnOnce() + 'static) {
+        self.context.after_leaving(work);
+    }
+
+    /// Returns `true` when a frame cannot run now because Rust is running. The Host is asked for
+    /// one frame afterwards, however many were held. In debug builds, `report` receives a message
+    /// for the developer when a module method is the reason.
+    #[doc(hidden)]
+    pub fn hold_frame(&self, report: impl FnOnce(&str)) -> bool {
+        if !self.is_running() {
+            return false;
+        }
+        if let Some(message) = crate::running_method::held_frame_message() {
+            report(&message);
+        }
+        if !self.frame_waiting.replace(true) {
+            let waiting = Rc::clone(&self.frame_waiting);
+            let wake = self.wake.clone();
+            self.after_current_work(move || {
+                waiting.set(false);
+                wake.wake();
+            });
+        }
+        true
     }
 
     /// Returns the retained surface driven by this instance.
@@ -1237,34 +1279,37 @@ impl RuntimeInstance {
                 (owner, root)
             })
         });
-        self.owner = Some(owner);
-        self.lifecycle = RuntimeLifecycle::Running;
+        self.owner.set(Some(owner));
+        self.lifecycle.set(RuntimeLifecycle::Running);
         self.wake_enabled.store(true, Ordering::Release);
         self.wake.wake();
         Ok(root)
     }
 
     /// Suspends reactive effects and frame delivery while retaining state.
-    pub fn pause(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn pause(&self) -> Result<(), RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Running, "pause")?;
         self.wake_enabled.store(false, Ordering::Release);
         self.activations.borrow_mut().clear();
         self.surface.clear_active_pointers();
         self.pending_host_events.borrow_mut().clear();
-        let owner = self.owner.expect("a running runtime has a root owner");
+        let owner = self
+            .owner
+            .get()
+            .expect("a running runtime has a root owner");
         let surface = self.surface.clone();
         self.context.enter(|| {
             view::with_installed_renderer(surface.renderer(), || owner.pause());
         });
-        self.lifecycle = RuntimeLifecycle::Paused;
+        self.lifecycle.set(RuntimeLifecycle::Paused);
         Ok(())
     }
 
     /// Resumes a paused instance and requests a frame for deferred changes.
-    pub fn resume(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn resume(&self) -> Result<(), RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Paused, "resume")?;
         self.wake_enabled.store(true, Ordering::Release);
-        let owner = self.owner.expect("a paused runtime has a root owner");
+        let owner = self.owner.get().expect("a paused runtime has a root owner");
         let surface = self.surface.clone();
         self.context.enter(|| {
             view::with_installed_renderer(surface.renderer(), || {
@@ -1272,19 +1317,19 @@ impl RuntimeInstance {
                 owner.resume();
             });
         });
-        self.lifecycle = RuntimeLifecycle::Running;
+        self.lifecycle.set(RuntimeLifecycle::Running);
         self.wake.wake();
         Ok(())
     }
 
     /// Permanently disposes application ownership and retained nodes.
-    pub fn unmount(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn unmount(&self) -> Result<(), RuntimeLifecycleError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "unmount",
             });
         }
@@ -1298,7 +1343,7 @@ impl RuntimeInstance {
         self.activations.borrow_mut().clear();
         self.surface.clear_active_pointers();
         self.context.shutdown();
-        self.lifecycle = RuntimeLifecycle::Unmounted;
+        self.lifecycle.set(RuntimeLifecycle::Unmounted);
         Ok(())
     }
 
@@ -1310,7 +1355,7 @@ impl RuntimeInstance {
     /// runtime deliberately knows nothing about patch transports or dynamic
     /// libraries; it only provides the instance-scoped remount transaction.
     pub fn remount_root(
-        &mut self,
+        &self,
         application: impl FnOnce() -> Element,
     ) -> Result<Element, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, "remount the application root")
@@ -1341,7 +1386,7 @@ impl RuntimeInstance {
         });
         match result {
             Ok((owner, root)) => {
-                self.owner = Some(owner);
+                self.owner.set(Some(owner));
                 self.wake.wake();
                 Ok(root)
             }
@@ -1350,7 +1395,7 @@ impl RuntimeInstance {
                 // lifecycle running would let later Host callbacks enter a
                 // half-mounted instance, so make the failure terminal.
                 self.wake_enabled.store(false, Ordering::Release);
-                self.lifecycle = RuntimeLifecycle::Unmounted;
+                self.lifecycle.set(RuntimeLifecycle::Unmounted);
                 self.context.shutdown();
                 Err(error)
             }
@@ -1422,16 +1467,8 @@ impl RuntimeInstance {
     ) -> Result<InputDispatch, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, "dispatch input")
             .map_err(RuntimeEventError::Lifecycle)?;
-        let stamped;
-        let event = if event.pointer.is_some() && event.presentation_revision.is_none() {
-            stamped = InputEvent {
-                presentation_revision: Some(self.surface.accepted_revision()),
-                ..event.clone()
-            };
-            &stamped
-        } else {
-            event
-        };
+        let stamped = self.stamp_revision(event);
+        let event = stamped.as_ref().unwrap_or(event);
         if self.context.is_entered() {
             if event.surface != self.surface.surface() {
                 return Err(RuntimeEventError::Input(
@@ -1445,6 +1482,14 @@ impl RuntimeInstance {
                 .validate()
                 .map_err(RuntimeInputError::InvalidInput)
                 .map_err(RuntimeEventError::Input)?;
+            // The Host needs the answer now, and a wheel that it goes on to scroll by must not
+            // also reach a listener later.
+            if event.kind == InputEventKind::Wheel {
+                if !presentation.is_empty() {
+                    self.enqueue_host_event(PendingHostEvent::Presentation(presentation.to_vec()))?;
+                }
+                return Ok(InputDispatch::default());
+            }
             self.enqueue_host_event(PendingHostEvent::Input {
                 event: event.clone(),
                 presentation: presentation.to_vec(),
@@ -1481,11 +1526,11 @@ impl RuntimeInstance {
         payload: WhiskerValue,
     ) -> Result<bool, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "dispatch a module event",
             }));
         }
@@ -1501,7 +1546,7 @@ impl RuntimeInstance {
         let surface = self.surface.clone();
         self.context.enter(|| {
             view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle == RuntimeLifecycle::Running {
+                if self.lifecycle.get() == RuntimeLifecycle::Running {
                     crate::drain_runtime_dispatches();
                 }
                 let dispatched =
@@ -1521,11 +1566,11 @@ impl RuntimeInstance {
         ready: &MeasurementReady,
     ) -> Result<DeferredMeasurementApply, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "apply deferred measurement",
             }));
         }
@@ -1536,7 +1581,7 @@ impl RuntimeInstance {
         let surface = self.surface.clone();
         let apply = self.context.enter(|| {
             view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle == RuntimeLifecycle::Running {
+                if self.lifecycle.get() == RuntimeLifecycle::Running {
                     crate::drain_runtime_dispatches();
                 }
                 let apply = self.measurement_ready_active(ready)?;
@@ -1544,7 +1589,7 @@ impl RuntimeInstance {
                 Ok(apply)
             })
         })?;
-        if self.lifecycle == RuntimeLifecycle::Running
+        if self.lifecycle.get() == RuntimeLifecycle::Running
             && matches!(apply, DeferredMeasurementApply::Applied { .. })
         {
             self.wake.wake();
@@ -1562,11 +1607,11 @@ impl RuntimeInstance {
         event: &ResourceEvent,
     ) -> Result<ResourceEventApply, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "apply resource completion",
             }));
         }
@@ -1586,7 +1631,8 @@ impl RuntimeInstance {
                 Ok(apply)
             })
         })?;
-        if self.lifecycle == RuntimeLifecycle::Running && apply == ResourceEventApply::Applied {
+        if self.lifecycle.get() == RuntimeLifecycle::Running && apply == ResourceEventApply::Applied
+        {
             self.wake.wake();
         }
         Ok(apply)
@@ -1860,6 +1906,17 @@ impl RuntimeInstance {
             .map_err(RuntimeEventError::Resource)
     }
 
+    /// A copy of a pointer event that names the revision its position refers to, if it has none.
+    fn stamp_revision(&self, event: &InputEvent) -> Option<InputEvent> {
+        if event.pointer.is_none() || event.presentation_revision.is_some() {
+            return None;
+        }
+        Some(InputEvent {
+            presentation_revision: Some(self.surface.settled_revision()?),
+            ..event.clone()
+        })
+    }
+
     fn enqueue_host_event(&self, event: PendingHostEvent) -> Result<(), RuntimeEventError> {
         let mut pending = self.pending_host_events.borrow_mut();
         if pending.len() >= HOST_EVENT_QUEUE_CAP {
@@ -1887,13 +1944,18 @@ impl RuntimeInstance {
                     return Ok(());
                 };
                 match event {
+                    PendingHostEvent::Presentation(presentation) => self
+                        .surface
+                        .apply_presentation(&presentation)
+                        .map_err(RuntimeEventError::Input)?,
                     PendingHostEvent::Input {
                         event,
                         presentation,
-                    } => self
-                        .dispatch_input_active(&event, &presentation)
-                        .map_err(RuntimeEventError::Input)
-                        .map(|_| ())?,
+                    } => {
+                        let event = self.stamp_revision(&event).unwrap_or(event);
+                        self.dispatch_input_active(&event, &presentation)
+                            .map_err(RuntimeEventError::Input)?;
+                    }
                     PendingHostEvent::Module {
                         modules,
                         module,
@@ -1934,11 +1996,11 @@ impl RuntimeInstance {
         expected: RuntimeLifecycle,
         operation: &'static str,
     ) -> Result<(), RuntimeLifecycleError> {
-        if self.lifecycle == expected {
+        if self.lifecycle.get() == expected {
             Ok(())
         } else {
             Err(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation,
             })
         }

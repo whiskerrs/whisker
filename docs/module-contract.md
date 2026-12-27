@@ -1754,10 +1754,17 @@ If that happens inside a method Rust called, the next frame arrives while Rust i
 running. This is mostly a macOS and Windows matter.
 
 **One gate at the base's entry checks whether Rust is running before anything
-touches the runtime.** Frames, input, and notifications wait there and are
-delivered right after the current work, with frames merged into one. Object handlers
-with an answer still pass. The [question whether Rust uses a key](#keys-and-shortcuts)
-is not asked in this state: the answer is "no", and the platform handles the key.
+touches the runtime.**
+
+- Input and notifications wait there and are delivered right after the current work,
+  in the order they arrived.
+- Frames merge into one, which runs at the next screen update.
+- Pausing, resuming, and ending wait too. When the runtime ends, the screen goes away
+  at once and the Host is not called again. Rust cleans up right after the current
+  work.
+- Object handlers with an answer still pass.
+- Rust is not asked whether it uses a wheel event or
+  [a key](#keys-and-shortcuts): the answer is "no", and the platform handles it.
 
 Making such a method `async` is not enough. If its body blocks inside a job on the
 macOS main queue, frames continue, but every other `Task` and `DispatchQueue.main`

@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +33,7 @@ struct Listener {
 pub struct ModuleHost {
     invoke: Rc<InvokeCallback>,
     observe: Rc<ObserveCallback>,
+    detached: Cell<bool>,
     next_listener: Cell<i32>,
     listeners: RefCell<HashMap<i32, Listener>>,
 }
@@ -46,6 +47,7 @@ impl ModuleHost {
         Rc::new(Self {
             invoke: Rc::new(invoke),
             observe: Rc::new(observe),
+            detached: Cell::new(false),
             next_listener: Cell::new(1),
             listeners: RefCell::new(HashMap::new()),
         })
@@ -59,7 +61,29 @@ impl ModuleHost {
         is_async: bool,
         result: ModuleResult,
     ) -> bool {
-        (self.invoke)(module, method, args, is_async, result)
+        !self.detached.get() && (self.invoke)(module, method, args, is_async, result)
+    }
+
+    fn observe(&self, module: &str, event: &str, observing: bool) {
+        if !self.detached.get() {
+            (self.observe)(module, event, observing);
+        }
+    }
+
+    /// Ends every observation and calls nothing of the Host from then on, although subscriptions
+    /// still exist.
+    #[doc(hidden)]
+    pub fn detach(&self) {
+        let observed: BTreeSet<_> = self
+            .listeners
+            .borrow()
+            .values()
+            .map(|listener| (listener.module.clone(), listener.event.clone()))
+            .collect();
+        for (module, event) in observed {
+            self.observe(&module, &event, false);
+        }
+        self.detached.set(true);
     }
 
     fn add_listener<F>(
@@ -98,7 +122,7 @@ impl ModuleHost {
             first
         };
         if first {
-            (self.observe)(module, event, true);
+            self.observe(module, event, true);
         }
         ModuleSubscription {
             id,
@@ -117,7 +141,7 @@ impl ModuleHost {
                 listener.module == removed.module && listener.event == removed.event
             });
         if last {
-            (self.observe)(&removed.module, &removed.event, false);
+            self.observe(&removed.module, &removed.event, false);
         }
         drop(removed);
     }
@@ -173,16 +197,21 @@ pub fn invoke(name: &str, method: &str, args: Vec<WhiskerValue>) -> WhiskerValue
     };
     let result = Arc::new(Mutex::new(None));
     let callback_result = Arc::clone(&result);
-    let accepted = host.dispatch(
-        name,
-        method,
-        &args,
-        false,
-        Box::new(move |value| {
-            *callback_result
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(value);
-        }),
+    let accepted = crate::running_method::calling(
+        || format!("{name}.{method}"),
+        || {
+            host.dispatch(
+                name,
+                method,
+                &args,
+                false,
+                Box::new(move |value| {
+                    *callback_result
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(value);
+                }),
+            )
+        },
     );
     if !accepted {
         return WhiskerValue::Error(format!("Host refused module call: {name}.{method}"));

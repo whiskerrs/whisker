@@ -93,7 +93,7 @@ impl App {
         app
     }
 
-    fn unmount(mut self) {
+    fn unmount(self) {
         self.runtime.unmount().unwrap();
     }
 

@@ -83,4 +83,5 @@ web-sys = { version = "0.3", features = [
 base64 = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["PointerEventInit", "WheelEventInit"] }
 whisker-host-conformance = { workspace = true }

@@ -15,6 +15,7 @@ use std::task::{Context, Poll, Waker};
 use futures_util::future::{AbortHandle, Abortable};
 
 use crate::reactive::{Owner, on_cleanup};
+use crate::running_method::calling;
 
 /// Why a call to a module's Host implementation gave no value.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,19 +305,24 @@ pub fn create<T: Object>(
         committed: false,
     };
     let id = pending.id;
-    let target = match implementation {
-        Implementation::Native(class) => {
-            arguments(id, class)?;
-            Target::Native(class)
-        }
-        Implementation::Rust(constructor) => Target::Rust(rust(
-            &*constructor,
-            ModuleContext {
-                id,
-                object: PhantomData,
-            },
-        )?),
-    };
+    let target = calling(
+        || format!("{}::new", T::NAME),
+        || {
+            Ok(match implementation {
+                Implementation::Native(class) => {
+                    arguments(id, class)?;
+                    Target::Native(class)
+                }
+                Implementation::Rust(constructor) => Target::Rust(rust(
+                    &*constructor,
+                    ModuleContext {
+                        id,
+                        object: PhantomData,
+                    },
+                )?),
+            })
+        },
+    )?;
     let owner = pending.owner;
     OBJECTS.with_borrow_mut(|objects| {
         objects.slots[id.slot()].live = Some(Live { target, owner });
@@ -351,29 +357,43 @@ fn target(id: Id) -> Option<Target> {
 /// Calls a method that returns `Result`. `S` is the `Rc<dyn …Spec>` of a Rust implementation.
 #[doc(hidden)]
 pub fn call<S: 'static, R: Returned>(
+    name: &'static str,
     id: Id,
     method: u32,
     arguments: &[Argument<'_>],
     rust: impl FnOnce(&S) -> Result<R, ModuleError>,
 ) -> Result<R, ModuleError> {
-    match target(id).ok_or(ModuleError::Detached)? {
-        Target::Native(class) => class.call(method, arguments).map(R::from_answer),
-        Target::Rust(implementation) => rust(specific(&implementation)),
-    }
+    let target = target(id).ok_or(ModuleError::Detached)?;
+    calling(
+        || name.to_owned(),
+        || match target {
+            Target::Native(class) => class.call(method, arguments).map(R::from_answer),
+            Target::Rust(implementation) => rust(specific(&implementation)),
+        },
+    )
 }
 
 /// Calls a method without a return value, which does nothing after the object ended.
 #[doc(hidden)]
-pub fn run<S: 'static>(id: Id, method: u32, arguments: &[Argument<'_>], rust: impl FnOnce(&S)) {
-    match target(id) {
-        Some(Target::Native(class)) => {
+pub fn run<S: 'static>(
+    name: &'static str,
+    id: Id,
+    method: u32,
+    arguments: &[Argument<'_>],
+    rust: impl FnOnce(&S),
+) {
+    let Some(target) = target(id) else {
+        return;
+    };
+    let call = || match target {
+        Target::Native(class) => {
             if let Err(error) = class.call(method, arguments) {
                 panic!("a method without `Result` failed: {error}");
             }
         }
-        Some(Target::Rust(implementation)) => rust(specific(&implementation)),
-        None => {}
-    }
+        Target::Rust(implementation) => rust(specific(&implementation)),
+    };
+    calling(|| name.to_owned(), call)
 }
 
 /// Calls an `async` method. Nothing starts before the first poll. The last of `arguments` is a

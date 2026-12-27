@@ -28,6 +28,7 @@ pub mod module_measurement;
 #[doc(hidden)]
 pub mod module_object;
 pub mod reactive;
+mod running_method;
 mod runtime_context;
 mod runtime_instance;
 #[doc(hidden)]

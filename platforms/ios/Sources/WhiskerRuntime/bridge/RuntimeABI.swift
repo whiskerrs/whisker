@@ -222,7 +222,9 @@ func whiskerViewDispatchResourceEvent(
 let whiskerIOSRequestFrame: WhiskerRequestFrame = { data in
     guard let data else { return }
     let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
-    DispatchQueue.main.async { view.requestFrame() }
+    // The main queue stands still while one of its own blocks runs an event loop.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { view.requestFrame() }
+    CFRunLoopWakeUp(CFRunLoopGetMain())
 }
 
 let whiskerIOSBootstrap: WhiskerBootstrapHost = { data, bootstrap in

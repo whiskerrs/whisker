@@ -77,6 +77,7 @@ pub(super) struct MobileFrameSink {
     pub(super) present: PresentFrameCallback,
     pub(super) data: *mut c_void,
     pub(super) capabilities: whisker_engine::whisker_protocol::RenderCapabilities,
+    pub(super) host: HostConnection,
 }
 
 impl FrameSink for MobileFrameSink {
@@ -100,7 +101,7 @@ impl FrameSink for MobileFrameSink {
         }
         let owned = MobileFrameOwned::new(packet)?;
         let mut response = MobileApplyResponse::default();
-        if !(self.present)(self.data, &owned.value, &mut response) {
+        if !self.host.is_open() || !(self.present)(self.data, &owned.value, &mut response) {
             return Err(MobilePresentError::HostRejected {
                 frame_id: packet.header.frame_id,
                 status: APPLY_REJECTED,

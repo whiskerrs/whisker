@@ -65,6 +65,7 @@ class WhiskerView(context: Context) :
 
     private val choreographer = Choreographer.getInstance()
     private var nativeHandle = 0L
+    private var creatingRuntime = false
     private var runtimePaused = false
     private var permanentlyDestroyed = false
     private var lifecycleOwner: LifecycleOwner? = null
@@ -417,7 +418,7 @@ class WhiskerView(context: Context) :
 
     private fun mountWhenSized() {
         if (
-            !permanentlyDestroyed && nativeHandle == 0L &&
+            !permanentlyDestroyed && nativeHandle == 0L && !creatingRuntime &&
             isAttachedToWindow && width > 0 && height > 0
         ) {
             moduleEventSinkEpoch += 1
@@ -431,12 +432,19 @@ class WhiskerView(context: Context) :
                 }
             }
             val density = resources.displayMetrics.density
-            nativeHandle = nativeCreate(
+            creatingRuntime = true
+            val created = nativeCreate(
                 width / density,
                 height / density,
                 density,
                 AndroidHostCapabilities.current().wireValues(),
             )
+            creatingRuntime = false
+            if (permanentlyDestroyed) {
+                if (created != 0L) nativeDestroy(created)
+                return
+            }
+            nativeHandle = created
             if (nativeHandle != 0L) {
                 runtimePaused = false
                 requestFrameFromNative()

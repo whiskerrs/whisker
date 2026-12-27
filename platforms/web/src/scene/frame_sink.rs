@@ -188,14 +188,6 @@ impl DomFrameSink {
             .collect()
     }
 
-    pub(crate) fn register_resource_url(
-        &self,
-        resource: whisker_protocol::ResourceId,
-        url: impl Into<String>,
-    ) -> Result<(), WebError> {
-        self.resources.register_url(resource, url)
-    }
-
     fn validate_frame(&self, packet: &FramePacket) -> Result<(), WebError> {
         if let Some(feature) = packet
             .operations

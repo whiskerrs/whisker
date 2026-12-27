@@ -1959,7 +1959,7 @@ fn tap_reports_the_lifted_finger_as_its_touch() {
 
 #[test]
 fn touches_forgets_fingers_whose_end_was_lost_to_a_pause() {
-    let mut surface = TouchSurface::mount(94);
+    let surface = TouchSurface::mount(94);
 
     surface.touch(2.0, InputEventKind::PointerDown, 4, 20.0);
     surface.runtime.pause().unwrap();

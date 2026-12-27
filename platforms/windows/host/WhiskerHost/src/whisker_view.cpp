@@ -89,6 +89,7 @@ struct WhiskerView::Impl {
       winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
   std::optional<ModuleServices> services;
   void* handle = nullptr;
+  bool creating = false;
   bool frame_requested = true;
   float width = 0;
   float height = 0;
@@ -172,12 +173,15 @@ struct WhiskerView::Impl {
       scene->SetScale(s);
       frame_requested = true;
     }
+    if (creating) return;
     if (!handle) {
+      creating = true;
       auto capabilities = HostCapabilities();
       handle = whisker_view_create(width, height, scale, &capabilities, &OnRequestFrame, this,
                                    &OnBootstrap, this, &OnMeasure, this, &OnPresent, this,
                                    &OnResourceCommand, this, &OnInvokeModule, &OnObserveModule,
                                    this);
+      creating = false;
       if (!handle) return;
     }
     DispatchScrollEvents();

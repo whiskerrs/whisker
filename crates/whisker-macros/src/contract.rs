@@ -165,10 +165,12 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
         } else {
             (quote!(), quote!(run))
         };
+        let full_name = format!("{object}::{name}");
         quote! {
             #(#documentation)*
             #visibility fn #name(&self, #(#arguments),*) #output {
                 __m::#function(
+                    #full_name,
                     self.__id,
                     #number,
                     &[#(#crossing),*],
