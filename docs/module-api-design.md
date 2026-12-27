@@ -319,8 +319,8 @@ let padding_style = computed(move || {
 render! { View(style: padding_style) { … } }
 ```
 
-**When:** the value is a **singleton observable** for the whole
-process — environment metadata that has one canonical answer at any
+**When:** the value is a **singleton observable** for the window or
+the app — environment metadata that has one canonical answer at any
 moment (safe-area insets, keyboard height, network reachability,
 battery level, dark-mode state, …). The app doesn't construct it; it
 just *observes* it.
@@ -329,9 +329,9 @@ just *observes* it.
 keep distinct copies of. A `Hook`-style call is the most direct
 expression.
 
-**Lifetime:** the underlying signal is process-global, lazily
-initialised on the first call via `OnceLock`. It stays alive for the
-process — never disposed.
+**Lifetime:** the module object that owns the signal sits in
+`window_local!`, or in `runtime_local!` when every window shares the value. The
+first call creates it, and it ends with that window or the runtime.
 
 **Reactive:** *the whole point* — the function returns a
 `ReadSignal<T>` directly.

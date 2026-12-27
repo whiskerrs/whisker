@@ -22,6 +22,7 @@ import org.junit.Test
 class ModuleGlueTest {
     private val main = StandardTestDispatcher()
     private val finished = mutableListOf<String>()
+    private val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     @Before
     fun replaceMain() {
@@ -29,6 +30,10 @@ class ModuleGlueTest {
         ModuleGlue.finish = { call, failed, integer, value ->
             val shown = if (value is ByteArray) value.decodeToString(startIndex = 1) else value
             finished += "$call $failed $integer $shown"
+        }
+        ModuleGlue.send = ModuleGlue.Notify { id, handler, arguments, count ->
+            val line = java.nio.ByteBuffer.wrap(arguments, 0, count)
+            sent += "$id $handler ${line.order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()}"
         }
     }
 
@@ -128,6 +133,39 @@ class ModuleGlueTest {
         )
         val long = "x".repeat(1000)
         assertEquals(1004, ModuleWriter().apply { text(long) }.finish().size)
+    }
+
+    @Test
+    fun handlersCalledBeforeRustKnowsTheObjectGoFirst() {
+        val target = Counted()
+        fun send(handler: Int, line: Int) =
+            ModuleGlue.notify(target, handler, ModuleWriter(0).apply { i32(line) })
+        send(1, 258)
+        val other = Thread { repeat(1000) { send(2, it) } }
+        other.start()
+        ModuleGlue.attach(id(53, 1), target)
+        other.join()
+        assertEquals(listOf("${id(53, 1)} 1 258") + List(1000) { "${id(53, 1)} 2 $it" }, sent)
+        ModuleGlue.close(id(53, 1))
+    }
+
+    @Test
+    fun numbersArePackedInTheLayoutRustReads() {
+        val writer = ModuleWriter(0)
+        writer.i32(-2)
+        writer.i64(1L shl 40)
+        writer.f32(1f)
+        writer.f64(-2.0)
+        val expected = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        expected.putInt(-2).putLong(1L shl 40).putFloat(1f).putDouble(-2.0)
+        assertArrayEquals(expected.array(), writer.finish())
+
+        ModuleGlue.attach(id(54, 1), Counted())
+        ModuleGlue.start(id(54, 1), 7) { -3 }
+        ModuleGlue.start(id(54, 1), 8) { 0.5f }
+        main.scheduler.runCurrent()
+        assertEquals(listOf("7 false -3 null", "8 false ${0.5.toRawBits()} null"), finished)
+        ModuleGlue.close(id(54, 1))
     }
 
     @Test

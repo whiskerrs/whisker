@@ -58,6 +58,14 @@ impl NotesSpec for FakeNotes {
         Ok(self.order.get())
     }
 
+    fn scale(&self, by: f32, times: i32) -> Result<f64, ModuleError> {
+        Ok(f64::from(by) * f64::from(times))
+    }
+
+    fn seek(&self, to: i64) -> Result<i64, ModuleError> {
+        Ok(to)
+    }
+
     async fn load(&self, name: &str, order: Order, _: Format) -> Result<Note, ModuleError> {
         self.calls.borrow_mut().push(format!("load {name}"));
         let (sender, receiver) = oneshot::channel();
@@ -96,6 +104,8 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     assert!(notes.first().unwrap().pinned);
     notes.sort(Order::Title);
     assert_eq!(notes.order(), Ok(Order::Title));
+    assert_eq!(notes.scale(0.5, -3), Ok(-1.5));
+    assert_eq!(notes.seek(i64::MIN), Ok(i64::MIN));
 
     let copy = notes;
     notes.close();
@@ -214,6 +224,7 @@ fn the_generator_and_the_compiler_agree_on_the_check_value() {
     let file = syn::parse_file(SOURCE).unwrap();
     let mut data = std::collections::BTreeMap::new();
     let mut methods = None;
+    let mut handlers = None;
     for item in &file.items {
         match item {
             syn::Item::Struct(syn::ItemStruct { ident, .. })
@@ -226,10 +237,12 @@ fn the_generator_and_the_compiler_agree_on_the_check_value() {
                 let object = syn::parse_str("Notes").unwrap();
                 methods = Some(contract::parse_methods(object, item).unwrap());
             }
+            syn::Item::Impl(item) => handlers = Some(contract::parse_handlers(item).unwrap()),
             _ => {}
         }
     }
-    let expected = contract::check_value(&methods.unwrap().parts(), &data).unwrap();
+    let handlers = handlers.expect("Notes has handlers");
+    let expected = contract::object_check(&methods.unwrap(), Some(&handlers), &data).unwrap();
     assert_eq!(<Notes as whisker::__module::Object>::CHECK, expected);
     assert_eq!(<Notes as whisker::__module::Object>::NAME, "whisker:Notes");
 }

@@ -2,6 +2,7 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::*;
+use whisker::__module as module_object;
 
 const RUNTIME: &str =
     include_str!("../../../../crates/whisker-cng/src/templates/web/whisker_modules/runtime.js");
@@ -11,8 +12,28 @@ async fn load() {
     let script = format!(
         "{RUNTIME}
         const events = [];
+        class Player extends ModuleObject {{
+          onStep(step) {{
+            notify(this, 0, (writer) => {{
+              writer.i64(step);
+              writer.i32(-2);
+              writer.f32(0.5);
+              writer.f64(1e300);
+            }});
+          }}
+          close() {{}}
+        }}
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
           switch (method) {{
+            case 9: {{
+              const player = new Player();
+              player.onStep(1n);
+              call.attach(player);
+              return;
+            }}
+            case 10: call.object().onStep(call.i64(1)); return;
+            case 11: return call.i32(1) + call.f64(2);
+            case 12: return call.i64(1) * 2n;
             case 0: call.attach({{
               name: call.text(1),
               upper: call.bool(2),
@@ -125,4 +146,85 @@ async fn async_methods_start_after_the_call_and_delay_close() {
     });
     JsFuture::from(later).await.unwrap();
     assert_eq!(events(), "aborted,close");
+}
+
+#[derive(Clone, Copy)]
+struct Player(module_object::Id);
+
+impl module_object::Module for Player {
+    fn from_id(id: module_object::Id) -> Self {
+        Self(id)
+    }
+
+    fn id(self) -> module_object::Id {
+        self.0
+    }
+}
+
+type Step = (i64, i32, f32, f64);
+
+thread_local!(static STEPS: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) });
+
+impl module_object::Handled for Player {
+    const CHECK: u64 = 0;
+    type Calls = ();
+
+    fn calls(_: &module_object::Handlers<Self>) -> &() {
+        &()
+    }
+
+    fn receive(self, handler: u32, reader: &mut module_object::Reader<'_>) {
+        use module_object::Field;
+        assert_eq!(handler, 0);
+        let step = (
+            i64::read(reader),
+            i32::read(reader),
+            f32::read(reader),
+            f64::read(reader),
+        );
+        STEPS.with_borrow_mut(|steps| steps.push(step));
+    }
+}
+
+impl module_object::Object for Player {
+    const NAME: &'static str = "web:Echo";
+    const CHECK: u64 = 0xfedc_ba98_7654_3210;
+    const HANDLERS: Option<module_object::HandlerTable<Self>> =
+        module_object::Probe::<Self>::HANDLERS;
+
+    fn linked() -> Option<std::rc::Rc<dyn std::any::Any>> {
+        None
+    }
+}
+
+#[wasm_bindgen_test]
+async fn handlers_reach_the_object_that_called_them() {
+    load().await;
+    install();
+    let runtime =
+        whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
+    let steps = || STEPS.with_borrow(|steps| steps.iter().map(|step| step.0).collect::<Vec<_>>());
+    runtime.enter(|| {
+        let Player(id) = module_object::create::<Player>(
+            |id, class| class.call(9, &[Argument::Object(id)]),
+            |_, _| unreachable!(),
+        )
+        .expect("created");
+        assert_eq!(steps(), [1]);
+        let class = JsClass(with_modules(|modules| modules.find("web:Echo")).unwrap());
+        let object = Argument::Object(id);
+        for step in [i64::MIN, 1 << 40] {
+            class.call(10, &[object, Argument::Integer(step)]).unwrap();
+        }
+        assert_eq!(steps(), [1], "not inside the call");
+        whisker::runtime::drain_runtime_dispatches();
+        assert_eq!(steps(), [1, i64::MIN, 1 << 40]);
+        STEPS.with_borrow(|steps| assert_eq!(steps[1], (i64::MIN, -2, 0.5, 1e300)));
+
+        let sum = [object, Argument::Integer(-3), Argument::Number(0.25)];
+        assert_eq!(class.call(11, &sum).unwrap().number, -2.75);
+        let doubled = class.call(12, &[object, Argument::Integer(-1 << 40)]);
+        assert_eq!(doubled.unwrap().integer, -1 << 41);
+        class.call(1, &[object]).unwrap();
+    });
 }

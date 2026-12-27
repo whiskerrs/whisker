@@ -90,6 +90,11 @@
 
 #define WHISKER_MODULE_ARGUMENT_TEXT 2
 
+/**
+ * The integer has the bits of an `f64`.
+ */
+#define WHISKER_MODULE_ARGUMENT_NUMBER 3
+
 #define WHISKER_MODULE_ANSWER_BYTES 0
 
 #define WHISKER_MODULE_ANSWER_UTF8 1
@@ -930,6 +935,15 @@ extern void whisker_module_finish(int64_t call,
                                   int64_t integer,
                                   uint32_t kind,
                                   const void *data,
+                                  size_t count);
+
+/**
+ * Calls the handler with this number on an object, later on the UI thread. Works from any
+ * thread. `arguments` holds `count` packed bytes and is borrowed.
+ */
+extern void whisker_module_notify(int64_t object,
+                                  uint32_t handler,
+                                  const uint8_t *arguments,
                                   size_t count);
 
 #ifdef __cplusplus

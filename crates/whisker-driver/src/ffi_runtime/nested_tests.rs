@@ -142,13 +142,35 @@ extern "C" fn observe(
 #[derive(Clone, Copy)]
 struct Slow(Id);
 
-impl Object for Slow {
-    const NAME: &'static str = "demo:Slow";
-    const CHECK: u64 = 7;
-
+impl module_object::Module for Slow {
     fn from_id(id: Id) -> Self {
         Self(id)
     }
+
+    fn id(self) -> Id {
+        self.0
+    }
+}
+
+impl module_object::Handled for Slow {
+    const CHECK: u64 = 0;
+    type Calls = ();
+
+    fn calls(_: &module_object::Handlers<Self>) -> &() {
+        &()
+    }
+
+    fn receive(self, handler: u32, reader: &mut module_object::Reader<'_>) {
+        use module_object::Field;
+        log(format!("handler {handler} {}", i32::read(reader)));
+    }
+}
+
+impl Object for Slow {
+    const NAME: &'static str = "demo:Slow";
+    const CHECK: u64 = 7;
+    const HANDLERS: Option<module_object::HandlerTable<Self>> =
+        module_object::Probe::<Self>::HANDLERS;
 
     fn linked() -> Option<Rc<dyn std::any::Any>> {
         None
@@ -156,6 +178,15 @@ impl Object for Slow {
 }
 
 const LOAD: u32 = 3;
+
+thread_local!(static SLOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) });
+
+/// Calls the only handler of the `Slow` object that was created last.
+fn notify(line: i32) {
+    let arguments = line.to_le_bytes();
+    // SAFETY: the arguments outlive the call.
+    unsafe { crate::ffi_object::notify_module(SLOW.get(), 0, arguments.as_ptr(), arguments.len()) }
+}
 
 extern "C" fn resolve(_: *const u8, _: usize, class: *mut MobileModuleClass) -> bool {
     // SAFETY: the runtime passes a class to fill in.
@@ -197,6 +228,7 @@ async fn load() {
     let Slow(id) =
         module_object::create::<Slow>(|_, _| Ok(Default::default()), |_, _| unreachable!())
             .unwrap();
+    SLOW.set(id.number());
     let arguments = &mut [Argument::Object(id), Argument::Call(0)];
     let answer = module_object::wait::<(), bool>(id, LOAD, arguments, |()| unreachable!()).await;
     log(format!("object answered {answer:?}"));
@@ -528,7 +560,10 @@ fn async_calls_can_finish_while_rust_runs() {
     for point in POINTS {
         let handle = mount();
         let started = start_loading(handle);
-        let nested = move |_| started.into_iter().for_each(|finish| finish());
+        let nested = move |_| {
+            notify(5);
+            started.into_iter().for_each(|finish| finish());
+        };
         during(point, nested);
         if point == During::Method {
             send(handle, "call");
@@ -539,6 +574,9 @@ fn async_calls_can_finish_while_rust_runs() {
         }
         draw(handle);
         let log = take_log();
+        let handled = |lines: &[String]| lines.iter().filter(|line| *line == "handler 0 5").count();
+        assert_eq!(handled(&log), 1, "{point:?}: {log:?}");
+        assert_eq!(handled(after_return(&log)), 1, "{point:?}: {log:?}");
         let answers = ["object answered Ok(true)", "module answered"];
         let answered = |lines: &[String]| {
             answers.map(|answer| lines.iter().filter(|line| *line == answer).count())
@@ -551,6 +589,25 @@ fn async_calls_can_finish_while_rust_runs() {
         );
         finish(handle);
     }
+}
+
+#[test]
+fn a_completion_keeps_its_place_among_notifications() {
+    let handle = mount();
+    let started = start_loading(handle);
+    notify(1);
+    started.into_iter().for_each(|finish| finish());
+    notify(2);
+    draw(handle);
+    draw(handle);
+    let mut log = take_log();
+    log.retain(|line| line.starts_with("handler 0") || line.starts_with("object"));
+    assert_eq!(
+        log,
+        ["handler 0 1", "object answered Ok(true)", "handler 0 2"]
+    );
+    finish(handle);
+    notify(3);
 }
 
 #[test]

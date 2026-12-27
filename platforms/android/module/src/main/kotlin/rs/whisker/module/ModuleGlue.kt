@@ -49,7 +49,36 @@ public object ModuleGlue {
         }
         objects[slot] = created
         ids[slot] = id
+        synchronized(created.waiting) {
+            for ((handler, arguments) in created.waiting) arguments.send(id, handler)
+            created.waiting.clear()
+            created.id = id
+        }
     }
+
+    /** Calls a handler of the Rust object by its number, from any thread. */
+    @JvmStatic
+    public fun notify(from: ModuleObject, handler: Int, arguments: ModuleWriter) {
+        if (from.id == 0L) {
+            synchronized(from.waiting) {
+                if (from.id == 0L) {
+                    from.waiting.add(handler to arguments)
+                    return
+                }
+            }
+        }
+        arguments.send(from.id, handler)
+    }
+
+    internal fun interface Notify {
+        fun send(id: Long, handler: Int, arguments: ByteArray, count: Int)
+    }
+
+    /** Replaced in tests. */
+    internal var send: Notify = Notify(::nativeNotify)
+
+    @JvmStatic
+    private external fun nativeNotify(id: Long, handler: Int, arguments: ByteArray, count: Int)
 
     @JvmStatic
     public fun get(id: Long): ModuleObject {
@@ -102,6 +131,10 @@ public object ModuleGlue {
     private fun finish(call: Long, value: Any?) {
         when (value) {
             is Boolean -> finish(call, false, if (value) 1 else 0, null)
+            is Int -> finish(call, false, value.toLong(), null)
+            is Long -> finish(call, false, value, null)
+            is Float -> finish(call, false, value.toDouble().toRawBits(), null)
+            is Double -> finish(call, false, value.toRawBits(), null)
             Unit -> finish(call, false, 0, null)
             else -> finish(call, false, 0, value)
         }
@@ -144,9 +177,9 @@ public object ModuleGlue {
     }
 }
 
-/** Packs a `#[whisker::data]` value. Used by generated code. */
-public class ModuleWriter {
-    private var bytes = ByteArray(256)
+/** Packs values for Rust. Used by generated code. */
+public class ModuleWriter(capacity: Int = 256) {
+    private var bytes = ByteArray(capacity)
     private var length = 0
 
     public fun bool(value: Boolean) {
@@ -158,6 +191,17 @@ public class ModuleWriter {
         reserve(4)
         for (shift in 0..24 step 8) bytes[length++] = (value ushr shift).toByte()
     }
+
+    public fun i32(value: Int): Unit = position(value)
+
+    public fun i64(value: Long) {
+        position(value.toInt())
+        position((value ushr 32).toInt())
+    }
+
+    public fun f32(value: Float): Unit = position(value.toRawBits())
+
+    public fun f64(value: Double): Unit = i64(value.toRawBits())
 
     public fun text(value: String) {
         val encoded = value.toByteArray()
@@ -173,6 +217,8 @@ public class ModuleWriter {
     }
 
     public fun finish(): ByteArray = bytes.copyOf(length)
+
+    internal fun send(id: Long, handler: Int): Unit = ModuleGlue.send.send(id, handler, bytes, length)
 
     private fun reserve(count: Int) {
         if (length + count > bytes.size) {

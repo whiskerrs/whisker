@@ -6,10 +6,8 @@
 //! [`Rc`] and survives for as long as any handle on it remains.
 //! That makes the Arc family the right tool for:
 //!
-//! - Process-global state stashed in a `OnceLock` / `static` slot —
-//!   the canonical example is `whisker_safe_area`'s `SafeAreaInsets`
-//!   signal, which has to outlive every route that happens to
-//!   trigger the lazy init.
+//! - State that has to outlive every component that happens to
+//!   trigger its lazy init.
 //! - State shared across components whose lifecycles don't nest
 //!   (e.g. routes in a stack navigator, tabs that mount and unmount
 //!   independently, modals rendered through a portal).

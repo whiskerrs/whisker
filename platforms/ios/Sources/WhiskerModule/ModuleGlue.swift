@@ -23,11 +23,28 @@ public enum ModuleGlue {
 
     fileprivate static var calls: [Int64: Task<Void, Never>] = [:]
     fileprivate static var finish: Finish = { _, _, _, _, _, _ in }
+    fileprivate static var send: Notify = { _, _, _, _ in }
 
     /// `whisker_module_finish`
     public typealias Finish = (Int64, Bool, Int64, UInt32, UnsafeRawPointer?, Int) -> Void
 
+    /// `whisker_module_notify`
+    public typealias Notify = (Int64, UInt32, UnsafePointer<UInt8>?, Int) -> Void
+
     public static let context = ModuleContext()
+
+    /// Calls a handler of the Rust object by its number, from any thread.
+    public static func notify(
+        _ object: ModuleObject, _ handler: UInt32, _ write: (inout ModuleWriter) -> Void
+    ) {
+        var arguments = ModuleWriter()
+        write(&arguments)
+        object.lock.lock()
+        let id = object.id
+        if id == 0 { object.waiting.append((handler, arguments)) }
+        object.lock.unlock()
+        if id != 0 { arguments.send(to: id, handler) }
+    }
 
     public static func register(_ name: String, check: UInt64, call: @escaping Call) {
         classes[name] = Class(check: check, call: call)
@@ -36,9 +53,11 @@ public enum ModuleGlue {
     /// Lets Rust find the registered classes. Runs before the first runtime is created.
     public static func connect(
         _ install: (WhiskerMobileResolveModuleCallback) -> Void,
-        finish: @escaping Finish
+        finish: @escaping Finish,
+        notify: @escaping Notify
     ) {
         self.finish = finish
+        self.send = notify
         whisker_module_guard_set_body { data, method, arguments, _, answer in
             let glue = Unmanaged<Class>.fromOpaque(data!).takeUnretainedValue()
             let call = ModuleCall(
@@ -71,6 +90,14 @@ public struct ModuleCall {
 
     public func bool(_ index: Int) -> Bool { arguments[index].integer != 0 }
 
+    public func integer<T: FixedWidthInteger>(_ index: Int) -> T {
+        T(truncatingIfNeeded: arguments[index].integer)
+    }
+
+    public func number<T: BinaryFloatingPoint>(_ index: Int) -> T {
+        T(Double(bitPattern: UInt64(bitPattern: arguments[index].integer)))
+    }
+
     /// An enum by the position of its case.
     public func position<T: RawRepresentable>(_ index: Int) -> T where T.RawValue == UInt32 {
         T(rawValue: UInt32(arguments[index].integer))!
@@ -87,6 +114,11 @@ public struct ModuleCall {
     public func attach(_ created: ModuleObject) {
         while ModuleGlue.objects.count <= slot { ModuleGlue.objects.append((0, nil)) }
         ModuleGlue.objects[slot] = (id, created)
+        created.lock.lock()
+        defer { created.lock.unlock() }
+        for (handler, arguments) in created.waiting { arguments.send(to: id, handler) }
+        created.waiting = []
+        created.id = id
     }
 
     public func object<T: ModuleObject>(_: T.Type) -> T {
@@ -132,6 +164,10 @@ public struct ModuleCall {
 
     public func answer(_ value: Bool) { answer.pointee.integer = value ? 1 : 0 }
 
+    public func answer<T: FixedWidthInteger>(_ value: T) { answer.pointee.integer = Int64(value) }
+
+    public func answer<T: BinaryFloatingPoint>(_ value: T) { answer.pointee.integer = bits(value) }
+
     public func answer(_ value: String?) {
         guard var value else { return }
         value.withUTF8 { fill(WHISKER_MODULE_ANSWER_UTF8, UnsafeRawBufferPointer($0)) }
@@ -154,6 +190,10 @@ public struct ModuleCall {
     }
 }
 
+private func bits<T: BinaryFloatingPoint>(_ value: T) -> Int64 {
+    Int64(bitPattern: Double(value).bitPattern)
+}
+
 /// One byte for the case of `ModuleError`, then the message.
 private func encode(_ error: Error) -> [UInt8] {
     switch error as? ModuleError {
@@ -168,6 +208,8 @@ private func encode(_ error: Error) -> [UInt8] {
 public enum ModuleResult {
     case done
     case bool(Bool)
+    case integer(Int64)
+    case number(Double)
     case text(String?)
     case data(ModuleWriter)
 
@@ -177,6 +219,10 @@ public enum ModuleResult {
             ModuleGlue.finish(call, false, 0, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
         case .bool(let value):
             ModuleGlue.finish(call, false, value ? 1 : 0, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
+        case .integer(let value):
+            ModuleGlue.finish(call, false, value, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
+        case .number(let value):
+            ModuleGlue.finish(call, false, bits(value), UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
         case .text(.some(var value)):
             value.withUTF8 {
                 ModuleGlue.finish(
@@ -191,7 +237,7 @@ public enum ModuleResult {
     }
 }
 
-/// Packs a `#[whisker::data]` value. Used by generated code.
+/// Packs values for Rust. Used by generated code.
 public struct ModuleWriter {
     fileprivate var bytes: [UInt8] = []
 
@@ -199,8 +245,22 @@ public struct ModuleWriter {
 
     public mutating func bool(_ value: Bool) { bytes.append(value ? 1 : 0) }
 
-    public mutating func position(_ value: UInt32) {
+    public mutating func position(_ value: UInt32) { integer(value) }
+
+    public mutating func i32(_ value: Int32) { integer(value) }
+
+    public mutating func i64(_ value: Int64) { integer(value) }
+
+    public mutating func f32(_ value: Float) { integer(value.bitPattern) }
+
+    public mutating func f64(_ value: Double) { integer(value.bitPattern) }
+
+    private mutating func integer<T: FixedWidthInteger>(_ value: T) {
         withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+    }
+
+    fileprivate func send(to id: Int64, _ handler: UInt32) {
+        bytes.withUnsafeBufferPointer { ModuleGlue.send(id, handler, $0.baseAddress, $0.count) }
     }
 
     public mutating func text(_ value: String) {

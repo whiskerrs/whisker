@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
-    Error, Fields, FnArg, GenericArgument, Ident, Item, ItemEnum, ItemStruct, ItemTrait, Pat,
-    PathArguments, Result, ReturnType, TraitItem,
+    Error, Fields, FnArg, GenericArgument, Ident, ImplItem, Item, ItemEnum, ItemImpl, ItemStruct,
+    ItemTrait, Pat, PathArguments, Result, ReturnType, Signature, TraitItem,
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 2;
+pub const GLUE_VERSION: u32 = 3;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -26,6 +26,10 @@ const RESERVED: [&str; 4] = ["close", "shared", "end", "from_host"];
 pub enum Type {
     Unit,
     Bool,
+    I32,
+    I64,
+    F32,
+    F64,
     Str,
     String,
     Option(Box<Type>),
@@ -65,6 +69,20 @@ pub struct Method {
     pub is_async: bool,
 }
 
+/// `#[whisker::handlers]`
+#[derive(Clone, Debug)]
+pub struct Handlers {
+    pub object: Ident,
+    /// In source order, which is also their number.
+    pub handlers: Vec<Handler>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Handler {
+    pub name: Ident,
+    pub arguments: Vec<(Ident, Type)>,
+}
+
 /// Host-side method numbers. Object methods start at [`FIRST_METHOD`].
 pub const CREATE: u32 = 0;
 pub const CLOSE: u32 = 1;
@@ -84,13 +102,13 @@ impl Methods {
 
 pub fn parse_module(item: &ItemStruct) -> Result<Ident> {
     no_generics(&item.generics)?;
-    if let Some(field) = item.fields.iter().next() {
-        return Err(Error::new(
-            field.span(),
-            "fields need `#[whisker::handlers]`, which is not implemented yet",
-        ));
+    match item.fields {
+        Fields::Named(_) => Ok(item.ident.clone()),
+        _ => Err(Error::new(
+            item.ident.span(),
+            "`#[whisker::module]` needs a struct with braces, such as `struct Player {}`",
+        )),
     }
-    Ok(item.ident.clone())
 }
 
 pub fn parse_data(item: &Item) -> Result<Data> {
@@ -186,19 +204,10 @@ pub fn parse_methods(object: Ident, item: &ItemTrait) -> Result<Methods> {
 fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
     let signature = &function.sig;
     let name = &signature.ident;
-    no_generics(&signature.generics)?;
     if let Some(body) = &function.default {
         return Err(Error::new(body.span(), "a method cannot have a body here"));
     }
-    if let Some(token) = &signature.unsafety {
-        return Err(Error::new(token.span(), "a method cannot be `unsafe`"));
-    }
-    if RESERVED.contains(&name.unraw().to_string().as_str()) {
-        return Err(Error::new(
-            name.span(),
-            format!("`{name}` is reserved for every object"),
-        ));
-    }
+    plain_signature(signature)?;
     let is_new = name == "new";
     if let (true, Some(token)) = (is_new, &signature.asyncness) {
         return Err(Error::new(token.span(), "`new` cannot be `async`"));
@@ -217,20 +226,14 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
     }
     let arguments = inputs
         .map(|argument| {
-            let FnArg::Typed(argument) = argument else {
-                unreachable!("a receiver is always first");
-            };
-            let Pat::Ident(pattern) = &*argument.pat else {
-                return Err(Error::new(argument.pat.span(), "an argument needs a name"));
-            };
-            let ty = parse_type(&argument.ty)?;
-            if !matches!(ty, Type::Bool | Type::Str | Type::Data(_)) {
+            let (name, ty) = parse_argument(argument)?;
+            if matches!(ty, Type::Unit | Type::String | Type::Option(_)) {
                 return Err(Error::new(
-                    argument.ty.span(),
-                    "only `bool`, `&str` and enum arguments are implemented so far",
+                    argument.span(),
+                    "only `bool`, numbers, `&str` and enum arguments are implemented so far",
                 ));
             }
-            Ok((pattern.ident.clone(), ty))
+            Ok((name, ty))
         })
         .collect::<Result<Vec<_>>>()?;
     if arguments.len() > MAX_ARGUMENTS {
@@ -252,6 +255,103 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         output,
         fallible,
         is_async: signature.asyncness.is_some(),
+    })
+}
+
+fn plain_signature(signature: &Signature) -> Result<()> {
+    let name = &signature.ident;
+    no_generics(&signature.generics)?;
+    if let Some(token) = &signature.unsafety {
+        return Err(Error::new(token.span(), "it cannot be `unsafe`"));
+    }
+    if RESERVED.contains(&name.unraw().to_string().as_str()) {
+        return Err(Error::new(
+            name.span(),
+            format!("`{name}` is reserved for every object"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_argument(argument: &FnArg) -> Result<(Ident, Type)> {
+    let FnArg::Typed(argument) = argument else {
+        unreachable!("a receiver is always first");
+    };
+    let Pat::Ident(pattern) = &*argument.pat else {
+        return Err(Error::new(argument.pat.span(), "an argument needs a name"));
+    };
+    Ok((pattern.ident.clone(), parse_type(&argument.ty)?))
+}
+
+pub fn parse_handlers(item: &ItemImpl) -> Result<Handlers> {
+    no_generics(&item.generics)?;
+    let object = match &item.trait_ {
+        None => plain_name(&item.self_ty),
+        Some(_) => None,
+    };
+    let object = object.ok_or_else(|| {
+        Error::new(
+            item.self_ty.span(),
+            "`#[whisker::handlers]` needs an `impl` of the struct itself, such as `impl Player`",
+        )
+    })?;
+    let handlers = item
+        .items
+        .iter()
+        .map(|item| match item {
+            ImplItem::Fn(function) => parse_handler(&function.sig),
+            _ => Err(Error::new(item.span(), "only handlers are allowed here")),
+        })
+        .collect::<Result<_>>()?;
+    Ok(Handlers { object, handlers })
+}
+
+fn parse_handler(signature: &Signature) -> Result<Handler> {
+    plain_signature(signature)?;
+    if let Some(token) = &signature.asyncness {
+        return Err(Error::new(
+            token.span(),
+            "`async` handlers are not implemented yet",
+        ));
+    }
+    if let ReturnType::Type(_, ty) = &signature.output {
+        return Err(Error::new(
+            ty.span(),
+            "handlers that return a value are not implemented yet",
+        ));
+    }
+    let mut inputs = signature.inputs.iter();
+    match inputs.next() {
+        Some(FnArg::Receiver(receiver))
+            if receiver.reference.is_some() && receiver.mutability.is_none() => {}
+        Some(FnArg::Receiver(receiver)) => {
+            return Err(Error::new(receiver.span(), "a handler takes `&self`"));
+        }
+        _ => {
+            return Err(Error::new(
+                signature.ident.span(),
+                "handlers without `&self` are not implemented yet",
+            ));
+        }
+    }
+    let arguments = inputs
+        .map(|argument| {
+            let (name, ty) = parse_argument(argument)?;
+            if contains(&ty, &Type::Str) {
+                return Err(Error::new(
+                    argument.span(),
+                    "a handler takes `String`, because it runs after the Host has continued",
+                ));
+            }
+            if contains(&ty, &Type::Unit) {
+                return Err(Error::new(argument.span(), "an argument cannot be `()`"));
+            }
+            Ok((name, ty))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Handler {
+        name: signature.ident.clone(),
+        arguments,
     })
 }
 
@@ -295,9 +395,8 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
     }
     let value_type = parse_type(value)?;
     let supported = match &value_type {
-        Type::Unit | Type::Bool | Type::String | Type::Data(_) => true,
         Type::Option(inner) => **inner == Type::String,
-        Type::Str => false,
+        ty => *ty != Type::Str,
     };
     if !supported {
         return Err(Error::new(
@@ -332,13 +431,20 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
     };
     match name.to_string().as_str() {
         "bool" => Ok(Type::Bool),
+        "i32" => Ok(Type::I32),
+        "i64" => Ok(Type::I64),
+        "f32" => Ok(Type::F32),
+        "f64" => Ok(Type::F64),
         "String" => Ok(Type::String),
         "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Err(Error::new(
             ty.span(),
             "a contract has no unsigned integers. Use `i64`",
         )),
-        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" | "char"
-        | "WhiskerValue" => Err(Error::new(
+        "i8" | "i16" | "i128" | "isize" => Err(Error::new(
+            ty.span(),
+            "a contract has only `i32` and `i64` as integers",
+        )),
+        "char" | "WhiskerValue" => Err(Error::new(
             ty.span(),
             format!("`{name}` is not implemented yet"),
         )),
@@ -487,6 +593,32 @@ impl Methods {
     }
 }
 
+impl Handlers {
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts = Vec::new();
+        for handler in &self.handlers {
+            parts.push(Part::Text(format!("handler {}", handler.name.unraw())));
+            for (name, ty) in &handler.arguments {
+                parts.push(Part::Text(name.unraw().to_string()));
+                parts.push(Part::Type(ty.clone()));
+            }
+        }
+        parts
+    }
+}
+
+/// The check value of an object, which `whisker::__module::object_check` computes in the compiler.
+pub fn object_check(
+    methods: &Methods,
+    handlers: Option<&Handlers>,
+    data: &BTreeMap<String, Data>,
+) -> std::result::Result<u64, String> {
+    let check = check_value(&methods.parts(), data)?;
+    handlers.map_or(Ok(check), |handlers| {
+        Ok(hash_number(check, check_value(&handlers.parts(), data)?))
+    })
+}
+
 /// The check value the generator computes. `whisker::__module` has the same functions as `const fn`.
 pub fn check_value(
     parts: &[Part],
@@ -502,6 +634,10 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
     Ok(match ty {
         Type::Unit => hash_text(HASH_START, "()"),
         Type::Bool => hash_text(HASH_START, "bool"),
+        Type::I32 => hash_text(HASH_START, "i32"),
+        Type::I64 => hash_text(HASH_START, "i64"),
+        Type::F32 => hash_text(HASH_START, "f32"),
+        Type::F64 => hash_text(HASH_START, "f64"),
         Type::Str => hash_text(HASH_START, "str"),
         Type::String => hash_text(HASH_START, "String"),
         Type::Option(inner) => {
@@ -592,6 +728,48 @@ mod tests {
             ),
         ] {
             let message = message(&format!("trait S {{ {source} }}"));
+            assert!(message.contains(expected), "{source}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_handler_tells_an_object_something() {
+        let parse = |source: &str| parse_handlers(&syn::parse_str(source).unwrap());
+        let handlers =
+            parse("impl Player { fn on_time(&self, at: f64, title: Option<String>) { at; } }")
+                .unwrap();
+        assert_eq!(handlers.object, "Player");
+        assert_eq!(handlers.handlers[0].arguments[0].1, Type::F64);
+        let value = |source: &str| {
+            let methods = methods("trait S { fn new() -> Result<Self, ModuleError>; }").unwrap();
+            object_check(&methods, parse(source).ok().as_ref(), &BTreeMap::new()).unwrap()
+        };
+        assert_eq!(
+            value("impl P { fn on(&self) {} }"),
+            value("impl P { pub fn on(&self) { 1; } }")
+        );
+        assert_ne!(
+            value("impl P { fn on(&self) {} }"),
+            value("impl P { fn off(&self) {} }")
+        );
+        assert_ne!(value("impl P {}"), value("impl Display for P {}"));
+        for (source, expected) in [
+            ("impl Drop for P {}", "`impl` of the struct itself"),
+            ("impl P { const A: i32 = 1; }", "only handlers"),
+            ("impl P { fn close(&self) {} }", "reserved"),
+            ("impl P { fn on(&mut self) {} }", "takes `&self`"),
+            ("impl P { fn on(self) {} }", "takes `&self`"),
+            ("impl P { fn on(&self, a: &str) {} }", "takes `String`"),
+            (
+                "impl P { fn on(&self, a: Option<&str>) {} }",
+                "takes `String`",
+            ),
+            ("impl P { fn on(&self, a: ()) {} }", "cannot be `()`"),
+            ("impl P { fn on(&self) -> bool {} }", "not implemented yet"),
+            ("impl P { async fn on(&self) {} }", "not implemented yet"),
+            ("impl P { fn on() {} }", "not implemented yet"),
+        ] {
+            let message = parse(source).unwrap_err().to_string();
             assert!(message.contains(expected), "{source}: {message}");
         }
     }

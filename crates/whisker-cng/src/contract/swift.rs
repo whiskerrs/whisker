@@ -16,7 +16,7 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
         data_struct(&mut out, data)?;
     }
     for object in &contract.objects {
-        base_class(&mut out, &object.methods)?;
+        base_class(&mut out, object)?;
     }
     writeln!(out, "\npublic func _whiskerRegisterModules_{target}() {{")?;
     for object in &contract.objects {
@@ -64,6 +64,10 @@ fn data_struct(out: &mut String, data: &Data) -> Result<()> {
 fn write_value(value: &str, ty: &Type) -> String {
     match ty {
         Type::Bool => format!("bool({value})"),
+        Type::I32 => format!("i32({value})"),
+        Type::I64 => format!("i64({value})"),
+        Type::F32 => format!("f32({value})"),
+        Type::F64 => format!("f64({value})"),
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => {
@@ -73,7 +77,8 @@ fn write_value(value: &str, ty: &Type) -> String {
     }
 }
 
-fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
+fn base_class(out: &mut String, contract: &Object) -> Result<()> {
+    let methods = &contract.methods;
     let object = methods.object.unraw().to_string();
     writeln!(out, "\nprotocol {object}Methods: AnyObject {{")?;
     let arguments: String = methods
@@ -104,7 +109,36 @@ fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
         )?;
     }
     writeln!(out, "    func close()\n}}")?;
-    writeln!(out, "\nclass {object}Base: ModuleObject {{}}")?;
+    writeln!(out, "\nclass {object}Base: ModuleObject {{")?;
+    for (number, handler) in contract.handlers() {
+        let arguments: Vec<_> = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| format!("_ {}: {}", member(argument), swift_type(ty)))
+            .collect();
+        writeln!(
+            out,
+            "    final func {}({}) {{",
+            member(&handler.name),
+            arguments.join(", ")
+        )?;
+        let writes: String = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| {
+                format!("            $0.{}\n", write_value(&member(argument), ty))
+            })
+            .collect();
+        let writes = match writes.as_str() {
+            "" => " _ in }".to_owned(),
+            writes => format!("\n{writes}        }}"),
+        };
+        writeln!(
+            out,
+            "        ModuleGlue.notify(self, {number}) {{{writes}\n    }}"
+        )?;
+    }
+    writeln!(out, "}}")?;
     writeln!(
         out,
         "\ntypealias {} = {object}Base & {object}Methods",
@@ -194,6 +228,8 @@ fn start(method: &Method, class: &str, host: &str) -> String {
     let body = match &method.output {
         Type::Unit => format!("{run}\n                return .done"),
         Type::Bool => format!("return .bool({run})"),
+        Type::I32 | Type::I64 => format!("return .integer(Int64({run}))"),
+        Type::F32 | Type::F64 => format!("return .number(Double({run}))"),
         Type::Data(_) => format!(
             "let value = {run}\n                var writer = ModuleWriter()\n                writer.put(value)\n                return .data(writer)"
         ),
@@ -213,6 +249,8 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         .enumerate()
         .map(|(index, (_, ty))| match ty {
             Type::Bool => format!("call.bool({})", index + 1),
+            Type::I32 | Type::I64 => format!("call.integer({})", index + 1),
+            Type::F32 | Type::F64 => format!("call.number({})", index + 1),
             Type::Data(_) => format!("call.position({})", index + 1),
             _ => format!("call.text({})", index + 1),
         })
@@ -222,6 +260,10 @@ fn swift_type(ty: &Type) -> String {
     match ty {
         Type::Unit => "Void".into(),
         Type::Bool => "Bool".into(),
+        Type::I32 => "Int32".into(),
+        Type::I64 => "Int64".into(),
+        Type::F32 => "Float".into(),
+        Type::F64 => "Double".into(),
         Type::Str | Type::String => "String".into(),
         Type::Option(inner) => format!("{}?", swift_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
@@ -304,7 +346,11 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func close()\n",
+            "class NotesBase: ModuleObject {\n    final func onChange(_ note: Note?, _ by: Order) {\n        ModuleGlue.notify(self, 0) {\n            $0.optional(note) { $0.put($1) }\n            $0.put(by)\n        }\n    }\n",
+            "    final func onEnd() {\n        ModuleGlue.notify(self, 2) { _ in }\n    }\n}\n",
+            ".seek(call.integer(1), call.number(2)))",
+            "return .number(Double(try await ($0 as any NotesMethods).length(a0)))",
             "enum Order: UInt32 {\n    case newest, title\n}",
             ".sort(call.position(1))",
             "typealias NotesSpec = NotesBase & NotesMethods",

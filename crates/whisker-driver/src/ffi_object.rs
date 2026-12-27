@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 
 use whisker_driver_sys::{
     CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_NONE, MODULE_ANSWER_UTF8,
-    MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT,
-    MobileModuleAnswer, MobileModuleArgument, MobileModuleClass, ResolveModuleCallback,
-    WhiskerStringRef,
+    MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_NUMBER, MODULE_ARGUMENT_OBJECT,
+    MODULE_ARGUMENT_TEXT, MobileModuleAnswer, MobileModuleArgument, MobileModuleClass,
+    ResolveModuleCallback, WhiskerStringRef,
 };
 use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
 
@@ -96,6 +96,20 @@ pub unsafe fn finish_module_call(
     whisker_runtime::module_object::finish(call, received.decode(failed, integer));
 }
 
+/// Queues a call of a handler, from any thread.
+///
+/// # Safety
+///
+/// `arguments` holds `count` bytes.
+pub unsafe fn notify_module(object: i64, handler: u32, arguments: *const u8, count: usize) {
+    let arguments = match count {
+        0 => Vec::new(),
+        // SAFETY: the caller guarantees `count` readable bytes.
+        _ => unsafe { std::slice::from_raw_parts(arguments, count) }.to_vec(),
+    };
+    whisker_runtime::module_object::notify_packed(object, handler, arguments);
+}
+
 const EMPTY: MobileModuleArgument = MobileModuleArgument {
     kind: MODULE_ARGUMENT_OBJECT,
     integer: 0,
@@ -116,8 +130,13 @@ fn encode(argument: &Argument<'_>) -> MobileModuleArgument {
             integer: i64::from(*position),
             ..EMPTY
         },
-        Argument::Call(number) => MobileModuleArgument {
+        Argument::Integer(number) | Argument::Call(number) => MobileModuleArgument {
             integer: *number,
+            ..EMPTY
+        },
+        Argument::Number(value) => MobileModuleArgument {
+            kind: MODULE_ARGUMENT_NUMBER,
+            integer: value.to_bits() as i64,
             ..EMPTY
         },
         Argument::Bool(value) => MobileModuleArgument {
@@ -150,6 +169,7 @@ impl Received {
         }
         let mut answer = Answer {
             integer,
+            number: f64::from_bits(integer as u64),
             ..Answer::default()
         };
         match self.kind {

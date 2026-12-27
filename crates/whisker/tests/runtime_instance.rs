@@ -2827,3 +2827,60 @@ fn a_wheel_during_a_press_leaves_the_tap_alone() {
 
     assert_eq!(TAPS.with(Cell::get), 1);
 }
+
+#[test]
+fn posted_work_wakes_the_host_once_until_it_has_run() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let mut runtime = RuntimeInstance::new(
+        surface(77),
+        RuntimeWakeHandle::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let dispatcher = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&dispatcher);
+    runtime
+        .mount(move || {
+            *slot.borrow_mut() = whisker::runtime::runtime_dispatcher();
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    let dispatcher = dispatcher.borrow().clone().unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let post = |dispatcher: &whisker::runtime::RuntimeDispatcher| {
+        let ran = Arc::clone(&ran);
+        dispatcher.post(move || {
+            ran.fetch_add(1, Ordering::SeqCst);
+        });
+    };
+
+    let before = wakes.load(Ordering::SeqCst);
+    post(&dispatcher);
+    post(&dispatcher);
+    assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
+    runtime.drive_background().unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+
+    let before = wakes.load(Ordering::SeqCst);
+    let again = dispatcher.clone();
+    dispatcher.post(move || {
+        again.post(|| {});
+    });
+    runtime.drive_background().unwrap();
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        before + 2,
+        "work posted while running"
+    );
+    runtime.drive_background().unwrap();
+
+    runtime.pause().unwrap();
+    post(&dispatcher);
+    runtime.resume().unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 3);
+    let before = wakes.load(Ordering::SeqCst);
+    post(&dispatcher);
+    assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
+}

@@ -59,7 +59,6 @@ members = [
     "packages/whisker-input/web",
     "packages/whisker-input/example",
     "packages/whisker-keyboard",
-    "packages/whisker-keyboard/web",
     "packages/whisker-local-store",
     "packages/whisker-paths",
     "packages/whisker-paths/example",

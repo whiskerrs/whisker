@@ -40,6 +40,8 @@ pub const POINTER_UNKNOWN: u32 = 3;
 pub const MODULE_ARGUMENT_OBJECT: u32 = 0;
 pub const MODULE_ARGUMENT_BOOL: u32 = 1;
 pub const MODULE_ARGUMENT_TEXT: u32 = 2;
+/// The integer has the bits of an `f64`.
+pub const MODULE_ARGUMENT_NUMBER: u32 = 3;
 
 pub const MODULE_ANSWER_BYTES: u32 = 0;
 pub const MODULE_ANSWER_UTF8: u32 = 1;
@@ -742,6 +744,9 @@ unsafe extern "C" {
         data: *const c_void,
         count: usize,
     );
+    /// Calls the handler with this number on an object, later on the UI thread. Works from any
+    /// thread. `arguments` holds `count` packed bytes and is borrowed.
+    pub fn whisker_module_notify(object: i64, handler: u32, arguments: *const u8, count: usize);
 }
 
 #[cfg(test)]

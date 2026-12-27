@@ -67,6 +67,10 @@ required-features = ["test-util"]
 name = "module_contract"
 required-features = ["test-util"]
 
+[[test]]
+name = "module_handlers"
+required-features = ["test-util"]
+
 [dev-dependencies]
 futures-channel = "0.3"
 whisker-macro-syntax = { workspace = true }

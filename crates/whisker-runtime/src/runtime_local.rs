@@ -166,6 +166,23 @@ macro_rules! runtime_local {
     };
 }
 
+/// Declares lazily initialized values that each window has for itself, such as
+/// the size of the keyboard over it. Written like [`runtime_local!`].
+///
+/// A value is created on first use in a window and cleaned up with it.
+///
+/// ```ignore
+/// whisker::window_local! {
+///     static HEIGHT: ReadSignal<f64> = observe_keyboard();
+/// }
+/// let height = HEIGHT.with(|height| *height);
+/// ```
+// A runtime has one window, so the two macros have the same storage.
+#[macro_export]
+macro_rules! window_local {
+    ($($declarations:tt)+) => { $crate::runtime_local! { $($declarations)+ } };
+}
+
 pub(crate) fn dispose_caches() {
     let keys = ACTIVE.with_borrow_mut(|active| std::mem::take(&mut active.initialized));
     for key in keys.into_iter().rev() {

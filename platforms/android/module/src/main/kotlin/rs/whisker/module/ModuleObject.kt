@@ -16,6 +16,13 @@ public abstract class ModuleObject {
     internal var running = 0
     internal var ended = false
 
+    /** 0 until Rust knows the object. */
+    @Volatile
+    internal var id = 0L
+
+    /** What the handlers were called with before that. Also the lock for connecting the object. */
+    internal val waiting = ArrayList<Pair<Int, ModuleWriter>>(0)
+
     /**
      * Releases what the object holds. Runs once, whichever side ends the object,
      * and after its `suspend` methods have finished.

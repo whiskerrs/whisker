@@ -1,9 +1,9 @@
-//! `#[whisker::module]`, `#[whisker::methods]` and `#[whisker::data]`.
+//! `#[whisker::module]`, `#[whisker::methods]`, `#[whisker::handlers]` and `#[whisker::data]`.
 
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{Item, ItemFn, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
+use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
 use whisker_macro_syntax::contract::{self, DataKind, Method, Part, Type};
 
 pub(crate) struct NoArguments;
@@ -19,13 +19,121 @@ impl Parse for NoArguments {
 
 pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
     let name = contract::parse_module(&item)?;
-    let ItemStruct { attrs, vis, .. } = &item;
+    let ItemStruct {
+        attrs, vis, fields, ..
+    } = &item;
+    let fields: Vec<_> = fields.iter().collect();
+    let created = fields.iter().map(|field| {
+        let (name, ty) = (&field.ident, &field.ty);
+        quote!(#name: <#ty as __m::ModuleField>::create())
+    });
     Ok(quote! {
         #(#attrs)*
         #[derive(Clone, Copy)]
         #vis struct #name {
+            #(#fields,)*
             __id: ::whisker::__module::Id,
         }
+
+        const _: () = {
+            use ::whisker::__module as __m;
+
+            impl __m::Module for #name {
+                fn from_id(id: __m::Id) -> Self {
+                    Self {
+                        #(#created,)*
+                        __id: id,
+                    }
+                }
+
+                fn id(self) -> __m::Id {
+                    self.__id
+                }
+            }
+        };
+    })
+}
+
+pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
+    let handlers = contract::parse_handlers(&item)?;
+    let object = &handlers.object;
+    let object_name = object.to_string();
+    let check = check_value(&handlers.parts());
+
+    let mut declared = Vec::new();
+    let mut sent = Vec::new();
+    let mut received = Vec::new();
+    let mut functions = Vec::new();
+    for (number, handler) in (0u32..).zip(&handlers.handlers) {
+        let name = &handler.name;
+        let function = quote::format_ident!("call_{number}");
+        let types: Vec<_> = handler
+            .arguments
+            .iter()
+            .map(|(_, ty)| rust_type(ty))
+            .collect();
+        let names: Vec<_> = (0..types.len())
+            .map(|index| quote::format_ident!("a{index}"))
+            .collect();
+        let public = handler.arguments.iter().map(|(name, _)| name);
+        declared.push(quote!(fn #name(&self, #(#public: #types),*);));
+        sent.push(quote! {
+            fn #name(&self, #(#names: #types),*) {
+                self.__notify(move |object| #function(object, #(#names),*));
+            }
+        });
+        received.push(quote! {
+            #number => #function(self, #(<#types as __m::Field>::read(reader)),*)
+        });
+        // Hot Reload replaces the closure, and one that captures only a pointer-sized value is
+        // not replaced, so the arguments are captured even when there are none.
+        functions.push(quote! {
+            fn #function(object: #object, #(#names: #types),*) {
+                let mut arguments = ::std::option::Option::Some((#(#names,)*));
+                ::whisker::__hot::call(move || {
+                    if let ::std::option::Option::Some((#(#names,)*)) = arguments.take() {
+                        object.#name(#(#names),*);
+                    }
+                })
+            }
+        });
+    }
+
+    Ok(quote! {
+        #item
+
+        const _: () = {
+            use ::whisker::__module as __m;
+
+            /// What `Handlers` offers to a Rust implementation. A method of a `dyn` trait needs no import.
+            pub trait Calls {
+                #(#declared)*
+            }
+
+            impl Calls for __m::Handlers<#object> {
+                #(#sent)*
+            }
+
+            #(#functions)*
+
+            #[allow(private_interfaces)]
+            impl __m::Handled for #object {
+                const CHECK: u64 = #check;
+                type Calls = dyn Calls;
+
+                fn calls(handlers: &__m::Handlers<Self>) -> &Self::Calls {
+                    handlers
+                }
+
+                #[allow(unused_variables)]
+                fn receive(self, handler: u32, reader: &mut __m::Reader<'_>) {
+                    match handler {
+                        #(#received,)*
+                        other => __m::unknown_handler(#object_name, other),
+                    }
+                }
+            }
+        };
     })
 }
 
@@ -274,11 +382,12 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 const NAME: &'static str = ::std::concat!(
                     ::std::env!("CARGO_PKG_NAME"), ":", #object_name
                 );
-                const CHECK: u64 = #check;
-
-                fn from_id(id: __m::Id) -> Self {
-                    Self { __id: id }
-                }
+                const CHECK: u64 = __m::object_check(#check, &<Self as __m::Object>::HANDLERS);
+                const HANDLERS: ::std::option::Option<__m::HandlerTable<Self>> = {
+                    #[allow(unused_imports)]
+                    use __m::NotHandled as _;
+                    __m::Probe::<#object>::HANDLERS
+                };
 
                 #[allow(unreachable_code)]
                 fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
@@ -403,6 +512,8 @@ fn parameters(method: &Method) -> Vec<TokenStream> {
 fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
     let arguments = method.arguments.iter().map(|(name, ty)| match ty {
         Type::Bool => quote!(__m::Argument::Bool(#name)),
+        Type::I32 | Type::I64 => quote!(__m::Argument::Integer(::std::convert::Into::into(#name))),
+        Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
@@ -416,6 +527,10 @@ fn rust_type(ty: &Type) -> TokenStream {
     match ty {
         Type::Unit => quote!(()),
         Type::Bool => quote!(bool),
+        Type::I32 => quote!(i32),
+        Type::I64 => quote!(i64),
+        Type::F32 => quote!(f32),
+        Type::F64 => quote!(f64),
         Type::Str => quote!(&str),
         Type::String => quote!(::std::string::String),
         Type::Option(inner) => {
