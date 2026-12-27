@@ -522,7 +522,7 @@ Navigation patterns match parsed scheme, host and effective port, never URL
 query or path text. `https://*.example.com` permits subdomains on the default
 HTTPS port, excluding the apex; add a separate apex rule when needed. Explicit
 ports constrain the origin. The default broad `https://*` and `http://*` rules
-allow any valid host and port for their scheme. Empty or malformed lists reject
+allow any valid host and port for their scheme. An empty list rejects
 all HTTP(S) navigation on both platforms.
 
 Patterns with a path, query, fragment or a wildcard anywhere but the leading

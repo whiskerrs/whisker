@@ -6,15 +6,16 @@
 > children or measurement. `whisker-paths`, `whisker-secure-store`,
 > `whisker-haptics`, `whisker-local-store`, `whisker-web-browser`,
 > `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`,
-> `whisker-video`, and `whisker-webview` use the contract. An annotation or type that is not implemented
-> yet is a compile error. `ModuleContext` and `ViewContext` have the application
-> context and the Activity on Android, and the window and view controller on iOS
-> and macOS. Every other module still uses the API
-> described in [`module-api-design.md`](module-api-design.md). The implementation
-> plan, the evidence behind this design, and the open questions are tracked in
+> `whisker-video`, and `whisker-webview` use the contract. An annotation or
+> type that is not implemented yet is a compile error. `ModuleContext` and
+> `ViewContext` have the application context and the Activity on Android, and
+> the window and view controller on iOS and macOS. Every other module still
+> uses the API described in [`module-api-design.md`](module-api-design.md).
+> The implementation plan, the evidence behind this design, and the open
+> questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
-> change while it is implemented, and each public API is reviewed again before it
-> lands.
+> change while it is implemented, and each public API is reviewed again before
+> it lands.
 
 How a Whisker module connects Rust to the platform: what a module author
 declares in Rust, what they write for each Host, and the rules both sides rely
