@@ -4,11 +4,7 @@ use whisker::ElementRef;
 struct Clip {}
 
 #[whisker::methods(Clip)]
-trait ClipSpec {
-    #[prop]
-    fn set_src(&self, src: &str);
-    fn play(&self);
-}
+trait ClipSpec {}
 
 #[whisker::view]
 struct Photo {}
@@ -18,7 +14,5 @@ trait PhotoSpec {}
 
 fn main() {
     let clip = ElementRef::<Clip>::new();
-    clip.play();
-    clip.set_src("a");
     let _ = Photo::builder().element_ref(clip).build();
 }

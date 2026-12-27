@@ -349,3 +349,15 @@ async fn a_view_can_declare_nothing() {
     settled().await;
     assert_eq!(fakes.alive().len(), 1);
 }
+
+trait NoSetter {
+    fn set_src(&self) {}
+}
+
+impl NoSetter for Clip {}
+
+#[whisker::test]
+async fn a_prop_is_not_a_method_of_the_view() {
+    // An inherent `set_src` would win over the trait and need an argument.
+    ElementRef::<Clip>::new().set_src();
+}

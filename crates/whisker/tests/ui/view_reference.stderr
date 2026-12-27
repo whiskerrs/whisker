@@ -1,20 +1,7 @@
-error[E0599]: no method named `set_src` found for struct `ElementRef<Clip>` in the current scope
-  --> tests/ui/view_reference.rs:22:10
-   |
-22 |     clip.set_src("a");
-   |          ^^^^^^^ method not found in `ElementRef<Clip>`
-   |
-   = help: items from traits can only be used if the trait is implemented and in scope
-note: `ClipSpec` defines an item `set_src`, perhaps you need to implement it
-  --> tests/ui/view_reference.rs:7:1
-   |
- 7 | trait ClipSpec {
-   | ^^^^^^^^^^^^^^
-
 error[E0277]: `ElementRef<Clip>` cannot point at `Photo`
-  --> tests/ui/view_reference.rs:23:42
+  --> tests/ui/view_reference.rs:17:42
    |
-23 |     let _ = Photo::builder().element_ref(clip).build();
+17 |     let _ = Photo::builder().element_ref(clip).build();
    |                              ----------- ^^^^ use `ElementRef::<Photo>::new()`
    |                              |
    |                              required by a bound introduced by this call
@@ -29,8 +16,8 @@ help: the following other types implement trait `whisker::__view::PointsAt<T>`
    | impl<T: View> PointsAt<T> for ElementRef {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef`
 note: required by a bound in `PhotoBuilder::<__S>::element_ref`
-  --> tests/ui/view_reference.rs:13:1
+  --> tests/ui/view_reference.rs:9:1
    |
-13 | #[whisker::view]
+ 9 | #[whisker::view]
    | ^^^^^^^^^^^^^^^^ required by this bound in `PhotoBuilder::<__S>::element_ref`
    = note: this error originates in the attribute macro `whisker::view` (in Nightly builds, run with -Z macro-backtrace for more info)
