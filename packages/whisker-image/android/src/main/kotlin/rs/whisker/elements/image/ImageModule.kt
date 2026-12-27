@@ -1,7 +1,6 @@
 // `whisker-image` ModuleDefinition (Android).
 //
-// Mirrors `whisker-video`'s `VideoModule` shape — KSP scans this
-// module's sources for any concrete `Module` subclass and emits the
+// KSP scans this module's sources for any concrete `Module` subclass and emits the
 // registration block into `WhiskerImageBehaviors.registerAll()`.
 //
 // The `WhiskerImageView` module view this references lives in

@@ -1,0 +1,306 @@
+//! What `#[whisker::view]` expands to: the struct's fields, its builder and its element.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use whisker_runtime::module_object::{
+    OBJECT, Object, ViewClass, attach_view, view_class, warn_missing_view,
+};
+use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
+use whisker_runtime::value::WhiskerValue;
+use whisker_runtime::view::{
+    Element, create_element, create_element_by_name, run_view_member, set_view_member,
+};
+use whisker_runtime::{ElementTag, MODULE_VIEW_ELEMENT_NAME};
+
+use crate::ElementRef;
+
+/// Implemented by `#[whisker::view]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a View",
+    label = "a trait without `new` belongs to a struct with `#[whisker::view]`"
+)]
+pub trait View: Copy + 'static {
+    /// Creates the fields, which belong to the current Owner.
+    fn create() -> Self;
+    fn link(self) -> Link;
+    /// Gives the signals their starting values and removes the app's closures.
+    fn reset(self);
+    /// Removes the app's closures.
+    fn clear(self);
+}
+
+/// The props a View's trait declares. Implemented by `#[whisker::methods]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no trait that declares its props and operations",
+    label = "add a trait with `#[whisker::methods({Self})]`, which can be empty"
+)]
+pub trait Declared: View + Object {
+    type Props: Default;
+    /// One [`Missing`] for each required prop.
+    type Missing;
+}
+
+/// Marks a required prop that the builder does not have yet.
+pub struct Missing;
+
+/// Marks a required prop that the builder has.
+pub struct Present;
+
+/// What an [`ElementRef`] can point at.
+#[diagnostic::on_unimplemented(
+    message = "an `ElementRef` cannot point at `{Self}`",
+    label = "only a struct with `#[whisker::view]` works here"
+)]
+pub trait Referent: Copy + 'static {
+    fn create() -> Self;
+}
+
+impl Referent for () {
+    fn create() -> Self {}
+}
+
+impl<T: View> Referent for T {
+    fn create() -> Self {
+        <T as View>::create()
+    }
+}
+
+/// A reference that the builder of `T` accepts.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot point at `{T}`",
+    label = "use `ElementRef::<{T}>::new()`"
+)]
+pub trait PointsAt<T> {
+    fn parts(self) -> (ElementRef, Option<T>);
+}
+
+impl<T: View> PointsAt<T> for ElementRef<T> {
+    fn parts(self) -> (ElementRef, Option<T>) {
+        (self.into(), Some(self.__value()))
+    }
+}
+
+impl<T: View> PointsAt<T> for ElementRef {
+    fn parts(self) -> (ElementRef, Option<T>) {
+        (self, None)
+    }
+}
+
+type Closure<T, O> = Rc<dyn Fn(T) -> O>;
+
+/// The closure an app passed for an event of a [`#[whisker::view]`](macro@crate::view).
+///
+/// The struct has it as a field, and a handler calls it with [`run`](Self::run).
+///
+/// ```ignore
+/// #[whisker::view]
+/// pub struct Video { on_ended: EventCallback<f64> }
+///
+/// #[whisker::handlers]
+/// impl Video {
+///     fn ended(&self, at: f64) { self.on_ended.run(at); }
+/// }
+///
+/// render! { Video(src: "a.mp4", on_ended: move |at| log(at)) }
+/// ```
+///
+/// It is empty until `render!` passes a closure and after the View has left the screen.
+pub struct EventCallback<T: 'static = (), O: 'static = ()>(RwSignal<Option<Closure<T, O>>>);
+
+impl<T, O> Clone for EventCallback<T, O> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T, O> Copy for EventCallback<T, O> {}
+
+impl<T, O> EventCallback<T, O> {
+    /// Calls the app's closure. `None` when there is none.
+    pub fn run(&self, argument: T) -> Option<O> {
+        let callback = self.0.try_get_untracked()??;
+        Some(callback(argument))
+    }
+
+    #[doc(hidden)]
+    pub fn __set(&self, callback: Option<Rc<dyn Fn(T) -> O>>) {
+        self.0.try_set(callback);
+    }
+}
+
+/// A field of a `#[whisker::view]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be a field of a View",
+    label = "a field is an `EventCallback` or an `RwSignal` whose type implements `Default`"
+)]
+pub trait ViewField: Copy {
+    fn create() -> Self;
+    fn reset(self);
+    fn clear(self) {}
+}
+
+impl<T: Default + 'static> ViewField for RwSignal<T> {
+    fn create() -> Self {
+        Self::new(T::default())
+    }
+
+    fn reset(self) {
+        self.try_set(T::default());
+    }
+}
+
+impl<T, O> ViewField for EventCallback<T, O> {
+    fn create() -> Self {
+        Self(RwSignal::new(None))
+    }
+
+    fn reset(self) {
+        self.clear();
+    }
+
+    fn clear(self) {
+        self.__set(None);
+    }
+}
+
+/// The elements a View's struct is on. More than one is an error, except during an update.
+#[derive(Clone, Copy)]
+pub struct Link(StoredValue<Rc<RefCell<Uses>>>);
+
+#[derive(Default)]
+struct Uses {
+    /// The last one is current. `false` marks one without a Host object.
+    elements: Vec<(Element, bool)>,
+    was_attached: bool,
+}
+
+impl Link {
+    pub fn create() -> Self {
+        Self(StoredValue::new(Rc::default()))
+    }
+
+    fn current(self) -> Option<(Element, bool)> {
+        self.0.try_get()?.borrow().elements.last().copied()
+    }
+
+    /// Queues an operation. Does nothing while the View is not on screen.
+    pub fn run(self, member: u32, arguments: impl FnOnce() -> WhiskerValue) {
+        if let Some((element, true)) = self.current() {
+            run_view_member(element, member, arguments());
+        }
+    }
+}
+
+/// The element of one View while its builder collects props and events.
+pub struct Placed<T> {
+    pub element: Element,
+    /// Taken by [`attach`](Self::attach).
+    class: Option<ViewClass>,
+    has_host: bool,
+    reference: Option<(ElementRef, Option<T>)>,
+}
+
+impl<T: Declared> Placed<T> {
+    pub fn create() -> Self {
+        let class = view_class::<T>();
+        let element = if class.is_some() {
+            create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
+        } else {
+            warn_missing_view(T::NAME);
+            create_element(ElementTag::View)
+        };
+        Self {
+            element,
+            has_host: class.is_some(),
+            class,
+            reference: None,
+        }
+    }
+
+    pub fn point(&mut self, reference: impl PointsAt<T>) {
+        self.reference = Some(reference.parts());
+    }
+
+    /// Gives the element its object, which is the reference's when the app passed one.
+    pub fn attach(&mut self) -> T {
+        let element = self.element;
+        let view = self
+            .reference
+            .and_then(|(_, view)| view)
+            .unwrap_or_else(<T as View>::create);
+        let link = view.link();
+        let has_host = self.has_host;
+        let was_attached = link.0.try_get().is_some_and(|uses| {
+            let mut uses = uses.borrow_mut();
+            uses.elements.push((element, has_host));
+            std::mem::replace(&mut uses.was_attached, true)
+        });
+        if was_attached {
+            view.reset();
+        }
+        on_cleanup(move || {
+            let is_current = link
+                .current()
+                .is_some_and(|(current, _)| current == element);
+            if let Some(uses) = link.0.try_get() {
+                uses.borrow_mut()
+                    .elements
+                    .retain(|(other, _)| *other != element);
+            }
+            if is_current {
+                view.clear();
+            }
+        });
+        on_mount(move || {
+            let count = link
+                .0
+                .try_get()
+                .map_or(0, |uses| uses.borrow().elements.len());
+            assert!(
+                count <= 1,
+                "one `ElementRef` points at {count} `{}` elements at once; give each its own",
+                T::NAME
+            );
+        });
+        if let Some(class) = self.class.take() {
+            let (_, object) = attach_view(view, class);
+            set_view_member(element, OBJECT, object);
+        }
+        view
+    }
+
+    /// Sends a prop now and whenever its signal changes.
+    pub fn prop<V: 'static>(
+        &self,
+        member: u32,
+        value: Signal<V>,
+        to_value: impl Fn(&V) -> WhiskerValue + 'static,
+    ) {
+        if !self.has_host {
+            return;
+        }
+        let element = self.element;
+        match value {
+            Signal::Stored(value) => {
+                set_view_member(element, member, value.with(to_value));
+            }
+            Signal::Dynamic(signal) => {
+                effect(move || set_view_member(element, member, signal.with(&to_value)));
+            }
+        }
+    }
+
+    pub fn finish(self) -> Element {
+        let element = self.element;
+        if let Some((reference, _)) = self.reference {
+            reference.__bind(element);
+            on_cleanup(move || {
+                if reference.element() == Some(element) {
+                    reference.__unbind();
+                }
+            });
+        }
+        element
+    }
+}

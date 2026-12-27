@@ -1121,3 +1121,62 @@ fn mobile_measure_batch_retains_structured_payloads_and_native_bytes() {
         WhiskerValue::Bytes(vec![1, 2, 3])
     );
 }
+
+#[test]
+fn members_of_views_come_last_with_every_prop_before_the_operations() {
+    let node = |id| NodeId::new(id).unwrap();
+    let set = |id, member, value| Operation::SetProperty {
+        node: node(id),
+        property: whisker_engine::whisker_protocol::PropertyId::view_member(member),
+        value,
+    };
+    let packet = FramePacket {
+        header: FrameHeader {
+            version: ProtocolVersion::CURRENT,
+            surface: SurfaceId::new(1).unwrap(),
+            scene_epoch: 1,
+            frame_id: 1,
+            base_revision: 0,
+            target_revision: 1,
+            viewport_epoch: 1,
+            mode: FrameMode::Snapshot,
+        },
+        operations: vec![
+            Operation::InvokeCommand {
+                node: node(1),
+                command: whisker_engine::whisker_protocol::CommandId::view_member(3),
+                arguments: WhiskerValue::Null,
+            },
+            set(1, 1, WhiskerValue::Bool(true)),
+            set(
+                2,
+                0,
+                WhiskerValue::Array(vec![WhiskerValue::Int(5), WhiskerValue::Int(1)]),
+            ),
+            set(2, 2, WhiskerValue::String("é".into())),
+        ],
+    };
+    let frame = MobileFrameOwned::new(&packet).unwrap();
+    let operations = &frame._operations;
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0].tag, OP_VIEWS);
+    // SAFETY: The payload is `payload_count` bytes that `frame` holds.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            operations[0].payload.cast::<u8>(),
+            operations[0].payload_count,
+        )
+    };
+    let mut expected = Vec::new();
+    let mut record = |node: u64, member: u32, value: &[u8]| {
+        expected.extend(node.to_le_bytes());
+        expected.extend(member.to_le_bytes());
+        expected.extend((value.len() as u32).to_le_bytes());
+        expected.extend(value);
+    };
+    record(1, 1, &[1]);
+    record(2, 0, &[5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    record(2, 2, &[2, 0, 0, 0, 0xc3, 0xa9]);
+    record(1, 3 | 1 << 31, &[]);
+    assert_eq!(bytes, expected);
+}

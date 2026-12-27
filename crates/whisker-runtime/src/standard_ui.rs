@@ -16,6 +16,8 @@ pub const VIEW_ELEMENT_NAME: &str = "whisker.ui/View";
 pub const TEXT_ELEMENT_NAME: &str = "whisker.ui/Text";
 /// Stable name for the standard scroll container.
 pub const SCROLL_VIEW_ELEMENT_NAME: &str = "whisker.ui/ScrollView";
+/// Name of the element that holds the Host object of a `#[whisker::view]`.
+pub const MODULE_VIEW_ELEMENT_NAME: &str = "whisker.ui/ModuleView";
 
 /// Stable property ID for the ScrollView's logical scroll axis.
 pub const SCROLL_ORIENTATION_PROPERTY: PropertyId =
@@ -107,6 +109,15 @@ pub fn text_element_binding() -> ElementSchema {
     schema
 }
 
+/// The members of a View are not in its schema, because its contract declares them.
+fn module_view_element_binding() -> ElementSchema {
+    element_schema(
+        MODULE_VIEW_ELEMENT_NAME,
+        ChildPolicy::None,
+        ElementMeasurement::None,
+    )
+}
+
 /// Returns the Host-independent binding for the standard scroll container.
 pub fn scroll_view_element_binding() -> ElementSchema {
     let mut schema = element_schema(
@@ -185,6 +196,7 @@ pub(crate) fn standard_element_providers() -> Vec<ElementProviderMetadata> {
         ElementProviderMetadata::builtin(ElementTag::Text, text_element_binding()),
         ElementProviderMetadata::builtin(ElementTag::ScrollView, scroll_view_element_binding())
             .with_base_style(scroll_view_base_style()),
+        ElementProviderMetadata::named(module_view_element_binding()),
     ]
 }
 
@@ -218,10 +230,11 @@ mod tests {
     fn standard_ui_is_an_ordinary_element_provider_module() {
         let definition = standard_ui_module_definition();
         assert_eq!(definition.module_name, "whisker.ui");
-        assert_eq!(definition.elements.len(), 3);
+        assert_eq!(definition.elements.len(), 4);
         assert_eq!(definition.elements[0].schema.name, VIEW_ELEMENT_NAME);
         assert_eq!(definition.elements[1].schema.name, TEXT_ELEMENT_NAME);
         assert_eq!(definition.elements[2].schema.name, SCROLL_VIEW_ELEMENT_NAME);
+        assert_eq!(definition.elements[3].schema.name, MODULE_VIEW_ELEMENT_NAME);
         assert_eq!(
             definition.elements[0].schema.child_policy,
             ChildPolicy::Elements

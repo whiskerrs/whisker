@@ -7670,15 +7670,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisker-video-web"
-version = "0.14.11"
-dependencies = [
- "wasm-bindgen-futures",
- "web-sys",
- "whisker-web",
-]
-
-[[package]]
 name = "whisker-web"
 version = "0.19.7"
 dependencies = [

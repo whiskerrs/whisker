@@ -21,9 +21,16 @@ pub fn set_module_resolver(resolve: ResolveModuleCallback) {
             data: std::ptr::null_mut(),
             check: 0,
             call: None,
+            view: 0,
         };
         if !RESOLVE.get()?(name.as_ptr(), name.len(), &mut class) {
             return None;
+        }
+        if class.view != 0 {
+            return Some(Box::leak(Box::new(ViewClass {
+                check: class.check,
+                number: class.view,
+            })));
         }
         // The runtime resolves each class once and keeps it for the process.
         Some(Box::leak(Box::new(Glue {
@@ -32,6 +39,25 @@ pub fn set_module_resolver(resolve: ResolveModuleCallback) {
             call: class.call?,
         })))
     });
+}
+
+struct ViewClass {
+    check: u64,
+    number: u32,
+}
+
+impl NativeClass for ViewClass {
+    fn check(&self) -> u64 {
+        self.check
+    }
+
+    fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+        Err(ModuleError::Unavailable)
+    }
+
+    fn view(&self) -> u32 {
+        self.number
+    }
 }
 
 struct Glue {

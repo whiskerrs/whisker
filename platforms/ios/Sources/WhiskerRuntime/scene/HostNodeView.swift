@@ -31,7 +31,11 @@ final class WhiskerNodeView: UIView {
     var contentFrame = CGRect.zero
     var paint: HostBoxPaint?
     let boxPainter = HostBoxPainter()
+    var elementType = 0
     var mountedElement: WhiskerMountedElement?
+    /// Takes the place of `mountedElement` in a `WhiskerBuiltInElements.moduleViewName`.
+    private(set) var moduleView: (ModuleView & ModuleViewMethods)?
+    private var moduleContent: UIView?
     private var defaultChildrenHost: UIView?
     private var viewContent: WhiskerContainerView?
     private var hostsChildrenInContent = false
@@ -139,8 +143,8 @@ final class WhiskerNodeView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if let mountedElement, viewContent == nil {
-            mountedElement.view.frame = contentFrame
+        if viewContent == nil {
+            (mountedElement?.view ?? moduleContent)?.frame = contentFrame
         }
         boxPresentation?.setFrame(bounds)
         updateBoxPaint()
@@ -214,6 +218,25 @@ final class WhiskerNodeView: UIView {
         if let host = mountedElement?.childrenHost() { return host }
         if let viewContent { return hostsChildrenInContent ? viewContent : self }
         return defaultChildrenHost
+    }
+
+    func placeModuleView(_ placed: ModuleView & ModuleViewMethods) {
+        let content = placed.view
+        moduleView = placed
+        moduleContent = content
+        content.frame = contentFrame
+        content.layer.zPosition = 2
+        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        content.isHidden = !whiskerVisible
+        addSubview(content)
+        setNeedsLayout()
+    }
+
+    func removeModuleView() -> (ModuleView & ModuleViewMethods)? {
+        moduleContent?.removeFromSuperview()
+        moduleContent = nil
+        defer { moduleView = nil }
+        return moduleView
     }
 
     func installMountedContent() {
@@ -390,6 +413,7 @@ final class WhiskerNodeView: UIView {
         if let mountedElement, mountedElement.childrenHost() == nil, viewContent == nil {
             mountedElement.view.isHidden = !visible
         }
+        moduleContent?.isHidden = !visible
     }
 
     var cursorPresentation: HostCursorPresentation {
@@ -726,9 +750,9 @@ final class WhiskerNodeView: UIView {
 
     /// Rounds a childless element's native content like a CSS replaced element.
     private func updateContentClipMask() {
-        guard let mountedElement else { return }
-        let contentLayer = mountedElement.view.layer
-        let childless = mountedElement.registration.childPolicy == .none
+        guard let content = mountedElement?.view ?? moduleContent else { return }
+        let contentLayer = content.layer
+        let childless = mountedElement.map { $0.registration.childPolicy == .none } ?? true
         if childless,
            let radius = boxPainter.uniformContentClipRadius(in: bounds, contentBox: contentFrame),
            radius > 0 {

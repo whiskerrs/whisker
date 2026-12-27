@@ -72,6 +72,10 @@ name = "module_handlers"
 required-features = ["test-util"]
 
 [[test]]
+name = "module_view"
+required-features = ["test-util"]
+
+[[test]]
 name = "module_shared"
 required-features = ["test-util"]
 

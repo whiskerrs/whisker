@@ -53,6 +53,12 @@ fn declarations(contract: &Contract) -> Result<String> {
         out,
         "\n/** What a module's class receives when Rust creates it. */\nexport interface ModuleContext {{}}"
     )?;
+    if contract.objects.iter().any(Object::is_view) {
+        writeln!(
+            out,
+            "\n/** What a View's class receives when Whisker places it. */\nexport interface ViewContext {{}}"
+        )?;
+    }
     for data in &contract.data {
         let name = data.name.unraw();
         match &data.kind {
@@ -76,6 +82,12 @@ fn declarations(contract: &Contract) -> Result<String> {
             "\nexport declare abstract class {} {{",
             methods.trait_name.unraw()
         )?;
+        if object.is_view() {
+            writeln!(
+                out,
+                "  /** What appears on screen. Whisker sets its size and position. */\n  abstract readonly view: HTMLElement;"
+            )?;
+        }
         for (_, method) in methods.numbered() {
             let mut parameters: Vec<_> = parameters(&method.arguments).collect();
             let mut output = typescript_type(&method.output);
@@ -90,7 +102,14 @@ fn declarations(contract: &Contract) -> Result<String> {
                 parameters.join(", "),
             )?;
         }
-        writeln!(out, "  abstract close(): void;\n  protected end(): void;")?;
+        if object.is_view() {
+            writeln!(
+                out,
+                "  /** Runs after all props of one frame. */\n  propsApplied(): void;\n  /** Runs once, when the View leaves the screen. */\n  close(): void;"
+            )?;
+        } else {
+            writeln!(out, "  abstract close(): void;\n  protected end(): void;")?;
+        }
         for (_, handler) in object.handlers() {
             writeln!(
                 out,
@@ -115,8 +134,13 @@ fn base_classes(contract: &Contract) -> Result<String> {
     for object in &contract.objects {
         writeln!(
             out,
-            "\nexport class {} extends $.ModuleObject {{",
-            object.methods.trait_name.unraw()
+            "\nexport class {} extends $.{} {{",
+            object.methods.trait_name.unraw(),
+            if object.is_view() {
+                "ModuleView"
+            } else {
+                "ModuleObject"
+            }
         )?;
         for (number, handler) in object.handlers() {
             let arguments: Vec<_> = (0..handler.arguments.len())
@@ -168,19 +192,19 @@ fn check_classes(contract: &Contract) -> Result<String> {
     for object in &contract.objects {
         let methods = &object.methods;
         let class = methods.object.unraw();
-        let parameters: Vec<_> = std::iter::once("context: whisker.ModuleContext".to_owned())
-            .chain(
-                methods
-                    .constructor()
-                    .arguments
-                    .iter()
-                    .map(|(name, ty)| match ty {
-                        Type::Data(data) => {
-                            format!("{}: whisker.{}", parameter(name), data.unraw())
-                        }
-                        ty => format!("{}: {}", parameter(name), typescript_type(ty)),
-                    }),
-            )
+        let context = if object.is_view() {
+            "ViewContext"
+        } else {
+            "ModuleContext"
+        };
+        let arguments = methods.constructor.iter().flat_map(|new| &new.arguments);
+        let parameters: Vec<_> = std::iter::once(format!("context: whisker.{context}"))
+            .chain(arguments.map(|(name, ty)| match ty {
+                Type::Data(data) => {
+                    format!("{}: whisker.{}", parameter(name), data.unraw())
+                }
+                ty => format!("{}: {}", parameter(name), typescript_type(ty)),
+            }))
             .collect();
         writeln!(out, "import type {{ {class} }} from \"./{class}.js\";")?;
         writeln!(
@@ -202,12 +226,40 @@ fn glue(contract: &Contract, crate_name: &str) -> Result<String> {
         writeln!(out, "import {{ {class} }} from \"./{class}.js\";")?;
     }
     for object in &contract.objects {
-        register(&mut out, object, crate_name)?;
+        match &object.methods.constructor {
+            Some(constructor) => register(&mut out, object, constructor, crate_name)?,
+            None => register_view(&mut out, object, crate_name)?,
+        }
     }
     Ok(out)
 }
 
-fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+    let methods = &object.methods;
+    let class = methods.object.unraw();
+    writeln!(
+        out,
+        "\n$.registerView(\"{crate_name}:{class}\", 0x{:016x}n, (context) => new {class}(context), (target, member, call) => {{\n  switch (member) {{",
+        object.check
+    )?;
+    for (number, method) in methods.numbered() {
+        writeln!(
+            out,
+            "    case {number}:\n      target.{}({});\n      return;",
+            camel_case(&method.name),
+            passed(method).collect::<Vec<_>>().join(", ")
+        )?;
+    }
+    writeln!(out, "  }}\n}});")?;
+    Ok(())
+}
+
+fn register(
+    out: &mut String,
+    object: &Object,
+    constructor: &Method,
+    crate_name: &str,
+) -> Result<()> {
     let methods = &object.methods;
     let class = methods.object.unraw();
     writeln!(
@@ -216,7 +268,7 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         object.check
     )?;
     let created: Vec<_> = std::iter::once("$.context".to_owned())
-        .chain(passed(methods.constructor()))
+        .chain(passed(constructor))
         .collect();
     writeln!(
         out,
@@ -381,8 +433,49 @@ fn typescript_type(ty: &Type) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::notes;
+    use super::super::tests::{clip, notes};
     use super::*;
+
+    #[test]
+    fn a_view_has_an_element_and_runs_members_of_a_frame() {
+        let files: BTreeMap<_, _> = render(&clip(), "whisker-clip")
+            .unwrap()
+            .into_iter()
+            .collect();
+        for (file, expected) in [
+            ("whisker.d.ts", "export interface ViewContext {}"),
+            ("whisker.d.ts", "  abstract readonly view: HTMLElement;\n"),
+            (
+                "whisker.d.ts",
+                "  abstract setSrc(src: string): void;\n  abstract setFit(fit: Fit): void;\n  abstract play(): void;\n  abstract seek(to: number, frame: number, in_: boolean): void;\n",
+            ),
+            ("whisker.d.ts", "  propsApplied(): void;\n"),
+            ("whisker.d.ts", "  protected ended(at: number): void;\n}"),
+            (
+                "whisker.js",
+                "export class ClipSpec extends $.ModuleView {\n  ended(a0) {\n",
+            ),
+            (
+                "check.d.ts",
+                "<T extends new (context: whisker.ViewContext) => whisker.ClipSpec = typeof Clip> = T;",
+            ),
+            (
+                "glue.js",
+                "n, (context) => new Clip(context), (target, member, call) => {\n  switch (member) {\n    case 3:\n      target.setSrc(call.text(1));\n      return;\n    case 4:\n      target.setFit($w.$casesFit[call.position(1)]);\n",
+            ),
+            (
+                "glue.js",
+                "      target.seek(call.f64(1), call.i32(2), call.bool(3));\n",
+            ),
+        ] {
+            assert!(
+                files[file].contains(expected),
+                "missing {expected:?} in\n{}",
+                files[file]
+            );
+        }
+        assert!(!files["whisker.d.ts"].contains("end()"));
+    }
 
     #[test]
     fn writes_the_types_an_author_implements_and_the_calls() {

@@ -36,6 +36,10 @@ pub(crate) struct Object {
 }
 
 impl Object {
+    fn is_view(&self) -> bool {
+        self.methods.constructor.is_none()
+    }
+
     fn handlers(&self) -> impl Iterator<Item = (u32, &Handler)> {
         let handlers = self.handlers.iter().flat_map(|handlers| &handlers.handlers);
         (0..).zip(handlers)
@@ -81,6 +85,7 @@ impl Gate {
 #[derive(Default)]
 struct Reader {
     modules: Vec<Ident>,
+    views: Vec<Ident>,
     methods: Vec<Methods>,
     handlers: Vec<Handlers>,
     data: Vec<Data>,
@@ -155,6 +160,7 @@ impl Reader {
     fn annotated(&mut self, item: &Item, name: &str, attribute: &Attribute) -> syn::Result<()> {
         match (name, item) {
             ("module", Item::Struct(item)) => self.modules.push(syntax::parse_module(item)?),
+            ("view", Item::Struct(item)) => self.views.push(syntax::parse_view(item)?.name),
             ("data", item) => self.data.push(syntax::parse_data(item)?),
             ("methods", Item::Trait(item)) => {
                 let object = attribute.parse_args()?;
@@ -168,12 +174,12 @@ impl Reader {
     }
 
     fn finish(self) -> Result<Option<Contract>> {
-        if self.modules.is_empty() && self.methods.is_empty() {
+        if self.modules.is_empty() && self.views.is_empty() && self.methods.is_empty() {
             return Ok(None);
         }
+        let declared: Vec<Ident> = self.modules.iter().chain(&self.views).cloned().collect();
         let mut names = std::collections::BTreeSet::new();
-        for name in self
-            .modules
+        for name in declared
             .iter()
             .chain(self.data.iter().map(|data| &data.name))
         {
@@ -188,11 +194,18 @@ impl Reader {
             .map(|data| (data.name.unraw().to_string(), data.clone()))
             .collect();
         let mut objects = Vec::new();
-        for name in &self.modules {
-            let mut declared = self.methods.iter().filter(|m| m.object == *name);
-            let (Some(methods), None) = (declared.next(), declared.next()) else {
+        for name in &declared {
+            let mut traits = self.methods.iter().filter(|m| m.object == *name);
+            let (Some(methods), None) = (traits.next(), traits.next()) else {
                 bail!("`{name}` needs exactly one trait with `#[whisker::methods({name})]`");
             };
+            match (self.views.contains(name), &methods.constructor) {
+                (false, None) => bail!("`{name}`: objects without `new` are not implemented yet"),
+                (true, Some(_)) => {
+                    bail!("`{name}` is a View, which `render!` creates, so it has no `new`")
+                }
+                _ => {}
+            }
             let mut handlers = self.handlers.iter().filter(|h| h.object == *name);
             let handlers = match (handlers.next(), handlers.next()) {
                 (handlers, None) => handlers,
@@ -201,7 +214,12 @@ impl Reader {
             let check = syntax::object_check(methods, handlers, &by_name)
                 .map_err(|message| anyhow!(message))
                 .with_context(|| format!("in `{name}`"))?;
-            for (argument, ty) in methods.methods.iter().flat_map(|method| &method.arguments) {
+            for (argument, ty) in methods
+                .constructor
+                .iter()
+                .chain(&methods.methods)
+                .flat_map(|method| &method.arguments)
+            {
                 let is_struct = matches!(ty, Type::Data(data)
                     if matches!(by_name[&data.unraw().to_string()].kind, DataKind::Struct(_)));
                 ensure!(
@@ -218,20 +236,20 @@ impl Reader {
         if let Some(methods) = self
             .methods
             .iter()
-            .find(|methods| !self.modules.contains(&methods.object))
+            .find(|methods| !declared.contains(&methods.object))
         {
             bail!(
-                "`#[whisker::methods({0})]` needs a struct `{0}` with `#[whisker::module]`",
+                "`#[whisker::methods({0})]` needs a struct `{0}` with `#[whisker::module]` or `#[whisker::view]`",
                 methods.object
             );
         }
         if let Some(handlers) = self
             .handlers
             .iter()
-            .find(|handlers| !self.modules.contains(&handlers.object))
+            .find(|handlers| !declared.contains(&handlers.object))
         {
             bail!(
-                "the handlers of `{0}` need a struct `{0}` with `#[whisker::module]`",
+                "the handlers of `{0}` need a struct `{0}` with `#[whisker::module]` or `#[whisker::view]`",
                 handlers.object
             );
         }
@@ -263,7 +281,7 @@ fn attributes(item: &Item) -> &[Attribute] {
     }
 }
 
-const ANNOTATIONS: [&str; 4] = ["module", "methods", "handlers", "data"];
+const ANNOTATIONS: [&str; 5] = ["module", "view", "methods", "handlers", "data"];
 
 /// Matches `#[whisker::name]`. An imported `#[name]` could be another crate's macro.
 fn annotation(attributes: &[Attribute]) -> Option<(String, &Attribute)> {
@@ -456,6 +474,21 @@ mod tests {
         #[whisker::data] struct Author { r#class: String, known: Option<bool> }
     ";
 
+    pub(super) fn clip() -> Contract {
+        let source = "
+            #[whisker::view] pub struct Clip { on_ended: EventCallback<f64> }
+            #[whisker::methods(Clip)] trait ClipSpec {
+                #[prop] fn set_src(&self, src: &str);
+                #[prop(default = Fit::Cover)] fn set_fit(&self, fit: Fit);
+                fn play(&self);
+                fn seek(&self, to: f32, frame: i32, r#in: bool);
+            }
+            #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
+            #[whisker::data] enum Fit { Cover, Contain }
+        ";
+        read(&[("lib.rs", source)]).unwrap().unwrap()
+    }
+
     pub(super) fn notes() -> Contract {
         read(&[("lib.rs", NOTES)]).unwrap().unwrap()
     }
@@ -509,6 +542,14 @@ mod tests {
                  }"
                 .to_owned(),
                 "`two` is a struct",
+            ),
+            (
+                format!("{one} #[whisker::methods(One)] trait S {{ fn a(&self); }}"),
+                "objects without `new`",
+            ),
+            (
+                format!("#[whisker::view] struct One {{}} {methods}"),
+                "so it has no `new`",
             ),
             (format!("any! {{ {one} }}"), "inside a macro call"),
             (

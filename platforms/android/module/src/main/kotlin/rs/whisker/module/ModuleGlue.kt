@@ -1,16 +1,29 @@
 package rs.whisker.module
 
+import android.content.Context
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import rs.whisker.runtime.WhiskerApplication
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** The generated glue of one class. Read by `whisker_module_android.c`. */
 public class ModuleClass internal constructor(
     @JvmField internal val check: Long,
-    @JvmField internal val glue: Class<*>,
+    @JvmField internal val glue: Class<*>?,
     @JvmField internal val methods: Array<out String>,
+    /** The number of a View's class, or 0. */
+    @JvmField internal val view: Int = 0,
 )
+
+/** The generated glue of one View. */
+public interface ViewGlue {
+    public fun create(context: ViewContext): ModuleView
+
+    /** Sets a prop or runs an operation by its number. */
+    public fun run(target: ModuleView, member: Int, arguments: ModuleReader)
+}
 
 /** Used by generated code. Not an API for module authors. */
 public object ModuleGlue {
@@ -35,6 +48,77 @@ public object ModuleGlue {
         synchronized(classes) { classes[name] = ModuleClass(check, glue, methods) }
     }
 
+    private val views = ArrayList<ViewGlue>()
+
+    @JvmStatic
+    public fun registerView(name: String, check: Long, glue: ViewGlue) {
+        synchronized(classes) {
+            views.add(glue)
+            classes[name] = ModuleClass(check, null, emptyArray(), views.size)
+        }
+    }
+
+    /** Where [applyViews] finds the View of a node and puts a new one. */
+    public interface ViewNodes {
+        public val context: Context
+
+        public fun find(node: Long): ModuleView?
+
+        public fun place(node: Long, created: ModuleView)
+    }
+
+    /** Applies the `OP_VIEWS` of a frame, whose format `mobile.rs` describes. */
+    @JvmStatic
+    public fun applyViews(frame: ByteArray, nodes: ViewNodes): Unit = orCrash {
+        val reader = ModuleReader(frame)
+        val changed = ArrayList<ModuleView>()
+        var hasAppliedProps = false
+        while (reader.hasMore) {
+            val node = reader.integer()
+            val member = reader.position()
+            val end = reader.position().let { reader.offset + it }
+            if (member < 0 && !hasAppliedProps) {
+                hasAppliedProps = true
+                finishProps(changed)
+            }
+            val target = if (member == 0) createView(node, reader, nodes) else nodes.find(node)
+            if (target != null) {
+                if (member > 0) target.glue.run(target, member, reader)
+                if (member < 0) target.glue.run(target, member and Int.MAX_VALUE, reader)
+                if (member >= 0 && !target.hasNewProps) {
+                    target.hasNewProps = true
+                    changed.add(target)
+                }
+            }
+            reader.offset = end
+        }
+        if (!hasAppliedProps) finishProps(changed)
+    }
+
+    private fun finishProps(changed: List<ModuleView>) {
+        for (view in changed) {
+            view.hasNewProps = false
+            view.propsApplied()
+        }
+    }
+
+    private fun createView(node: Long, reader: ModuleReader, nodes: ViewNodes): ModuleView? {
+        val id = reader.integer()
+        val glue = synchronized(classes) { views.getOrNull(reader.integer().toInt() - 1) } ?: return null
+        val created = glue.create(ViewContext(nodes.context))
+        created.glue = glue
+        created.connect(id)
+        nodes.place(node, created)
+        return created
+    }
+
+    /** Ends a View whose node is gone. */
+    @JvmStatic
+    public fun closeView(view: ModuleView) {
+        view.ended = true
+        orCrash { view.close() }
+    }
+
     @JvmStatic
     @JvmName("resolve")
     internal fun resolve(name: String): ModuleClass? = synchronized(classes) { classes[name] }
@@ -49,11 +133,7 @@ public object ModuleGlue {
         }
         objects[slot] = created
         ids[slot] = id
-        synchronized(created.waiting) {
-            for ((handler, arguments) in created.waiting) arguments.send(id, handler)
-            created.waiting.clear()
-            created.id = id
-        }
+        created.connect(id)
     }
 
     /** The number that ends the object instead of calling a handler. */
@@ -61,7 +141,8 @@ public object ModuleGlue {
 
     /** Calls a handler of the Rust object by its number, from any thread. */
     @JvmStatic
-    public fun notify(from: ModuleObject, handler: Int, arguments: ModuleWriter) {
+    public fun notify(from: ModuleInstance, handler: Int, arguments: ModuleWriter) {
+        if (from.ended) return
         if (from.id == 0L) {
             synchronized(from.waiting) {
                 if (from.id == 0L) {
@@ -177,6 +258,35 @@ public object ModuleGlue {
         // `OutOfMemoryError` and the like leave the process in an unknown state.
         is Error -> crash(thrown)
         else -> byteArrayOf(2) + thrown.toString().toByteArray()
+    }
+}
+
+/** Reads the props and operations of Views. Used by generated code. */
+public class ModuleReader internal constructor(private val bytes: ByteArray) {
+    private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+    internal var offset: Int
+        get() = buffer.position()
+        set(value) {
+            buffer.position(value)
+        }
+
+    internal val hasMore: Boolean
+        get() = buffer.hasRemaining()
+
+    public fun bool(): Boolean = buffer.get() != 0.toByte()
+
+    internal fun position(): Int = buffer.getInt()
+
+    public fun integer(): Long = buffer.getLong()
+
+    public fun number(): Double = buffer.getDouble()
+
+    public fun text(): String {
+        val length = position()
+        val start = offset
+        offset = start + length
+        return String(bytes, start, length, Charsets.UTF_8)
     }
 }
 

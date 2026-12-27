@@ -160,7 +160,10 @@ impl WebElementFactory {
 pub(crate) fn isolates_element_failures(name: &str) -> bool {
     !matches!(
         name,
-        "whisker.ui/View" | "whisker.ui/Text" | "whisker.ui/ScrollView"
+        "whisker.ui/View"
+            | "whisker.ui/Text"
+            | "whisker.ui/ScrollView"
+            | whisker::runtime::MODULE_VIEW_ELEMENT_NAME
     )
 }
 
@@ -531,6 +534,11 @@ impl WhiskerModule for BuiltInElementModule {
         WebModuleDefinition::new()
             .name("whisker.ui")
             .view(WebViewDefinition::new("whisker.ui/View", div, Clone::clone))
+            .view(WebViewDefinition::new(
+                whisker::runtime::MODULE_VIEW_ELEMENT_NAME,
+                div,
+                Clone::clone,
+            ))
             .view(crate::text_element::definition())
             .view(
                 WebViewDefinition::new("whisker.ui/ScrollView", div, Clone::clone)
@@ -605,7 +613,7 @@ mod element_registry_tests {
     #[test]
     fn built_in_and_package_modules_use_the_same_dom_binding_path() {
         let built_ins = BuiltInElementModule::definition();
-        assert_eq!(built_ins.factories().len(), 3);
+        assert_eq!(built_ins.factories().len(), 4);
         let modules = built_ins.view(WebElementFactory::new("whisker.test/Badge", "span"));
         let elements = ElementRegistry::standard_builder()
             .register_provider(whisker::ElementProviderMetadata::named(ElementSchema {

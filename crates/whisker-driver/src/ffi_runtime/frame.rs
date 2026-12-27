@@ -154,6 +154,7 @@ pub(super) struct MobileFrameOwned {
     _transforms: Vec<Box<[f32; 16]>>,
     _values: Vec<Box<WhiskerValueRaw>>,
     _strings: Vec<Box<[u8]>>,
+    _views: Vec<u8>,
     pub(super) _operations: Vec<MobileOperation>,
 }
 
@@ -215,6 +216,43 @@ const fn mobile_cursor_keyword(keyword: whisker_engine::whisker_protocol::Cursor
     }
 }
 
+/// Marks a record of [`OP_VIEWS`] as an operation.
+const VIEW_OPERATION: u32 = 1 << 31;
+
+fn push_view_member(
+    into: &mut Vec<u8>,
+    node: whisker_engine::whisker_protocol::NodeId,
+    member: u32,
+    value: &WhiskerValue,
+) {
+    into.extend(node.get().to_le_bytes());
+    into.extend(member.to_le_bytes());
+    let length = into.len();
+    into.extend([0; 4]);
+    push_view_value(into, value);
+    let count = (into.len() - length - 4) as u32;
+    into[length..length + 4].copy_from_slice(&count.to_le_bytes());
+}
+
+fn push_view_value(into: &mut Vec<u8>, value: &WhiskerValue) {
+    match value {
+        WhiskerValue::Bool(value) => into.push(u8::from(*value)),
+        WhiskerValue::Int(value) => into.extend(value.to_le_bytes()),
+        WhiskerValue::Float(value) => into.extend(value.to_le_bytes()),
+        WhiskerValue::String(value) => {
+            into.extend((value.len() as u32).to_le_bytes());
+            into.extend(value.as_bytes());
+        }
+        WhiskerValue::Array(values) => {
+            for value in values {
+                push_view_value(into, value);
+            }
+        }
+        // No arguments. A contract has no other types.
+        _ => {}
+    }
+}
+
 impl MobileFrameOwned {
     pub(super) fn new(packet: &FramePacket) -> Result<Self, MobileFrameError> {
         let mut arena = RawValueArena::default();
@@ -241,6 +279,8 @@ impl MobileFrameOwned {
         let mut values = Vec::<Box<WhiskerValueRaw>>::new();
         let mut strings = Vec::new();
         let mut operations = Vec::with_capacity(packet.operations.len() * 2);
+        let mut views = Vec::new();
+        let mut view_operations = Vec::new();
         for operation in &packet.operations {
             let mut raw = empty_mobile_operation();
             match operation {
@@ -714,6 +754,10 @@ impl MobileFrameOwned {
                     property,
                     value,
                 } => {
+                    if let Some(member) = property.as_view_member() {
+                        push_view_member(&mut views, *node, member, value);
+                        continue;
+                    }
                     raw.tag = OP_PROPERTY;
                     raw.node = node.get();
                     raw.member = property.get();
@@ -763,6 +807,11 @@ impl MobileFrameOwned {
                     command,
                     arguments,
                 } => {
+                    if let Some(member) = command.as_view_member() {
+                        let member = member | VIEW_OPERATION;
+                        push_view_member(&mut view_operations, *node, member, arguments);
+                        continue;
+                    }
                     raw.tag = OP_COMMAND;
                     raw.node = node.get();
                     raw.member = command.get();
@@ -772,6 +821,15 @@ impl MobileFrameOwned {
                 }
             }
             operations.push(raw);
+        }
+        views.append(&mut view_operations);
+        if !views.is_empty() {
+            operations.push(MobileOperation {
+                tag: OP_VIEWS,
+                payload: views.as_ptr().cast(),
+                payload_count: views.len(),
+                ..empty_mobile_operation()
+            });
         }
         let value = MobileFrame {
             abi_major: MOBILE_ABI_MAJOR,
@@ -817,6 +875,7 @@ impl MobileFrameOwned {
             _transforms: transforms,
             _values: values,
             _strings: strings,
+            _views: views,
             _operations: operations,
         })
     }

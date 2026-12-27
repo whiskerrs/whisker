@@ -4,9 +4,13 @@ import android.content.Context
 import android.os.Build
 import android.graphics.RectF
 import android.util.Log
+import android.util.LongSparseArray
 import android.view.View
 import android.view.ViewGroup
 import java.util.ArrayDeque
+import rs.whisker.module.ModuleGlue
+import rs.whisker.module.ModuleView
+import rs.whisker.runtime.WhiskerBuiltInElements
 import rs.whisker.runtime.WhiskerChildPolicy
 import rs.whisker.runtime.WhiskerContainerView
 import rs.whisker.runtime.WhiskerScrollContainerView
@@ -74,6 +78,7 @@ internal data class HostSceneOperation(
     val text: String?,
     val names: Array<String>?,
     val value: WhiskerValue?,
+    val views: ByteArray? = null,
     var paragraph: WhiskerParagraph? = null,
 )
 
@@ -189,7 +194,7 @@ internal class HostScene(
         pointerCaptures.values.forEach { nodeId ->
             nodes[nodeId]?.parent?.requestDisallowInterceptTouchEvent(false)
         }
-        nodes.values.toList().forEach(::releasePresentation)
+        nodes.entries.toList().forEach { (id, node) -> releasePresentation(id, node) }
         nodes.clear()
         topology.clear()
         pointerCaptures.clear()
@@ -209,7 +214,7 @@ internal class HostScene(
         val elementTypes = if (stagedSnapshot) {
             HashMap()
         } else {
-            HashMap(nodes.mapValues { it.value.mountedElement!!.registration.elementType })
+            HashMap(nodes.mapValues { it.value.elementType })
         }
         for (operation in stagedOperations) when (operation.tag) {
             OP_CREATE -> {
@@ -319,6 +324,7 @@ internal class HostScene(
                 operation.node !in stagedTopology || operation.value !is rs.whisker.runtime.WhiskerValue.Map
             ) return false
             OP_BACKGROUND_LAYERS -> if (!validBackgroundLayers(operation, elementTypes.keys, rasterResources)) return false
+            OP_VIEWS -> if (operation.views == null) return false
             else -> return false
         }
         return true
@@ -368,6 +374,11 @@ internal class HostScene(
                 val registration = requireNotNull(
                     elements.registration(operation.member),
                 )
+                val node = HostNode(context, registration.name, root as? WhiskerView)
+                node.elementType = operation.member
+                nodes[id] = node
+                check(topology.add(id))
+                if (registration.name == WhiskerBuiltInElements.MODULE_VIEW) return
                 val eventSink: rs.whisker.runtime.WhiskerElementEventSink = { event, detail ->
                     emitElementEvent(id, event.name, detail)
                 }
@@ -376,7 +387,6 @@ internal class HostScene(
                 } ?: requireNotNull(
                     elements.mount(operation.member, context, eventSink),
                 )
-                val node = HostNode(context, registration.name, root as? WhiskerView)
                 node.mountedElement = mounted
                 (mounted.view as? WhiskerScrollContainerView)
                     ?.installWhiskerPresentationSink { x, y -> updateScrollOffset(id, x, y) }
@@ -387,8 +397,6 @@ internal class HostScene(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     ),
                 )
-                nodes[id] = node
-                check(topology.add(id))
             }
             OP_DELETE -> deleteNode(id)
             OP_INSERT -> {
@@ -438,6 +446,7 @@ internal class HostScene(
             OP_HIT_TEST -> (nodes[id] ?: return).setHitTestBehavior(operation.integer)
             OP_COMMAND -> (nodes[id] ?: return).mountedElement
                 ?.invokeCommand(operation.member, requireNotNull(operation.value))
+            OP_VIEWS -> ModuleGlue.applyViews(requireNotNull(operation.views), viewNodes)
             OP_BACKGROUND_LAYERS -> applyBackgroundLayers(nodes[id] ?: return, operation)
             OP_BOX_SHADOWS -> applyBoxShadows(nodes[id] ?: return, operation)
             OP_CLIP_PATH -> applyClipPath(nodes[id] ?: return, operation)
@@ -587,7 +596,7 @@ internal class HostScene(
         reapplyNativePointerInterception()
         removedNodes.asReversed().forEach { child ->
             removeScrollOffset(child)
-            nodes.remove(child)?.let(::releasePresentation)
+            nodes.remove(child)?.let { releasePresentation(child, it) }
         }
     }
 
@@ -602,8 +611,12 @@ internal class HostScene(
         }
     }
 
-    private fun releasePresentation(node: HostNode) {
+    private fun releasePresentation(id: Long, node: HostNode) {
         (node.parent as? ViewGroup)?.removeView(node)
+        node.removeModuleView()?.let {
+            moduleViews.remove(id)
+            ModuleGlue.closeView(it)
+        }
         val mounted = node.mountedElement ?: return
         (mounted.view.parent as? ViewGroup)?.removeView(mounted.view)
         node.mountedElement = null
@@ -639,16 +652,36 @@ internal class HostScene(
             width = (node.geometry.width * density).roundToInt().coerceAtLeast(0)
             height = (node.geometry.height * density).roundToInt().coerceAtLeast(0)
         }
-        node.mountedElement?.view?.let { content ->
-            content.x = node.geometry.contentX * density
-            content.y = node.geometry.contentY * density
-            content.layoutParams = (content.layoutParams ?: ViewGroup.LayoutParams(0, 0)).apply {
-                width = (node.geometry.contentWidth * density).roundToInt().coerceAtLeast(0)
-                height = (node.geometry.contentHeight * density).roundToInt().coerceAtLeast(0)
-            }
-        }
+        layoutContent(node)
         node.paint?.let { applyPaint(node, it) }
         refreshClipPath(node)
+    }
+
+    private fun layoutContent(node: HostNode) {
+        val content = node.content ?: return
+        val density = root.resources.displayMetrics.density
+        content.x = node.geometry.contentX * density
+        content.y = node.geometry.contentY * density
+        content.layoutParams = (content.layoutParams ?: ViewGroup.LayoutParams(0, 0)).apply {
+            width = (node.geometry.contentWidth * density).roundToInt().coerceAtLeast(0)
+            height = (node.geometry.contentHeight * density).roundToInt().coerceAtLeast(0)
+        }
+    }
+
+    /** Finds a View without boxing its number, which `nodes` does. */
+    private val moduleViews = LongSparseArray<ModuleView>()
+
+    private val viewNodes = object : ModuleGlue.ViewNodes {
+        override val context: Context get() = this@HostScene.context
+
+        override fun find(node: Long): ModuleView? = moduleViews.get(node)
+
+        override fun place(node: Long, created: ModuleView) {
+            val host = checkNotNull(nodes[node]) { "a View without a node" }
+            host.placeModuleView(created)
+            moduleViews.put(node, created)
+            layoutContent(host)
+        }
     }
 
     private fun applyText(

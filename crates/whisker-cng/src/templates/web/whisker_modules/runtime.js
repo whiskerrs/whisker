@@ -17,8 +17,7 @@ export const context = Object.freeze({});
 // The number that ends an object instead of calling a handler.
 const END = 0xffffffff;
 
-/** The base of the classes generated for a `#[whisker::module]`. */
-export class ModuleObject {
+class ModuleInstance {
   // The two words of the id, once Rust knows the object.
   #id;
   // The calls of handlers before that.
@@ -34,24 +33,47 @@ export class ModuleObject {
 
   static notify(object, handler, bytes) {
     if (object.#id) notifyRust(...object.#id, handler, bytes);
-    else object.#waiting.push([handler, bytes]);
+    else object.#waiting?.push([handler, bytes]);
   }
 
-  end() {
-    ModuleObject.notify(this, END, new Uint8Array());
+  /** Handlers do nothing from then on. */
+  static detach(object) {
+    if (#id in object) object.#id = undefined;
   }
+}
+
+/** The base of the classes generated for a `#[whisker::module]`. */
+export class ModuleObject extends ModuleInstance {
+  end() {
+    ModuleInstance.notify(this, END, new Uint8Array());
+  }
+}
+
+/** The base of the classes generated for a `#[whisker::view]`. */
+export class ModuleView extends ModuleInstance {
+  propsApplied() {}
+
+  close() {}
 }
 
 /** Calls a handler of the Rust object by its number. */
 export function notify(object, handler, write) {
   const writer = new Writer();
   write(writer);
-  ModuleObject.notify(object, handler, writer.finish());
+  ModuleInstance.notify(object, handler, writer.finish());
 }
 
 /** `run(method, call)` runs one method by its number and returns its answer. */
 export function register(name, check, run) {
   classes.push({ name, check, run });
+}
+
+/**
+ * `create(context)` makes the object of a View, and `run(target, member, call)` sets a prop or
+ * runs an operation by its number.
+ */
+export function registerView(name, check, create, run) {
+  classes.push({ name, check, create, run });
 }
 
 /** The arguments of one call, two 32-bit words each. Argument 0 is the object. */
@@ -90,7 +112,7 @@ class Call {
 
   attach(created) {
     objects[this.slot] = { host: created, running: 0, ended: false };
-    ModuleObject.attach(created, this.slot, view.getUint32(this.at + 4, true));
+    ModuleInstance.attach(created, this.slot, view.getUint32(this.at + 4, true));
   }
 
   object() {
@@ -224,5 +246,20 @@ globalThis.__whisker_modules = {
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,
   call: (index, method, start) => classes[index].run(method, new Call(start)),
+  isView: (index) => classes[index].create !== undefined,
+  createView(index, low, high, parent) {
+    const target = classes[index].create(context);
+    ModuleInstance.attach(target, low, high);
+    Object.assign(target.view.style, { width: "100%", height: "100%", boxSizing: "border-box" });
+    parent.append(target.view);
+    return target;
+  },
+  runView: (index, target, member, start) => classes[index].run(target, member, new Call(start)),
+  propsApplied: (target) => target.propsApplied(),
+  closeView(target) {
+    ModuleInstance.detach(target);
+    target.view.remove();
+    target.close();
+  },
   describe: (error) => String(error),
 };

@@ -1713,6 +1713,7 @@ impl RuntimeInstance {
                 reactive::flush_mounts();
                 surface
                     .finish_mutation_batch()
+                    .and_then(|()| surface.send_view_operations())
                     .map_err(RuntimeDriveError::Binding)?;
                 let reactive_end = now_if(start.is_some());
                 surface

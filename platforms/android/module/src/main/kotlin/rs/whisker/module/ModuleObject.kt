@@ -2,6 +2,7 @@ package rs.whisker.module
 
 import android.app.Activity
 import android.content.Context
+import android.view.View
 import rs.whisker.runtime.WhiskerAppContext
 
 /** What a module's class receives when Rust creates it. */
@@ -11,9 +12,23 @@ public class ModuleContext(public val applicationContext: Context) {
         get() = WhiskerAppContext.shared.currentActivity
 }
 
-/** The base of every class generated for a `#[whisker::module]`. */
-public abstract class ModuleObject {
-    internal var running = 0
+/** What a View's class receives when Whisker places it. */
+public class ViewContext(
+    /** The Context of the screen, for creating Android views. */
+    public val context: Context,
+) {
+    public val applicationContext: Context
+        get() = context.applicationContext
+
+    /** The Activity of the frontmost Whisker view, or `null` when there is none. */
+    public val currentActivity: Activity?
+        get() = WhiskerAppContext.shared.currentActivity
+}
+
+/** What Whisker keeps for each object a class of a module implements. */
+public abstract class ModuleInstance internal constructor() {
+    /** Handlers do nothing from then on. */
+    @Volatile
     internal var ended = false
 
     /** 0 until Rust knows the object. */
@@ -22,6 +37,34 @@ public abstract class ModuleObject {
 
     /** What the handlers were called with before that. Also the lock for connecting the object. */
     internal val waiting = ArrayList<Pair<Int, ModuleWriter>>(0)
+
+    internal fun connect(id: Long) {
+        synchronized(waiting) {
+            for ((handler, arguments) in waiting) arguments.send(id, handler)
+            waiting.clear()
+            this.id = id
+        }
+    }
+}
+
+/** The base of every class generated for a `#[whisker::view]`. */
+public abstract class ModuleView : ModuleInstance() {
+    /** What appears on screen. Whisker sets its size and position. */
+    public abstract val view: View
+
+    internal lateinit var glue: ViewGlue
+    internal var hasNewProps = false
+
+    /** Runs after all props of one frame. */
+    public open fun propsApplied() {}
+
+    /** Releases what the object holds. Runs once, when the View leaves the screen. */
+    public open fun close() {}
+}
+
+/** The base of every class generated for a `#[whisker::module]`. */
+public abstract class ModuleObject : ModuleInstance() {
+    internal var running = 0
 
     /**
      * Releases what the object holds. Runs once, whichever side ends the object,

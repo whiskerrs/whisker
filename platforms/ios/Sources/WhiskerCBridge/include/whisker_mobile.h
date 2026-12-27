@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 33
+#define WHISKER_MOBILE_ABI_MINOR 34
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -171,6 +171,16 @@
 #define WHISKER_OP_TEXT_STYLE 27
 
 #define WHISKER_OP_ACCESSIBILITY 28
+
+/**
+ * Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
+ * each operation of a `#[whisker::view]`, in the order they apply.
+ *
+ * A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
+ * the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
+ * a text four for its length plus its UTF-8 bytes. Everything is little-endian and packed.
+ */
+#define WHISKER_OP_VIEWS 29
 
 #define WHISKER_IMAGE_RENDERING_AUTO 0
 
@@ -631,6 +641,10 @@ typedef struct WhiskerMobileModuleClass {
                const struct WhiskerMobileModuleArgument*,
                size_t,
                struct WhiskerMobileModuleAnswer*);
+  /**
+   * The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+   */
+  uint32_t view;
 } WhiskerMobileModuleClass;
 
 /**

@@ -2,7 +2,15 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::*;
+use crate::scene::frame_sink::DomFrameSink;
+use crate::{WebResourceStore, built_in_element_factories};
 use whisker::__module as module_object;
+use whisker::ElementRegistry;
+use whisker_engine::FrameSink;
+use whisker_protocol::{
+    FrameHeader, FrameMode, FramePacket, LayoutGeometry, LayoutRect, NodeId, Operation,
+    ProtocolVersion, SurfaceId,
+};
 
 const RUNTIME: &str =
     include_str!("../../../../crates/whisker-cng/src/templates/web/whisker_modules/runtime.js");
@@ -23,6 +31,15 @@ async fn load() {
           }}
           close() {{ events.push('closed'); }}
         }}
+        class Clip extends ModuleView {{
+          view = document.createElement('video');
+          propsApplied() {{ events.push(`applied ${{this.view.offsetWidth}}`); }}
+          close() {{ events.push(`close ${{this.view.isConnected}}`); }}
+        }}
+        registerView('web:Clip', 1n, () => new Clip(), (target, member, call) => {{
+          if (member === 1) events.push(`src ${{call.text(1)}}`);
+          else events.push(`seek ${{call.f64(1)}} ${{call.bool(2)}}`);
+        }});
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
           switch (method) {{
             case 9: {{
@@ -253,4 +270,114 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(steps().last(), Some(&5));
         assert_eq!(events(), "closed");
     });
+}
+
+#[wasm_bindgen_test]
+async fn views_receive_every_prop_before_the_operations() {
+    load().await;
+    let find = |name| JsClass(with_modules(|modules| modules.find(name)).unwrap());
+    let (echo, clip) = (find("web:Echo"), find("web:Clip"));
+    assert_eq!(echo.view(), 0);
+    let events = || echo.call(8, &[]).unwrap().text.unwrap();
+    events();
+
+    let document = web_sys::window().unwrap().document().unwrap();
+    let root = document.create_element("div").unwrap();
+    document.body().unwrap().append_child(&root).unwrap();
+    let registrations = ElementRegistry::standard().registrations().to_vec();
+    let element_type = registrations
+        .iter()
+        .find(|element| element.name == whisker::runtime::MODULE_VIEW_ELEMENT_NAME)
+        .unwrap()
+        .element_type;
+    let surface = SurfaceId::new(1).unwrap();
+    let mut sink = DomFrameSink::new_with_resources(
+        document,
+        root.clone(),
+        surface,
+        &registrations,
+        &built_in_element_factories(),
+        WebResourceStore::new(),
+        crate::capabilities::detect_host_capabilities(),
+    )
+    .unwrap();
+    let mut revision = 0_u64;
+    let mut present = |mode, operations| {
+        revision += 1;
+        let (scene_epoch, base_revision) = match mode {
+            FrameMode::Snapshot => (revision as u32, 0),
+            FrameMode::Delta => (1, revision - 1),
+        };
+        let header = FrameHeader {
+            version: ProtocolVersion::CURRENT,
+            surface,
+            scene_epoch,
+            frame_id: revision,
+            base_revision,
+            target_revision: revision,
+            viewport_epoch: 1,
+            mode,
+        };
+        sink.present(&FramePacket { header, operations }).unwrap();
+    };
+    let node = NodeId::new(1).unwrap();
+    let set = |member, value| Operation::SetProperty {
+        node,
+        property: whisker_protocol::PropertyId::view_member(member),
+        value,
+    };
+    let seek = |to| Operation::InvokeCommand {
+        node,
+        command: whisker_protocol::CommandId::view_member(2),
+        arguments: WhiskerValue::Array(vec![WhiskerValue::Float(to), WhiskerValue::Bool(true)]),
+    };
+    let object = [1 << 32 | 60, i64::from(clip.view())].map(WhiskerValue::Int);
+    let create = || {
+        vec![
+            Operation::CreateNode { node, element_type },
+            seek(1.5),
+            set(0, WhiskerValue::Array(object.to_vec())),
+            set(1, WhiskerValue::String("é".into())),
+            Operation::SetLayout {
+                node,
+                geometry: LayoutGeometry {
+                    border_box: LayoutRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 40.0,
+                        height: 10.0,
+                    },
+                    content_box: LayoutRect {
+                        x: 4.0,
+                        y: 2.0,
+                        width: 32.0,
+                        height: 6.0,
+                    },
+                },
+            },
+        ]
+    };
+    present(FrameMode::Snapshot, create());
+    assert_eq!(events(), "src é,applied 32,seek 1.5 true");
+    let shadow = root.shadow_root().unwrap();
+    let videos = || shadow.query_selector_all("video").unwrap().length();
+    let video = shadow.query_selector("video").unwrap().unwrap();
+    let (inner, outer) = (
+        video.get_bounding_client_rect(),
+        video.parent_element().unwrap().get_bounding_client_rect(),
+    );
+    assert_eq!(
+        (inner.top() - outer.top(), inner.height()),
+        (2.0, 6.0),
+        "it fills the content box"
+    );
+
+    present(FrameMode::Delta, vec![seek(2.0)]);
+    assert_eq!(events(), "seek 2 true");
+    present(FrameMode::Snapshot, create());
+    assert_eq!(events(), "close false,src é,applied 32,seek 1.5 true");
+    assert_eq!(videos(), 1);
+    drop(sink);
+    assert_eq!(events(), "close false");
+    root.remove();
 }

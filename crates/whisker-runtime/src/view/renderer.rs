@@ -307,6 +307,15 @@ pub trait DynRenderer {
         None
     }
 
+    /// Sets a prop of a `#[whisker::view]` by its number.
+    fn set_view_member(&self, _handle: Element, _member: u32, _value: WhiskerValue) {}
+
+    /// Queues an operation of a `#[whisker::view]` until the props set by the same work are in
+    /// the next frame. Returns whether the queue was empty.
+    fn run_view_member(&self, _handle: Element, _member: u32, _value: WhiskerValue) -> bool {
+        false
+    }
+
     fn set_root(&self, root: Element);
     fn flush(&self);
 }
@@ -1168,6 +1177,25 @@ pub fn try_invoke_element_command(
         |renderer| renderer.invoke_element_command(handle, command, parameters),
         None,
     )
+}
+
+#[doc(hidden)]
+pub fn set_view_member(handle: Element, member: u32, value: WhiskerValue) {
+    with_renderer(
+        |renderer| renderer.set_view_member(handle, member, value),
+        (),
+    );
+}
+
+#[doc(hidden)]
+pub fn run_view_member(handle: Element, member: u32, value: WhiskerValue) {
+    let is_first = with_renderer(
+        |renderer| renderer.run_view_member(handle, member, value),
+        false,
+    );
+    if is_first {
+        crate::runtime_wake::wake_runtime();
+    }
 }
 
 /// Dispatch a reported event through the installed renderer's

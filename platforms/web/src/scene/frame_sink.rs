@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+use whisker::__module::OBJECT;
+use whisker::runtime::MODULE_VIEW_ELEMENT_NAME;
 use whisker_engine::FrameSink;
 use whisker_protocol::{
     ApplyResult, ElementRegistration, ElementTypeId, FrameMode, FramePacket, NodeId, Operation,
@@ -11,6 +13,7 @@ use whisker_protocol::{
 };
 
 use crate::application::{request_frame, request_urgent_frame};
+use crate::module_object::JsView;
 use crate::scene::element_registry::DomElementRegistry;
 use crate::scene::resource_store::WebResourceStore;
 use crate::{
@@ -66,6 +69,7 @@ pub(crate) struct DomFrameSink {
     resources: WebResourceStore,
     text_nodes: HashMap<NodeId, web_sys::Element>,
     native_nodes: HashMap<NodeId, WebNativeNode>,
+    views: HashMap<NodeId, JsView>,
     presentation_pool: HashMap<ElementTypeId, Vec<PooledWebPresentation>>,
     event_masks: HashMap<NodeId, Rc<Cell<u64>>>,
     scroll_listeners: HashMap<NodeId, Vec<ScrollListener>>,
@@ -140,6 +144,7 @@ impl DomFrameSink {
             resources,
             text_nodes: HashMap::new(),
             native_nodes: HashMap::new(),
+            views: HashMap::new(),
             presentation_pool: HashMap::new(),
             event_masks: HashMap::new(),
             scroll_listeners: HashMap::new(),
@@ -250,8 +255,46 @@ impl DomFrameSink {
         if packet.header.mode == FrameMode::Snapshot {
             self.reset_presentation();
         }
+        let mut has_views = false;
         for operation in &packet.operations {
-            self.apply_operation(operation)?;
+            if view_prop(operation).or(view_operation(operation)).is_some() {
+                has_views = true;
+            } else {
+                self.apply_operation(operation)?;
+            }
+        }
+        if has_views {
+            self.apply_views(&packet.operations)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the props of Views, reports them as applied, and then runs the operations.
+    fn apply_views(&mut self, operations: &[Operation]) -> Result<(), WebError> {
+        let mut changed = Vec::new();
+        for (node, member, value) in operations.iter().filter_map(view_prop) {
+            if member == OBJECT {
+                let parent = self.node(node)?;
+                self.views.insert(node, JsView::create(value, &parent));
+            }
+            let Some(view) = self.views.get(&node) else {
+                continue;
+            };
+            if member != OBJECT {
+                view.run(member, value);
+            }
+            if !view.has_new_props.replace(true) {
+                changed.push(node);
+            }
+        }
+        for view in changed.iter().filter_map(|node| self.views.get(node)) {
+            view.has_new_props.set(false);
+            view.props_applied();
+        }
+        for (node, member, value) in operations.iter().filter_map(view_operation) {
+            if let Some(view) = self.views.get(&node) {
+                view.run(member, value);
+            }
         }
         Ok(())
     }
@@ -266,6 +309,7 @@ impl DomFrameSink {
         self.box_paints.clear();
         self.text_nodes.clear();
         self.native_nodes.clear();
+        self.views.clear();
         self.event_masks.clear();
         self.scroll_listeners.clear();
         self.pointer_captures.clear();
@@ -376,6 +420,13 @@ impl DomFrameSink {
                     .map_err(|error| js_error("mark Whisker DOM element content", error))?;
                 set_style(&element, "position", "absolute")?;
                 set_style(&element, "box-sizing", "border-box")?;
+                if binding.registration.name == MODULE_VIEW_ELEMENT_NAME {
+                    // An inline element would leave room for a baseline.
+                    set_style(&element, "display", "flex")?;
+                    // Rounds the content like CSS rounds a replaced element.
+                    set_style(&element, "overflow", "clip")?;
+                    set_style(&element, "overflow-clip-margin", "content-box")?;
+                }
                 if binding.scroll_content {
                     set_style(&element, "overflow-x", "hidden")?;
                     set_style(&element, "overflow-y", "auto")?;
@@ -513,8 +564,10 @@ impl DomFrameSink {
                     .node_types
                     .get(node)
                     .ok_or_else(|| WebError(format!("missing DOM element type for {node:?}")))?;
-                let scroll_content = self.elements.binding(element_type)?.scroll_content;
-                paint::clip::apply(&element, *clip, scroll_content)?;
+                let binding = self.elements.binding(element_type)?;
+                if binding.registration.name != MODULE_VIEW_ELEMENT_NAME {
+                    paint::clip::apply(&element, *clip, binding.scroll_content)?;
+                }
             }
             Operation::SetTransform { node, transform } => {
                 paint::transform::apply(&self.node(*node)?, *transform)?;
@@ -924,6 +977,7 @@ impl DomFrameSink {
             self.layouts.remove(&node);
             self.box_paints.remove(&node);
             self.text_nodes.remove(&node);
+            self.views.remove(&node);
             let native = self
                 .native_nodes
                 .remove(&node)
@@ -962,6 +1016,30 @@ impl DomFrameSink {
                 let _ = element.release_pointer_capture(pointer_id);
             }
         }
+    }
+}
+
+type ViewMember<'a> = (NodeId, u32, &'a WhiskerValue);
+
+fn view_prop(operation: &Operation) -> Option<ViewMember<'_>> {
+    match operation {
+        Operation::SetProperty {
+            node,
+            property,
+            value,
+        } => Some((*node, property.as_view_member()?, value)),
+        _ => None,
+    }
+}
+
+fn view_operation(operation: &Operation) -> Option<ViewMember<'_>> {
+    match operation {
+        Operation::InvokeCommand {
+            node,
+            command,
+            arguments,
+        } => Some((*node, command.as_view_member()?, arguments)),
+        _ => None,
     }
 }
 

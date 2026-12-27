@@ -9,6 +9,27 @@ private final class Counted: ModuleObject {
     func close() { Self.closes += 1 }
 }
 
+private final class Clip: ModuleView, ModuleViewMethods {
+    static var calls: [String] = []
+#if canImport(UIKit)
+    let view = UIView()
+#else
+    let view = NSView()
+#endif
+
+    func moved() { ModuleGlue.notify(self, 1) { $0.i32(7) } }
+
+    func propsApplied() {
+        Self.calls.append("applied")
+        moved()
+    }
+
+    func close() {
+        Self.calls.append("close")
+        moved()
+    }
+}
+
 final class ModuleGlueTests: XCTestCase {
     private static var reserved: UnsafeMutableRawBufferPointer?
     private static var finished: [String] = []
@@ -198,5 +219,61 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(call(5, 0).bytes, [1])
         XCTAssertEqual(call(6, 0).bytes, [2, 0xC3, 0xA9])
         XCTAssertEqual(call(7, 0).bytes, [2] + "Unexpected()".utf8)
+    }
+
+    func testViewsReceiveEveryPropBeforeTheOperations() {
+        Clip.calls = []
+        ModuleGlue.registerView("test:Clip", check: 1) { _ in
+            let clip = Clip()
+            clip.moved()
+            return clip
+        } run: { _, member, arguments in
+            Clip.calls.append(
+                member == 1 ? "src \(arguments.text())" : "seek \(arguments.number() as Double)")
+        }
+        var found = WhiskerMobileModuleClass()
+        ModuleGlue.connect({ resolve in
+            Array("test:Clip".utf8).withUnsafeBufferPointer {
+                XCTAssertTrue(resolve($0.baseAddress, $0.count, &found))
+            }
+        }, finish: { _, _, _, _, _, _ in }, notify: { id, handler, data, count in
+            let bytes = UnsafeRawBufferPointer(start: data, count: count)
+            let line = "\(id) \(handler) \(bytes.loadUnaligned(as: Int32.self))"
+            Self.lock.withLock { Self.sent.append(line) }
+        })
+
+        var placed: [UInt64: ModuleView & ModuleViewMethods] = [:]
+        var frame = Data()
+        func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
+        func record(_ node: UInt64, _ member: UInt32, _ value: Data) {
+            frame += bytes(node) + bytes(member) + bytes(UInt32(value.count)) + value
+        }
+        func apply() {
+            frame.withUnsafeBytes { frame in
+                ModuleGlue.applyViews(frame, find: { placed[$0] }, place: { placed[$0] = $1 })
+            }
+            frame = Data()
+        }
+
+        let id = Int64(1) << 32 | 60
+        // Another test's thread can still be sending.
+        let sent = { Self.lock.withLock { Self.sent.filter { $0.hasPrefix("\(id) ") } } }
+        let operation: UInt32 = 1 << 31
+        let text = bytes(UInt32(2)) + Data("é".utf8)
+        record(9, 0, bytes(id) + bytes(Int64(found.view)))
+        record(9, 1, text)
+        record(9, 2 | operation, bytes(1.5))
+        // Its element is gone.
+        record(10, 1, text)
+        apply()
+        XCTAssertEqual(Clip.calls, ["src é", "applied", "seek 1.5"])
+        record(9, 2 | operation, bytes(2.0))
+        apply()
+        XCTAssertEqual(Clip.calls.last, "seek 2.0")
+        XCTAssertEqual(sent(), ["\(id) 1 7", "\(id) 1 7"])
+
+        ModuleGlue.closeView(placed[9]!)
+        XCTAssertEqual(Clip.calls.last, "close")
+        XCTAssertEqual(sent().count, 2, "a closed View is not heard")
     }
 }
