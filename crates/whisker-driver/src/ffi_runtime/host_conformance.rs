@@ -5,6 +5,7 @@ use std::ffi::c_void;
 
 use whisker_engine::{FrameSink, MeasurementProvider};
 
+use super::HostConnection;
 use super::frame::MobileFrameSink;
 use super::measurement::MobileMeasurementHost;
 use crate::abi::{MeasureCallback, MobileHostCapabilities, PresentFrameCallback};

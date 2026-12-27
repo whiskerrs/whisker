@@ -77,8 +77,8 @@ fn frames_and_input_wait_until_a_method_with_its_own_loop_returns() {
         let mut config = LinuxAppConfig::new("nested loop");
         config.modules.push(dialog);
         glib::timeout_add_local(Duration::from_millis(50), || {
+            tap();
             if LOG.with_borrow(Vec::is_empty) {
-                tap();
                 glib::ControlFlow::Continue
             } else {
                 glib::ControlFlow::Break
