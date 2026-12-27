@@ -14,6 +14,9 @@ let view;
 
 export const context = Object.freeze({});
 
+// The number that ends an object instead of calling a handler.
+const END = 0xffffffff;
+
 /** The base of the classes generated for a `#[whisker::module]`. */
 export class ModuleObject {
   // The two words of the id, once Rust knows the object.
@@ -32,6 +35,10 @@ export class ModuleObject {
   static notify(object, handler, bytes) {
     if (object.#id) notifyRust(...object.#id, handler, bytes);
     else object.#waiting.push([handler, bytes]);
+  }
+
+  end() {
+    ModuleObject.notify(this, END, new Uint8Array());
   }
 }
 

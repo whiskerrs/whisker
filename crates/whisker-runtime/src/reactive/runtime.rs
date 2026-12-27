@@ -157,6 +157,8 @@ pub struct Scope {
     pub(crate) closing: bool,
     pub(crate) registrations: SlotMap<slotmap::DefaultKey, Box<dyn FnOnce()>>,
     pub parent: Option<Owner>,
+    /// Disposes this scope instead of `parent`, which then serves only for lookups.
+    pub(crate) keeper: Option<Owner>,
     pub children: Vec<Owner>,
     pub nodes: Vec<NodeId>,
     // `Rc` (not `Box`) so `with_context` can clone the handle out under
@@ -195,6 +197,7 @@ impl Scope {
     pub fn new(parent: Option<Owner>) -> Self {
         Self {
             parent,
+            keeper: None,
             closing: false,
             registrations: SlotMap::new(),
             children: Vec::new(),
@@ -307,6 +310,12 @@ impl ReactiveRuntime {
             fn_ptr_mounts: HashMap::new(),
             mount_id_counter: 0,
             failures: Vec::new(),
+        }
+    }
+
+    pub(crate) fn forget_child(&mut self, parent: Owner, child: Owner) {
+        if let Some(scope) = self.owners.get_mut(parent) {
+            scope.children.retain(|other| *other != child);
         }
     }
 

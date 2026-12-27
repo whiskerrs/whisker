@@ -33,7 +33,8 @@ class ModuleGlueTest {
         }
         ModuleGlue.send = ModuleGlue.Notify { id, handler, arguments, count ->
             val line = java.nio.ByteBuffer.wrap(arguments, 0, count)
-            sent += "$id $handler ${line.order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()}"
+            val shown = if (count == 0) "" else line.order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()
+            sent += "$id $handler $shown"
         }
     }
 
@@ -42,6 +43,8 @@ class ModuleGlueTest {
 
     private class Counted : ModuleObject() {
         var closes = 0
+
+        fun endFromHost() = end()
 
         override fun close() {
             closes++
@@ -147,6 +150,21 @@ class ModuleGlueTest {
         other.join()
         assertEquals(listOf("${id(53, 1)} 1 258") + List(1000) { "${id(53, 1)} 2 $it" }, sent)
         ModuleGlue.close(id(53, 1))
+    }
+
+    @Test
+    fun endIsSentAfterTheHandlersCalledBeforeIt() {
+        val target = Counted()
+        ModuleGlue.notify(target, 1, ModuleWriter(0).apply { i32(7) })
+        target.endFromHost()
+        ModuleGlue.attach(id(55, 1), target)
+        val other = Thread { target.endFromHost() }
+        other.start()
+        other.join()
+        assertEquals(listOf("${id(55, 1)} 1 7") + List(2) { "${id(55, 1)} -1 " }, sent)
+        assertEquals("Rust closes it", 0, target.closes)
+        ModuleGlue.close(id(55, 1))
+        assertEquals(1, target.closes)
     }
 
     @Test

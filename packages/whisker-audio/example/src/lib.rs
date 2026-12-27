@@ -17,11 +17,7 @@ const SAMPLE_URL: &str = "https://commondatastorage.googleapis.com/codeskulptor-
 
 #[whisker::main]
 pub fn app() -> Element {
-    // The player owns its native ExoPlayer/AVPlayer until every
-    // clone of this handle drops. Held by the surrounding owner
-    // (the `#[whisker::main]` body) so it lives for the app's
-    // lifetime.
-    let player = Player::new(SAMPLE_URL);
+    let player = Player::new(SAMPLE_URL).expect("audio is available on this platform");
     let status = player.status();
     let insets = safe_area_insets();
 
@@ -98,24 +94,10 @@ pub fn app() -> Element {
                 }))
             }
 
-            // Controls. Each closure captures its own clone of the
-            // handle. Inline `style:` to keep the example focused.
-            View(style: button_style(), on_tap: {
-                let p = player.clone();
-                move |_| p.play()
-            }) { Text(style: button_text_style(), value: "Play") }
-            View(style: button_style(), on_tap: {
-                let p = player.clone();
-                move |_| p.pause()
-            }) { Text(style: button_text_style(), value: "Pause") }
-            View(style: button_style(), on_tap: {
-                let p = player.clone();
-                move |_| p.stop()
-            }) { Text(style: button_text_style(), value: "Stop") }
-            View(style: button_style(), on_tap: {
-                let p = player.clone();
-                move |_| p.seek_to(30.0)
-            }) { Text(style: button_text_style(), value: "Seek to 30s") }
+            View(style: button_style(), on_tap: move |_| player.play()) { Text(style: button_text_style(), value: "Play") }
+            View(style: button_style(), on_tap: move |_| player.pause()) { Text(style: button_text_style(), value: "Pause") }
+            View(style: button_style(), on_tap: move |_| player.stop()) { Text(style: button_text_style(), value: "Stop") }
+            View(style: button_style(), on_tap: move |_| player.seek_to(30.0)) { Text(style: button_text_style(), value: "Seek to 30s") }
         }
     }
 }

@@ -480,7 +480,7 @@ pub fn stage_jni_libs(
 /// subprocess and then to cargo, so the gradle-built `.so` picks up
 /// the same `-Cdebug-assertions=on` / `--export-dynamic` flags. Without this the gradle-built `.so` lacks `--export-dynamic`
 /// and the patch dylib dlopen fails with `cannot locate symbol` for any
-/// inter-crate reference (`whisker_audio::runtime::NEXT_ID` in practice).
+/// inter-crate reference.
 pub fn run_gradle_assemble(
     gen_android: &Path,
     profile: Profile,

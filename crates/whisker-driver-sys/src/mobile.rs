@@ -745,7 +745,8 @@ unsafe extern "C" {
         count: usize,
     );
     /// Calls the handler with this number on an object, later on the UI thread. Works from any
-    /// thread. `arguments` holds `count` packed bytes and is borrowed.
+    /// thread. `arguments` holds `count` packed bytes and is borrowed. The number `UINT32_MAX`
+    /// ends the object instead.
     pub fn whisker_module_notify(object: i64, handler: u32, arguments: *const u8, count: usize);
 }
 

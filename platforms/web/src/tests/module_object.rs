@@ -21,7 +21,7 @@ async fn load() {
               writer.f64(1e300);
             }});
           }}
-          close() {{}}
+          close() {{ events.push('closed'); }}
         }}
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
           switch (method) {{
@@ -32,6 +32,15 @@ async fn load() {
               return;
             }}
             case 10: call.object().onStep(call.i64(1)); return;
+            case 13: {{
+              const player = new Player();
+              player.onStep(5n);
+              player.end();
+              player.onStep(6n);
+              call.attach(player);
+              return;
+            }}
+            case 14: call.object().onStep(7n); call.object().end(); call.object().onStep(8n); return;
             case 11: return call.i32(1) + call.f64(2);
             case 12: return call.i64(1) * 2n;
             case 0: call.attach({{
@@ -159,6 +168,10 @@ impl module_object::Module for Player {
     fn id(self) -> module_object::Id {
         self.0
     }
+
+    fn move_fields(self, _: whisker::Owner) -> Option<whisker::Owner> {
+        None
+    }
 }
 
 type Step = (i64, i32, f32, f64);
@@ -225,6 +238,19 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(class.call(11, &sum).unwrap().number, -2.75);
         let doubled = class.call(12, &[object, Argument::Integer(-1 << 40)]);
         assert_eq!(doubled.unwrap().integer, -1 << 41);
-        class.call(1, &[object]).unwrap();
+        let events = || class.call(8, &[]).unwrap().text.unwrap();
+        events();
+        class.call(14, &[object]).unwrap();
+        whisker::runtime::drain_runtime_dispatches();
+        assert_eq!(steps(), [1, i64::MIN, 1 << 40, 7]);
+        assert_eq!(events(), "closed");
+
+        module_object::create::<Player>(
+            |id, class| class.call(13, &[Argument::Object(id)]),
+            |_, _| unreachable!(),
+        )
+        .expect("created");
+        assert_eq!(steps().last(), Some(&5));
+        assert_eq!(events(), "closed");
     });
 }

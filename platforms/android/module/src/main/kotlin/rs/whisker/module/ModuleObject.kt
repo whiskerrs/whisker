@@ -28,4 +28,10 @@ public abstract class ModuleObject {
      * and after its `suspend` methods have finished.
      */
     public abstract fun close()
+
+    /**
+     * Ends the object, from any thread. Handlers called before this still run, later ones do
+     * not. Its running `suspend` methods are cancelled, and `close` runs after them.
+     */
+    protected fun end(): Unit = ModuleGlue.notify(this, ModuleGlue.END, ModuleWriter(0))
 }

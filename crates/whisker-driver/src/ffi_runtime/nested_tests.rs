@@ -150,6 +150,13 @@ impl module_object::Module for Slow {
     fn id(self) -> Id {
         self.0
     }
+
+    fn move_fields(
+        self,
+        _: whisker_runtime::reactive::Owner,
+    ) -> Option<whisker_runtime::reactive::Owner> {
+        None
+    }
 }
 
 impl module_object::Handled for Slow {

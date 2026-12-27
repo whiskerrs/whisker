@@ -192,7 +192,8 @@ impl RuntimeContext {
                 rt.owners
                     .iter()
                     .filter_map(|(owner, scope)| {
-                        (scope.parent.is_none() && Some(owner) != rt.service_owner).then_some(owner)
+                        let root = scope.parent.is_none() && scope.keeper.is_none();
+                        (root && Some(owner) != rt.service_owner).then_some(owner)
                     })
                     .collect::<Vec<_>>()
             });

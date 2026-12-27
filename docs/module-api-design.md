@@ -41,7 +41,7 @@ your module to the shape that fits its semantics and stop:
 |---|---|---|---|
 | 1. **Component** | `<Image src=… />` | `whisker-image`, `whisker-svg`, `whisker-icons` | Pure native UI widget with no imperative methods |
 | 2. **Component + ref-bound handle** | `<Video ref:=h.r() />` + `h.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
-| 3. **Clone value-type handle** | `Player::new(url)` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
+| 3. **Module object** | `Player::new(url)?` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
 | 4. **Free fn returning a signal** | `safe_area_insets() -> ReadSignal<…>` | `whisker-safe-area` | Singleton environment observable (viewport, network, battery) |
 | 5. **Static methods / free fns** | `whisker_local_store::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
 
@@ -77,8 +77,8 @@ exists.
                                          ▼            ▼     ┌─────────┐  ┌──────────┐
                                     ┌─────────┐   ┌──────┐  │ Shape 4 │  │ Shape 5  │
                                     │ Shape 3 │   │Shape5│  │ free fn │  │ static / │
-                                    │  Clone  │   │static│  │ → signal│  │ free fn  │
-                                    │ handle  │   │      │  └─────────┘  └──────────┘
+                                    │ module  │   │static│  │ → signal│  │ free fn  │
+                                    │ object  │   │      │  └─────────┘  └──────────┘
                                     └─────────┘   └──────┘
 ```
 
@@ -95,14 +95,16 @@ In words:
 
 ## The Rust side, and the native side
 
-Every shape below uses one of two Rust-side declarations:
+Every shape below uses one of three Rust-side declarations:
 
 - `#[whisker::module_element(name = "package:Name", ...)]` — declares a
   **Host view** element and its portable schema for `render!`. The element
   name is explicit, stable, and versionless. Shapes 1 and 2 use it.
 - `whisker::PlatformModule::named("package:Name")` — a **function module**
-  handle you `.invoke(method, args)` / `.on_event(...)` on. Shapes 3, 4 and
-  5 build their typed wrappers over it.
+  handle you `.invoke(method, args)` / `.on_event(...)` on. Shapes 4 and 5
+  build their typed wrappers over it.
+- `#[whisker::module]` — declares an object that pairs with a class on each
+  platform, as [the contract](module-contract.md) describes. Shape 3 uses it.
 
 There is **no** `#[whisker::platform_module]` attribute — function
 modules are plain Rust wrappers over `PlatformModule`, not macro-generated.
@@ -246,31 +248,33 @@ reactive signal if it has observable state worth binding (see
 
 ---
 
-## Shape 3 — Clone value-type handle
+## Shape 3 — Module object
 
 ```rust
-#[derive(Clone)]
-pub struct Player { /* Rc-backed */ }
+#[whisker::module]
+pub struct Player { status: RwSignal<PlaybackStatus> }
+
+#[whisker::methods(Player)]
+pub trait PlayerSpec {
+    fn new(source: &str) -> Result<Self, ModuleError>;
+    fn play(&self);
+    fn pause(&self);
+    fn seek_to(&self, position_seconds: f64);
+    // …
+}
 
 impl Player {
-    pub fn new(source: impl Into<String>) -> Self;
-    pub fn play(&self);
-    pub fn pause(&self);
-    pub fn seek_to(&self, s: f64);
     pub fn status(&self) -> ReadSignal<PlaybackStatus>;
-    // …
 }
 ```
 
 ```rust
 // Usage
-let player = Player::new("clip.mp3");
+let player = Player::new("clip.mp3")?;
 let status = player.status();
 render! {
     Text(value: computed(move || format!("{:.1}s", status.get().position)))
-    View(on_tap: { let p = player.clone(); move |_| p.play() }) {
-        Text(value: "play")
-    }
+    View(on_tap: move |_| player.play()) { Text(value: "play") }
 }
 ```
 
@@ -278,24 +282,18 @@ render! {
 socket, watchdog timer) that:
 
 1. has no visual representation of its own (no element in the tree),
-2. has a lifetime independent of any one UI element (can outlive a
-   tab change, can be shared between two unrelated views),
+2. can exist more than once, or be shared between unrelated views,
 3. has observable state worth binding (`position`, `is_playing`,
    connection state, etc.).
 
-**Why a Clone handle:** the native resource needs a Rust-side owner
-to release it. `Clone` lets the handle live in multiple closures
-without back-channel coordination. Internally it's `Rc<Inner>` so
-the native side releases on the last drop.
+**Why an object:** it is `Copy`, so closures use it without cloning, and
+it needs no release call. See [the contract](module-contract.md).
 
-**Lifetime:** ref-counted on the Rust side. The native resource
-releases when the last `Player` clone drops — typically when the
-component that owns the source clone unmounts and the scope
-disposes.
+**Lifetime:** the component that created it. `runtime_local!` keeps one for
+the app, and `shared()` keeps one while anything uses it.
 
-**Reactive:** `status() -> ReadSignal<T>` is the canonical entry
-point. The signal is process-global, dispatched per-player-id; all
-clones of the same handle see the same signal.
+**Reactive:** the platform writes the object's signals through handlers.
+`status() -> ReadSignal<T>` gives out one of them read-only.
 
 **Examples:** `whisker-audio::Player`.
 
@@ -380,7 +378,7 @@ shape exists because the underlying constraint shape is different:
 | Constraint | Implication |
 |---|---|
 | Native UI widgets must live in the element tree | Shape 1 / 2 — they have to be components |
-| Native resources have lifetime, observable state, and Rust-side ownership | Shape 3 — Rust handles + `Rc` are the right primitive |
+| Native resources have lifetime, observable state, and Rust-side ownership | Shape 3 — an object that ends with its Owner |
 | Some natives are singleton process-wide observables | Shape 4 — a free fn returning a signal removes ceremony |
 | Some operations are pure side-effecting calls | Shape 5 — wrapping them in a handle would be noise |
 
@@ -402,7 +400,7 @@ nodes. Whisker bridges to native widgets *plus* native resources
 
 Hooks fit singleton observables (Shape 4). For multi-instance
 resources (two players running in parallel, two open camera
-sessions) you need value identity — distinct `Player` handles. Hooks
+sessions) you need value identity — distinct `Player` objects. Hooks
 return values keyed on call-site, not value-keyed, so they don't
 naturally compose for the multi-instance case.
 
@@ -410,7 +408,7 @@ naturally compose for the multi-instance case.
 
 Free functions work for Shape 4 / 5 but lose lifetime semantics for
 Shape 3. `play()` and `pause()` need to know *which* player —
-that's a handle, not a function.
+that's an object, not a function.
 
 The five shapes are the *minimum* set; anything fewer and one of
 those constraint axes gets paved over.
@@ -442,7 +440,7 @@ Symptoms: re-calling `use_player` with a new URL is ambiguous —
 new player, or new subscriber to the same one? Two components want
 two different players; can the hook give them distinct instances?
 
-Fix: make it Shape 3 (value identity is in the handle).
+Fix: make it Shape 3 (value identity is in the object).
 
 ### Anti-pattern C: Shape 3 for stateless ops
 

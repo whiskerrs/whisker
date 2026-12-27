@@ -109,6 +109,73 @@ impl Owner {
         owner
     }
 
+    /// Makes the runtime dispose `self` instead of the parent, from which contexts and error
+    /// boundaries are still looked up. `None` during shutdown.
+    pub(crate) fn keep(self) -> Option<()> {
+        let keeper = Self::keeper()?;
+        with_runtime(|rt| {
+            let scope = rt.owners.get_mut(self)?;
+            if let Some(before) = scope.keeper.replace(keeper).or(scope.parent) {
+                rt.forget_child(before, self);
+            }
+            rt.owners.get_mut(keeper)?.children.push(self);
+            // The parent's disposal has marked them when it waits for the current work.
+            let mut kept = vec![self];
+            while let Some(owner) = kept.pop() {
+                if let Some(scope) = rt.owners.get_mut(owner) {
+                    scope.closing = false;
+                    kept.extend(scope.children.iter().copied());
+                }
+            }
+            Some(())
+        })?;
+        self.resume();
+        Some(())
+    }
+
+    /// An owner that the runtime disposes, with `parent` for lookups. `None` during shutdown.
+    pub(crate) fn kept(parent: Option<Owner>) -> Option<Owner> {
+        let keeper = Self::keeper()?;
+        let owner = Self::new(Some(keeper));
+        with_runtime(|rt| {
+            let scope = rt.owners.get_mut(owner).expect("it was just created");
+            scope.keeper = Some(keeper);
+            scope.parent = parent;
+        });
+        Some(owner)
+    }
+
+    fn keeper() -> Option<Owner> {
+        if with_runtime(|rt| rt.shutting_down) {
+            return None;
+        }
+        Some(Self::service()).filter(|service| service.is_alive())
+    }
+
+    /// Takes over a node, which is then freed with `self`. Returns the owner it had.
+    pub(crate) fn adopt(self, node: NodeId) -> Option<Owner> {
+        with_runtime(|rt| {
+            let before = std::mem::replace(&mut rt.nodes.get_mut(node)?.owner, self);
+            if let Some(scope) = rt.owners.get_mut(before) {
+                scope.nodes.retain(|other| *other != node);
+            }
+            rt.owners.get_mut(self)?.nodes.push(node);
+            Some(before)
+        })
+    }
+
+    /// Runs `f` after the cleanups that exist and before the nodes are freed. `false` when
+    /// `self` is gone.
+    pub(crate) fn on_last_cleanup(self, f: impl FnOnce() + 'static) -> bool {
+        with_runtime(|rt| match rt.owners.get_mut(self) {
+            Some(scope) => {
+                scope.cleanups.insert(0, Box::new(f));
+                true
+            }
+            None => false,
+        })
+    }
+
     /// Whether this owner still accepts new work.
     #[doc(hidden)]
     pub fn is_alive(self) -> bool {
@@ -162,7 +229,7 @@ impl Owner {
         let children;
         let nodes;
         let cleanups;
-        let parent;
+        let keeper;
         let mount_fn;
         let elements;
         let registrations;
@@ -172,7 +239,7 @@ impl Owner {
             children = o.children;
             nodes = o.nodes;
             cleanups = o.cleanups;
-            parent = o.parent;
+            keeper = o.keeper.or(o.parent);
             mount_fn = o.mount_fn;
             elements = o.elements;
             registrations = o.registrations;
@@ -225,12 +292,8 @@ impl Owner {
             super::component::forget_pending_mounts(&stale);
         }
 
-        if let Some(p) = parent {
-            with_runtime(|rt| {
-                if let Some(parent_scope) = rt.owners.get_mut(p) {
-                    parent_scope.children.retain(|&c| c != self);
-                }
-            });
+        if let Some(keeper) = keeper {
+            with_runtime(|rt| rt.forget_child(keeper, self));
         }
 
         for child in children {
@@ -263,9 +326,11 @@ impl Owner {
             with_runtime(|rt| {
                 let mut out: Vec<(Rc<dyn super::runtime::ArcSubscription>, NodeId)> = Vec::new();
                 for node_id in &nodes {
-                    let Some(mut node) = rt.nodes.remove(*node_id) else {
+                    // A cleanup can have moved it with `adopt`.
+                    if rt.nodes.get(*node_id).is_none_or(|node| node.owner != self) {
                         continue;
-                    };
+                    }
+                    let mut node = rt.nodes.remove(*node_id).expect("it was just there");
                     for source in std::mem::take(&mut node.sources) {
                         if let Some(src_node) = rt.nodes.get_mut(source) {
                             src_node.subscribers.remove(node_id);

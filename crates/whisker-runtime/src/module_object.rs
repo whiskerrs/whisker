@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use futures_util::FutureExt;
-use futures_util::future::{AbortHandle, Abortable};
+use futures_util::future::{AbortHandle, AbortRegistration, Abortable};
 
 use crate::RuntimeDispatcher;
 use crate::lifetime::Execution;
@@ -83,6 +83,16 @@ impl<T> Handlers<T> {
     }
 }
 
+impl<T> Handlers<T> {
+    /// Ends the object, from any thread. Handlers called before this still run, later ones do not.
+    ///
+    /// Its running `async` methods return [`ModuleError::Detached`]. It takes effect on the UI
+    /// thread. In the constructor, `new` returns an object that has already ended.
+    pub fn end(&self) {
+        end(self.id);
+    }
+}
+
 impl<T: Handled> Handlers<T> {
     #[doc(hidden)]
     pub fn __notify(&self, handler: impl FnOnce(T) + Send + 'static) {
@@ -133,6 +143,9 @@ pub trait Module: Copy + 'static {
     fn from_id(id: Id) -> Self;
 
     fn id(self) -> Id;
+
+    /// Gives the fields to `owner`. Returns the Owner they had, or `None` without fields.
+    fn move_fields(self, owner: Owner) -> Option<Owner>;
 }
 
 /// A field of a `#[whisker::module]`.
@@ -143,11 +156,17 @@ pub trait Module: Copy + 'static {
 )]
 pub trait ModuleField: Copy {
     fn create() -> Self;
+
+    fn move_to(self, owner: Owner) -> Option<Owner>;
 }
 
 impl<T: Default + 'static> ModuleField for RwSignal<T> {
     fn create() -> Self {
         Self::new(T::default())
+    }
+
+    fn move_to(self, owner: Owner) -> Option<Owner> {
+        owner.adopt(self.node())
     }
 }
 
@@ -309,13 +328,13 @@ struct Live {
     /// `None` when the module has no handlers.
     receiver: Option<Rc<dyn Receiver>>,
     /// The Owner of the fields, which outlive the object.
-    creator: Option<Owner>,
+    fields: Option<Owner>,
 }
 
 /// An object that has ended while notifications sent before that wait.
 struct Ending {
     receiver: Rc<dyn Receiver>,
-    creator: Option<Owner>,
+    fields: Option<Owner>,
     /// What the constructor sent and [`connect`] has not applied.
     waiting: Vec<Notification>,
 }
@@ -349,6 +368,13 @@ impl Objects {
         let slot = self.slots.get(id.slot())?;
         slot.live
             .as_ref()
+            .filter(|_| slot.generation == id.generation())
+    }
+
+    fn get_mut(&mut self, id: Id) -> Option<&mut Live> {
+        let slot = self.slots.get_mut(id.slot())?;
+        slot.live
+            .as_mut()
             .filter(|_| slot.generation == id.generation())
     }
 
@@ -450,9 +476,13 @@ pub fn create<T: Object>(
         committed: false,
     };
     let id = pending.id;
-    if T::HANDLERS.is_some() {
-        routes().insert(id, Route::Connecting(Vec::new()));
-    }
+    routes().insert(
+        id,
+        Route::Connecting {
+            waiting: Vec::new(),
+            ended: false,
+        },
+    );
     let target = calling(
         || format!("{}::new", T::NAME),
         || {
@@ -483,14 +513,12 @@ pub fn create<T: Object>(
             target,
             owner,
             receiver,
-            creator: Owner::current(),
+            fields: Owner::current(),
         });
     });
     pending.committed = true;
     owner.with(|| on_cleanup(move || close(id)));
-    if T::HANDLERS.is_some() {
-        connect(id);
-    }
+    connect(id);
     Ok(object)
 }
 
@@ -518,8 +546,13 @@ impl<T: Copy + 'static> Receiver for Receiving<T> {
 type RustCall = Box<dyn FnOnce(&dyn Receiver) + Send>;
 
 enum Notification {
-    Packed { handler: u32, arguments: Vec<u8> },
+    Packed {
+        handler: u32,
+        arguments: Vec<u8>,
+    },
     Rust(RustCall),
+    /// The Host ends the object. Always the last one.
+    End,
 }
 
 impl Notification {
@@ -529,15 +562,22 @@ impl Notification {
                 receiver.receive(handler, &mut Reader(&arguments));
             }
             Self::Rust(call) => call(receiver),
+            Self::End => {}
         }
     }
 }
 
-/// Where notifications of an object go. An object that has ended, or has no handlers, has none.
+/// Where notifications of an object go. An object that has ended has none.
 enum Route {
     /// `new` has not returned yet and applies them itself.
-    Connecting(Vec<Notification>),
+    Connecting {
+        waiting: Vec<Notification>,
+        /// The Host has ended the object, so nothing more is added.
+        ended: bool,
+    },
     Connected(RuntimeDispatcher),
+    /// The Host has ended the object, and the runtime does not know it yet.
+    Ending(RuntimeDispatcher),
 }
 
 static ROUTES: Mutex<BTreeMap<Id, Route>> = Mutex::new(BTreeMap::new());
@@ -547,22 +587,44 @@ fn routes() -> MutexGuard<'static, BTreeMap<Id, Route>> {
 }
 
 fn notify(id: Id, notification: Notification) {
+    let ends = matches!(notification, Notification::End);
     let mut routes = routes();
-    match routes.get_mut(&id) {
-        Some(Route::Connecting(waiting)) => waiting.push(notification),
-        Some(Route::Connected(dispatcher)) => {
-            let dispatcher = dispatcher.clone();
-            drop(routes);
-            dispatcher.post(move || deliver(id, notification));
+    let Some(route) = routes.get_mut(&id) else {
+        return;
+    };
+    let dispatcher = match route {
+        Route::Connecting { waiting, ended } => {
+            if !*ended {
+                waiting.push(notification);
+                *ended = ends;
+            }
+            return;
         }
-        None => {}
+        Route::Connected(dispatcher) => dispatcher.clone(),
+        Route::Ending(_) => return,
+    };
+    if ends {
+        *route = Route::Ending(dispatcher.clone());
     }
+    drop(routes);
+    dispatcher.post(move || deliver(id, notification));
 }
+
+fn end(id: Id) {
+    notify(id, Notification::End);
+}
+
+/// The number that Hosts use for ending an object instead of a handler's.
+const END: u32 = u32::MAX;
 
 /// Queues a call of a handler, from any thread. `arguments` is what generated glue packed.
 #[doc(hidden)]
 pub fn notify_packed(id: i64, handler: u32, arguments: Vec<u8>) {
-    notify(Id(id), Notification::Packed { handler, arguments });
+    let notification = match handler {
+        END => Notification::End,
+        _ => Notification::Packed { handler, arguments },
+    };
+    notify(Id(id), notification);
 }
 
 /// Applies what the constructor sent, then sends the rest through the runtime's queue.
@@ -570,12 +632,14 @@ fn connect(id: Id) {
     let dispatcher = crate::runtime_dispatcher().expect("`create` checked it");
     loop {
         let waiting = match routes().get_mut(&id) {
-            Some(Route::Connecting(waiting)) if !waiting.is_empty() => std::mem::take(waiting),
+            Some(Route::Connecting { waiting, .. }) if !waiting.is_empty() => {
+                std::mem::take(waiting)
+            }
             Some(route) => {
                 *route = Route::Connected(dispatcher);
                 return;
             }
-            // A handler closed the object.
+            // It ended meanwhile.
             None => {
                 let ending = ENDING.with_borrow_mut(|ending| {
                     ending
@@ -596,6 +660,13 @@ fn connect(id: Id) {
 }
 
 fn deliver(id: Id, notification: Notification) {
+    if matches!(notification, Notification::End) {
+        if target(id).is_some() {
+            detach_calls(id);
+            close(id);
+        }
+        return;
+    }
     let live = OBJECTS.with_borrow(|objects| {
         let live = objects.get(id)?;
         Some((live.receiver.clone()?, Some(live.owner)))
@@ -603,7 +674,7 @@ fn deliver(id: Id, notification: Notification) {
     let ending = || {
         ENDING.with_borrow(|ending| {
             let ending = ending.get(&id)?;
-            Some((ending.receiver.clone(), ending.creator))
+            Some((ending.receiver.clone(), ending.fields))
         })
     };
     let Some((receiver, owner)) = live.or_else(ending) else {
@@ -628,21 +699,20 @@ fn forget(id: Id) {
 }
 
 /// Keeps the receiver of an ended object until what was sent before its end has arrived.
-fn finish_notifications(id: Id, receiver: Rc<dyn Receiver>, creator: Option<Owner>) {
-    let route = routes().remove(&id);
-    if creator.is_some_and(|creator| !creator.is_alive()) {
+fn finish_notifications(id: Id, route: Route, receiver: Rc<dyn Receiver>, fields: Option<Owner>) {
+    if fields.is_some_and(|fields| !fields.is_alive()) {
         return;
     }
     let (waiting, dispatcher) = match route {
-        Some(Route::Connecting(waiting)) => (waiting, None),
-        Some(Route::Connected(dispatcher)) if dispatcher.pending() > 0 => {
+        Route::Connecting { waiting, .. } => (waiting, None),
+        Route::Connected(dispatcher) | Route::Ending(dispatcher) if dispatcher.pending() > 0 => {
             (Vec::new(), Some(dispatcher))
         }
         _ => return,
     };
     let ending = Ending {
         receiver,
-        creator,
+        fields,
         waiting,
     };
     ENDING.with_borrow_mut(|all| all.insert(id, ending));
@@ -665,8 +735,9 @@ pub fn close(id: Id) {
     let Some(live) = OBJECTS.with_borrow_mut(|objects| objects.release(id)) else {
         return;
     };
-    if let Some(receiver) = live.receiver {
-        finish_notifications(id, receiver, live.creator);
+    let route = routes().remove(&id);
+    if let (Some(route), Some(receiver)) = (route, live.receiver) {
+        finish_notifications(id, route, receiver, live.fields);
     }
     live.owner.dispose();
     match live.target {
@@ -747,8 +818,11 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
         Target::Rust(implementation) => rust(specific(&implementation)),
     };
     let dispatcher = crate::runtime_dispatcher().expect("the object was created in a runtime");
+    let (_cancel, registration) = BodyCall::begin(id);
     let Some(spawn) = SPAWN_HOST.get() else {
-        let result = body.await;
+        let result = Abortable::new(body, registration)
+            .await
+            .unwrap_or(Err(ModuleError::Detached));
         // What the body sent arrives before its result, as it does on a platform.
         let (sender, receiver) = futures_channel::oneshot::channel();
         dispatcher.post(move || {
@@ -758,14 +832,6 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
         let _ = receiver.await;
         return result;
     };
-    struct Cancel(AbortHandle);
-    impl Drop for Cancel {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let (abort, registration) = AbortHandle::new_pair();
-    let _cancel = Cancel(abort);
     let (sender, receiver) = futures_channel::oneshot::channel();
     spawn(Box::pin(async move {
         let mut body = pin!(Abortable::new(
@@ -781,10 +847,11 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
             }
             body.as_mut().poll(context)
         });
-        if let Ok(result) = result.await {
-            let _ = sender.send(result);
-            dispatcher.post_tasks();
+        match result.await {
+            Ok(result) => drop(sender.send(result)),
+            Err(_) => drop(sender),
         }
+        dispatcher.post_tasks();
     }));
     match receiver.await {
         Ok(Ok(result)) => result,
@@ -796,7 +863,10 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
 
 enum Progress {
     /// The task that waits, once it was polled.
-    Waiting(Option<(Waker, RuntimeDispatcher)>),
+    Waiting {
+        id: Id,
+        task: Option<(Waker, RuntimeDispatcher)>,
+    },
     Finished(Result<Answer, ModuleError>),
 }
 
@@ -804,6 +874,15 @@ enum Progress {
 struct Calls {
     last: i64,
     running: HashMap<i64, Progress>,
+    /// Those into Rust implementations.
+    bodies: HashMap<i64, (Id, AbortHandle)>,
+}
+
+impl Calls {
+    fn next(&mut self) -> i64 {
+        self.last += 1;
+        self.last
+    }
 }
 
 thread_local!(static CALLS: RefCell<Calls> = RefCell::default());
@@ -818,9 +897,11 @@ struct Call {
 impl Call {
     fn begin(id: Id, class: &'static dyn NativeClass) -> Self {
         let number = CALLS.with_borrow_mut(|calls| {
-            calls.last += 1;
-            calls.running.insert(calls.last, Progress::Waiting(None));
-            calls.last
+            let number = calls.next();
+            calls
+                .running
+                .insert(number, Progress::Waiting { id, task: None });
+            number
         });
         Self { number, id, class }
     }
@@ -831,7 +912,7 @@ impl Future for Call {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         CALLS.with_borrow_mut(|calls| {
-            if let Some(Progress::Waiting(task)) = calls.running.get_mut(&self.number) {
+            if let Some(Progress::Waiting { task, .. }) = calls.running.get_mut(&self.number) {
                 *task = crate::runtime_dispatcher()
                     .map(|dispatcher| (context.waker().clone(), dispatcher));
                 return Poll::Pending;
@@ -847,7 +928,7 @@ impl Future for Call {
 impl Drop for Call {
     fn drop(&mut self) {
         let progress = CALLS.with_borrow_mut(|calls| calls.running.remove(&self.number));
-        if let Some(Progress::Waiting(_)) = progress {
+        if let Some(Progress::Waiting { .. }) = progress {
             let _ = self.class.call(
                 CANCEL,
                 &[Argument::Object(self.id), Argument::Call(self.number)],
@@ -856,13 +937,60 @@ impl Drop for Call {
     }
 }
 
+/// One `async` call into a Rust implementation. Dropping it cancels the body.
+struct BodyCall(i64);
+
+impl BodyCall {
+    fn begin(id: Id) -> (Self, AbortRegistration) {
+        let (abort, registration) = AbortHandle::new_pair();
+        let number = CALLS.with_borrow_mut(|calls| {
+            let number = calls.next();
+            calls.bodies.insert(number, (id, abort));
+            number
+        });
+        (Self(number), registration)
+    }
+}
+
+impl Drop for BodyCall {
+    fn drop(&mut self) {
+        let body = CALLS.with_borrow_mut(|calls| calls.bodies.remove(&self.0));
+        if let Some((_, abort)) = body {
+            abort.abort();
+        }
+    }
+}
+
+/// Cancels the running `async` calls of an object that the Host ended.
+fn detach_calls(id: Id) {
+    let (numbers, bodies) = CALLS.with_borrow(|calls| {
+        let numbers = calls.running.iter().filter_map(|(number, progress)| {
+            matches!(progress, Progress::Waiting { id: of, .. } if *of == id).then_some(*number)
+        });
+        let bodies = calls.bodies.values().filter(|(of, _)| *of == id);
+        (
+            numbers.collect::<Vec<_>>(),
+            bodies.map(|(_, abort)| abort.clone()).collect::<Vec<_>>(),
+        )
+    });
+    for abort in bodies {
+        abort.abort();
+    }
+    for number in numbers {
+        finish(number, Err(ModuleError::Detached));
+        if let Some(Target::Native(class)) = target(id) {
+            let _ = class.call(CANCEL, &[Argument::Object(id), Argument::Call(number)]);
+        }
+    }
+}
+
 /// Gives an `async` call its result, on the UI thread. Does nothing after the call was cancelled.
 #[doc(hidden)]
 pub fn finish(call: i64, result: Result<Answer, ModuleError>) {
     let task = CALLS.with_borrow_mut(|calls| match calls.running.get_mut(&call) {
-        Some(progress @ Progress::Waiting(_)) => {
+        Some(progress @ Progress::Waiting { .. }) => {
             match std::mem::replace(progress, Progress::Finished(result)) {
-                Progress::Waiting(task) => task,
+                Progress::Waiting { task, .. } => task,
                 Progress::Finished(_) => None,
             }
         }
@@ -878,6 +1006,179 @@ fn specific<S: 'static>(implementation: &Rc<dyn Any>) -> &S {
     implementation
         .downcast_ref::<S>()
         .expect("a Rust implementation has the type its constructor made")
+}
+
+/// An object kept beyond the component that created it.
+///
+/// `player.shared()` makes one. The object and its signals stay until the creator and every clone
+/// of the `Shared` are gone. The object relates to it as [`RwSignal`] does to
+/// [`ArcRwSignal`](crate::reactive::ArcRwSignal).
+///
+/// ```ignore
+/// photos.update(|list| list.push(photo.shared()));
+/// // Later, in another component:
+/// let photo = photos.get()[0].get();
+/// ```
+///
+/// Ending the object, with `close()` or from the Host, takes effect in spite of a `Shared`.
+pub struct Shared<T> {
+    object: T,
+    share: Rc<Share>,
+}
+
+impl<T: Copy> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self {
+            object: self.object,
+            share: self.share.clone(),
+        }
+    }
+}
+
+impl<T: Copy> Shared<T> {
+    /// The object, which stays at least as long as the component that calls this.
+    pub fn get(&self) -> T {
+        if self.share.is_entered()
+            && let Some(owner) = Owner::current()
+        {
+            hold(self.share.id, owner);
+        }
+        self.object
+    }
+}
+
+/// What the clones of one [`Shared`] have in common.
+struct Share {
+    id: Id,
+    dispatcher: RuntimeDispatcher,
+    runtime: Rc<()>,
+}
+
+impl Share {
+    /// Whether the runtime of the object is entered and free to change.
+    fn is_entered(&self) -> bool {
+        crate::reactive::try_with_runtime(|rt| Rc::ptr_eq(&rt.identity, &self.runtime))
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        let id = self.id;
+        if self.is_entered() {
+            give_up(id, None);
+        } else {
+            self.dispatcher.post(move || give_up(id, None));
+        }
+    }
+}
+
+struct Kept {
+    /// Has the signals of the object, which can have ended.
+    fields: Owner,
+    /// The creator and the components that called [`Shared::get`].
+    holders: Vec<Owner>,
+    share: Weak<Share>,
+}
+
+#[derive(Default)]
+struct AllKept(HashMap<Id, Kept>);
+
+/// Keeps an object until its [`Shared`] is gone.
+#[doc(hidden)]
+pub fn share<T: Module>(object: T) -> Shared<T> {
+    let id = object.id();
+    let dispatcher = crate::runtime_dispatcher()
+        .expect("`shared` can only be called on the UI thread, inside Whisker's runtime");
+    let all = crate::runtime_local::state::<AllKept>();
+    let existing = all
+        .borrow()
+        .0
+        .get(&id)
+        .and_then(|kept| kept.share.upgrade());
+    if let Some(share) = existing {
+        return Shared { object, share };
+    }
+    let share = Rc::new(Share {
+        id,
+        dispatcher,
+        runtime: crate::reactive::with_runtime(|rt| rt.identity.clone()),
+    });
+    if let Some(kept) = all.borrow_mut().0.get_mut(&id) {
+        kept.share = Rc::downgrade(&share);
+        return Shared { object, share };
+    }
+    let live = OBJECTS.with_borrow(|objects| {
+        let live = objects.get(id)?;
+        Some((live.owner, live.fields))
+    });
+    let creator = live.and_then(|(_, creator)| creator);
+    // `None` during shutdown, when nothing can be kept.
+    let Some(fields) = Owner::kept(creator) else {
+        return Shared { object, share };
+    };
+    let creator = object.move_fields(fields).or(creator);
+    if let Some((owner, _)) = live {
+        owner.keep();
+    }
+    OBJECTS.with_borrow_mut(|objects| {
+        if let Some(live) = objects.get_mut(id) {
+            live.fields = Some(fields);
+        }
+    });
+    ENDING.with_borrow_mut(|ending| {
+        if let Some(ending) = ending.get_mut(&id) {
+            ending.fields = Some(fields);
+        }
+    });
+    let kept = Kept {
+        fields,
+        holders: Vec::new(),
+        share: Rc::downgrade(&share),
+    };
+    all.borrow_mut().0.insert(id, kept);
+    if let Some(creator) = creator {
+        hold(id, creator);
+    }
+    Shared { object, share }
+}
+
+/// Keeps a shared object at least until `holder` is gone.
+fn hold(id: Id, holder: Owner) {
+    // In its own handler, an object would keep itself.
+    if OBJECTS.with_borrow(|objects| objects.get(id).is_some_and(|live| live.owner == holder)) {
+        return;
+    }
+    let all = crate::runtime_local::state::<AllKept>();
+    let mut all = all.borrow_mut();
+    let Some(kept) = all.0.get_mut(&id) else {
+        return;
+    };
+    // Last, because other cleanups can still use the object.
+    if !kept.holders.contains(&holder) && holder.on_last_cleanup(move || give_up(id, Some(holder)))
+    {
+        kept.holders.push(holder);
+    }
+}
+
+/// Ends a shared object when neither a holder nor a [`Shared`] is left.
+fn give_up(id: Id, holder: Option<Owner>) {
+    let all = crate::runtime_local::state::<AllKept>();
+    let unused = {
+        let mut all = all.borrow_mut();
+        let Some(kept) = all.0.get_mut(&id) else {
+            return;
+        };
+        kept.holders.retain(|other| Some(*other) != holder);
+        if !kept.holders.is_empty() || kept.share.strong_count() > 0 {
+            return;
+        }
+        all.0.remove(&id)
+    };
+    close(id);
+    if let Some(kept) = unused {
+        kept.fields.dispose();
+    }
 }
 
 type Made<H> = Rc<RefCell<Vec<(Id, Weak<H>)>>>;

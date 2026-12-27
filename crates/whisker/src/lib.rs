@@ -92,7 +92,7 @@ pub use whisker_macros::{
     render,
 };
 
-pub use whisker_runtime::module_object::{Handlers, ModuleContext, ModuleError};
+pub use whisker_runtime::module_object::{Handlers, ModuleContext, ModuleError, Shared};
 
 /// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
 /// and [`data`](macro@crate::data) expansions.

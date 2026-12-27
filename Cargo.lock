@@ -6835,16 +6835,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisker-audio-web"
-version = "0.14.11"
-dependencies = [
- "wasm-bindgen-futures",
- "web-sys",
- "whisker",
- "whisker-web",
-]
-
-[[package]]
 name = "whisker-build"
 version = "0.19.7"
 dependencies = [

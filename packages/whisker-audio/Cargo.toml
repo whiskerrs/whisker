@@ -12,28 +12,27 @@ categories.workspace = true
 description = "Whisker audio playback for Android, iOS, and Web, with imperative controls and reactive playback status."
 readme = "../../README.md"
 
-# Phase K — explicit `include` list so a `cargo publish` of this
-# crate ships the Kotlin + Swift platform sources alongside
-# `src/lib.rs`.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
-    "src/lib.rs",
-    "src/plugin.rs",
-    "src/runtime.rs",
+    "src/**/*.rs",
     "bin/**/*.rs",
-    "android/**/*.kt",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
 ]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.audio" }
+ios = { manifest = "ios/Package.swift" }
+web = { manifest = "web/package.json" }
+macos = { kind = "common" }
+windows = { kind = "common" }
+linux = { kind = "common" }
 
 # Plugin registration — Whisker walks the consuming app's dep
 # tree, picks this entry up, builds the `whisker-audio-plugin`
@@ -82,3 +81,6 @@ default = ["runtime"]
 # normal app dependencies "just work". Off-on-probe so the config
 # probe build stays fast.
 runtime = ["dep:whisker"]
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }
