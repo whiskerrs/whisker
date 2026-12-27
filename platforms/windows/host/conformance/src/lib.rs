@@ -54,4 +54,7 @@ unsafe extern "C" {
         height: u32,
         rgba: *mut u8,
     ) -> bool;
+    pub fn whisker_host_conformance_use_event_loop();
+    pub fn whisker_host_conformance_turn_event_loop();
+    pub fn whisker_windows_post(work: extern "C" fn());
 }

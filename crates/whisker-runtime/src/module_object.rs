@@ -5,17 +5,20 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::marker::PhantomData;
-use std::pin::Pin;
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::task::{Context, Poll, Waker};
 
+use futures_util::FutureExt;
 use futures_util::future::{AbortHandle, Abortable};
 
 use crate::reactive::{Owner, on_cleanup};
 use crate::running_method::calling;
+use crate::runtime_context;
 
 /// Why a call to a module's Host implementation gave no value.
 #[derive(Clone, Debug, PartialEq)]
@@ -429,11 +432,29 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
     let _cancel = Cancel(abort);
     let (sender, receiver) = futures_channel::oneshot::channel();
     spawn(Box::pin(async move {
-        if let Ok(result) = Abortable::new(body, registration).await {
+        let mut body = pin!(Abortable::new(
+            AssertUnwindSafe(body).catch_unwind(),
+            registration
+        ));
+        let result = poll_fn(|context| {
+            // A synchronous method can run the event loop before it returns.
+            if runtime_context::is_active() {
+                let waker = context.waker().clone();
+                runtime_context::after_leaving(move || waker.wake());
+                return Poll::Pending;
+            }
+            body.as_mut().poll(context)
+        });
+        if let Ok(result) = result.await {
             let _ = sender.send(result);
         }
     }));
-    receiver.await.unwrap_or(Err(ModuleError::Detached))
+    match receiver.await {
+        Ok(Ok(result)) => result,
+        // The caller's error boundary handles a panic, as it does for a synchronous method.
+        Ok(Err(panic)) => resume_unwind(panic),
+        Err(_) => Err(ModuleError::Detached),
+    }
 }
 
 enum Progress {

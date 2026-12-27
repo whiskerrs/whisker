@@ -14,6 +14,8 @@ pub mod ffi_module;
 pub mod ffi_object;
 #[doc(hidden)]
 pub mod ffi_runtime;
+#[doc(hidden)]
+pub mod host_loop;
 mod value_codec;
 
 /// Forces Android's JNI glue archive into the final application library.

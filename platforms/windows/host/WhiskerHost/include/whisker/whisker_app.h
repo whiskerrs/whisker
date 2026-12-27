@@ -17,6 +17,10 @@ typedef struct WhiskerWindowsAppOptions {
 // HRESULT.
 int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options);
 
+// Runs `work` on the UI thread's DispatcherQueue. Can be called from any thread, and does nothing
+// while no application runs.
+void whisker_windows_post(void (*work)(void));
+
 #ifdef __cplusplus
 }
 #endif

@@ -384,6 +384,10 @@ pub mod __driver_runtime {
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
         dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,
     };
+    #[cfg(not(target_os = "windows"))]
+    pub use whisker_driver::host_loop::use_platform_loop;
+    #[cfg(target_os = "windows")]
+    pub use whisker_driver::host_loop::{run_next, use_event_loop};
 }
 
 /// Stable C-ABI types referenced by code emitted from [`main`](crate::main).

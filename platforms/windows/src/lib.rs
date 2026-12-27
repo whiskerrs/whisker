@@ -10,6 +10,7 @@
 use std::error::Error;
 use std::fmt;
 
+use whisker::__driver_runtime::{run_next, use_event_loop};
 use whisker::runtime::module::{RustModuleDefinition, link_rust_modules};
 use whisker::{Element, ElementModuleDefinition};
 
@@ -81,6 +82,7 @@ struct WhiskerWindowsAppOptions {
 
 unsafe extern "C" {
     fn whisker_windows_run(options: *const WhiskerWindowsAppOptions) -> i32;
+    fn whisker_windows_post(work: extern "C" fn());
 }
 
 /// Runs the Whisker application in a WinUI window until the window closes.
@@ -98,6 +100,10 @@ pub fn run_with_application_hash(
     _application_hash: fn() -> u64,
 ) -> Result<(), WindowsError> {
     whisker::__module::use_rust_hosts();
+    use_event_loop(|| {
+        // SAFETY: the Host accepts work from any thread and drops it once the application has ended.
+        Box::new(|| unsafe { whisker_windows_post(run_next) })
+    });
     link_rust_modules(config.modules.into_iter().map(|module| module.service));
     let options = WhiskerWindowsAppOptions {
         title: config.title.as_ptr(),

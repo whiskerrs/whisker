@@ -15,6 +15,7 @@
 #include <winrt/Windows.Graphics.h>
 
 #include "capabilities.h"
+#include "event_loop.h"
 #include "graphics.h"
 #include "host_scene.h"
 
@@ -52,17 +53,19 @@ void Report(winrt::hresult_error const& error) {
                error.message().c_str());
 }
 
+void Turn() {
+  MSG message;
+  if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  } else {
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+  }
+}
+
 template <typename Operation>
 void Pump(Operation const& operation) {
-  while (operation.Status() == winrt::Windows::Foundation::AsyncStatus::Started) {
-    MSG message;
-    if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&message);
-      DispatchMessageW(&message);
-    } else {
-      MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
-    }
-  }
+  while (operation.Status() == winrt::Windows::Foundation::AsyncStatus::Started) Turn();
 }
 
 }  // namespace
@@ -192,3 +195,9 @@ extern "C" bool whisker_host_conformance_capture(WhiskerHostConformance* host, u
     return false;
   }
 }
+
+extern "C" void whisker_host_conformance_use_event_loop(void) {
+  whisker::SetEventLoop(SharedProcess()->queue.DispatcherQueue());
+}
+
+extern "C" void whisker_host_conformance_turn_event_loop(void) { Turn(); }

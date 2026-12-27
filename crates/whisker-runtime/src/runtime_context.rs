@@ -103,6 +103,13 @@ pub(crate) fn is_active() -> bool {
     ACTIVE_CONTEXT.with_borrow(Option::is_some)
 }
 
+/// Runs `work` once the context entered on this thread has been left.
+pub(crate) fn after_leaving(work: impl FnOnce() + 'static) {
+    let active = ACTIVE_CONTEXT.with_borrow(|active| active.as_ref().and_then(Weak::upgrade));
+    let active = active.expect("a context is entered");
+    active.waiting.borrow_mut().push(Box::new(work));
+}
+
 impl ContextInner {
     fn enter<R>(this: &Rc<Self>, f: impl FnOnce() -> R) -> R {
         assert!(
