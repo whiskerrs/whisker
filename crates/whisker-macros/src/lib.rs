@@ -470,6 +470,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
         pub unsafe extern "C" fn whisker_module_set_resolver(
             resolve: ::whisker::__driver_abi::ResolveModuleCallback,
         ) {
+            ::whisker::__driver_runtime::use_platform_loop();
             ::whisker::__driver_runtime::set_module_resolver(resolve)
         }
 

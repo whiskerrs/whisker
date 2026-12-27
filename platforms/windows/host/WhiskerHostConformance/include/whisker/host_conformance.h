@@ -39,6 +39,10 @@ uint32_t whisker_host_conformance_resource_state(WhiskerHostConformance* host, u
 bool whisker_host_conformance_capture(WhiskerHostConformance* host, uint32_t width,
                                       uint32_t height, uint8_t* rgba);
 
+// Makes `whisker_windows_post` use the calling thread, which must then turn its loop itself.
+void whisker_host_conformance_use_event_loop(void);
+void whisker_host_conformance_turn_event_loop(void);
+
 #ifdef __cplusplus
 }
 #endif

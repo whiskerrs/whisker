@@ -6,9 +6,7 @@
 > `whisker-local-store`, and `whisker-web-browser` use them. An annotation or type
 > that is not implemented yet is a compile error. `ModuleContext` has the
 > application context and the Activity on Android, and the window and view
-> controller on iOS and macOS. The body of an `async fn` in Rust runs on the
-> platform's event loop on Linux and the Web, and as a part of the task that waits
-> for it elsewhere. Every other module still uses the API
+> controller on iOS and macOS. Every other module still uses the API
 > described in [`module-api-design.md`](module-api-design.md). The implementation
 > plan, the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
@@ -759,7 +757,10 @@ impl Drop for Player {
 - `context` is one more argument than the contract's `new` has. Forgetting it is a
   compile error.
 - The body of an `async fn` runs outside Whisker's runtime, on the platform's UI
-  event loop: GLib on Linux, `DispatcherQueue` on Windows.
+  event loop: GLib on Linux, `DispatcherQueue` on Windows, the main looper on
+  Android, and the main run loop on iOS and macOS.
+- A panic in that body reaches the caller's error boundary, like a panic in a
+  synchronous method.
 - A View implements `fn new(context: ViewContext<super::Video>) -> Self`. It
   returns its widget through a `trait` other than `VideoSpec`, such as
   `LinuxView::widget()`, so that test fakes do not depend on GTK.
@@ -1763,6 +1764,7 @@ touches the runtime.**
   at once and the Host is not called again. Rust cleans up right after the current
   work.
 - Object handlers with an answer still pass.
+- `async` bodies of Hosts written in Rust wait until the current work ends.
 - Rust is not asked whether it uses a wheel event or
   [a key](#keys-and-shortcuts): the answer is "no", and the platform handles it.
 

@@ -60,6 +60,10 @@ name = "element_count"
 harness = false
 
 [[test]]
+name = "host_async"
+required-features = ["test-util"]
+
+[[test]]
 name = "module_contract"
 required-features = ["test-util"]
 

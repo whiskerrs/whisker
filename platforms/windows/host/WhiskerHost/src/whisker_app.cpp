@@ -15,6 +15,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
+#include "event_loop.h"
 #include "whisker/whisker_app.h"
 #include "whisker/whisker_view.h"
 
@@ -78,10 +79,15 @@ extern "C" int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options) 
                                        options->background_rgb[2]};
   try {
     init_apartment(apartment_type::single_threaded);
-    Application::Start([&](auto&&) { make<App>(title, background); });
+    Application::Start([&](auto&&) {
+      whisker::SetEventLoop(
+          winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread());
+      make<App>(title, background);
+    });
   } catch (winrt::hresult_error const& error) {
     hr = error.code();
   }
+  whisker::SetEventLoop(nullptr);
   MddBootstrapShutdown();
   return hr;
 }
