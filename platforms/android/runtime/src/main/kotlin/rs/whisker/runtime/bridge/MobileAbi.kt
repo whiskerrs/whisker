@@ -41,6 +41,7 @@ internal object MobileAbi {
     const val MODULE_ARGUMENT_OBJECT: Int = 0
     const val MODULE_ARGUMENT_BOOL: Int = 1
     const val MODULE_ARGUMENT_TEXT: Int = 2
+    const val MODULE_ARGUMENT_NUMBER: Int = 3
     const val MODULE_ANSWER_BYTES: Int = 0
     const val MODULE_ANSWER_UTF8: Int = 1
     const val MODULE_ANSWER_UTF16: Int = 2

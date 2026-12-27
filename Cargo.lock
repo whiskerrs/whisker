@@ -7300,14 +7300,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisker-keyboard-web"
-version = "0.14.11"
-dependencies = [
- "web-sys",
- "whisker-web",
-]
-
-[[package]]
 name = "whisker-layout"
 version = "0.19.7"
 dependencies = [

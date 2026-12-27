@@ -9,9 +9,38 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const encoder = new TextEncoder();
 let memory;
 let finish;
+let notifyRust;
 let view;
 
 export const context = Object.freeze({});
+
+/** The base of the classes generated for a `#[whisker::module]`. */
+export class ModuleObject {
+  // The two words of the id, once Rust knows the object.
+  #id;
+  // The calls of handlers before that.
+  #waiting = [];
+
+  static attach(object, low, high) {
+    // An author's class without handlers may leave out the base class.
+    if (!(#id in object)) return;
+    object.#id = [low, high];
+    for (const [handler, bytes] of object.#waiting) notifyRust(low, high, handler, bytes);
+    object.#waiting = undefined;
+  }
+
+  static notify(object, handler, bytes) {
+    if (object.#id) notifyRust(...object.#id, handler, bytes);
+    else object.#waiting.push([handler, bytes]);
+  }
+}
+
+/** Calls a handler of the Rust object by its number. */
+export function notify(object, handler, write) {
+  const writer = new Writer();
+  write(writer);
+  ModuleObject.notify(object, handler, writer.finish());
+}
 
 /** `run(method, call)` runs one method by its number and returns its answer. */
 export function register(name, check, run) {
@@ -35,6 +64,18 @@ class Call {
     return this.position(index) !== 0;
   }
 
+  i32(index) {
+    return view.getInt32(this.at + index * 8, true);
+  }
+
+  i64(index) {
+    return view.getBigInt64(this.at + index * 8, true);
+  }
+
+  f64(index) {
+    return view.getFloat64(this.at + index * 8, true);
+  }
+
   text(index) {
     const length = view.getUint32(this.at + index * 8 + 4, true);
     return decoder.decode(new Uint8Array(memory.buffer, this.position(index), length));
@@ -42,6 +83,7 @@ class Call {
 
   attach(created) {
     objects[this.slot] = { host: created, running: 0, ended: false };
+    ModuleObject.attach(created, this.slot, view.getUint32(this.at + 4, true));
   }
 
   object() {
@@ -98,7 +140,9 @@ function closeWhenIdle(entry) {
   }
 }
 
-/** Packs a `#[whisker::data]` value. */
+const scratch = new DataView(new ArrayBuffer(8));
+
+/** Packs values for Rust. */
 export class Writer {
   #bytes = [];
 
@@ -108,6 +152,29 @@ export class Writer {
 
   position(value) {
     for (let shift = 0; shift < 32; shift += 8) this.#bytes.push((value >>> shift) & 0xff);
+  }
+
+  i32(value) {
+    this.position(value);
+  }
+
+  i64(value) {
+    scratch.setBigInt64(0, value, true);
+    this.#scratch(8);
+  }
+
+  f32(value) {
+    scratch.setFloat32(0, value, true);
+    this.#scratch(4);
+  }
+
+  f64(value) {
+    scratch.setFloat64(0, value, true);
+    this.#scratch(8);
+  }
+
+  #scratch(length) {
+    for (let index = 0; index < length; index += 1) this.#bytes.push(scratch.getUint8(index));
   }
 
   text(value) {
@@ -142,9 +209,10 @@ export function crash(error) {
 
 // A Web Worker of a module runs the same WebAssembly without this object, so it has no classes.
 globalThis.__whisker_modules = {
-  connect(from, finishCall) {
+  connect(from, finishCall, notifyCall) {
     memory = from;
     finish = finishCall;
+    notifyRust = notifyCall;
   },
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,

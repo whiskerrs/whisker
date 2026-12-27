@@ -159,3 +159,11 @@ void whisker_module_finish(int64_t call, bool failed, int64_t integer, uint32_t 
   (void)data;
   (void)count;
 }
+
+void whisker_module_notify(int64_t object, uint32_t handler, const uint8_t *arguments,
+                           size_t count) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+}

@@ -25,7 +25,7 @@ pub(crate) fn render(
         data_class(&mut out, data)?;
     }
     for object in &contract.objects {
-        base_class(&mut out, &object.methods)?;
+        base_class(&mut out, object)?;
         glue(&mut out, &object.methods)?;
     }
     let directory = package.replace('`', "").replace('.', "/");
@@ -90,6 +90,10 @@ fn case_list(name: &Ident) -> String {
 fn write_value(value: &str, ty: &Type) -> String {
     match ty {
         Type::Bool => format!("bool({value})"),
+        Type::I32 => format!("i32({value})"),
+        Type::I64 => format!("i64({value})"),
+        Type::F32 => format!("f32({value})"),
+        Type::F64 => format!("f64({value})"),
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
@@ -97,7 +101,8 @@ fn write_value(value: &str, ty: &Type) -> String {
     }
 }
 
-fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
+fn base_class(out: &mut String, object: &Object) -> Result<()> {
+    let methods = &object.methods;
     writeln!(
         out,
         "\npublic abstract class {} : ModuleObject() {{",
@@ -118,8 +123,46 @@ fn base_class(out: &mut String, methods: &Methods) -> Result<()> {
             returns(&method.output)
         )?;
     }
+    for (number, handler) in object.handlers() {
+        let arguments: Vec<_> = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| format!("{}: {}", member(argument), kotlin_type(ty)))
+            .collect();
+        writeln!(
+            out,
+            "\n    protected fun {}({}) {{",
+            member(&handler.name),
+            arguments.join(", ")
+        )?;
+        let capacity: usize = handler
+            .arguments
+            .iter()
+            .map(|(_, ty)| packed_size(ty))
+            .sum();
+        writeln!(
+            out,
+            "        ModuleGlue.notify(this, {number}, ModuleWriter({capacity}).apply {{"
+        )?;
+        for (argument, ty) in &handler.arguments {
+            writeln!(out, "            {}", write_value(&member(argument), ty))?;
+        }
+        writeln!(out, "        }})\n    }}")?;
+    }
     writeln!(out, "}}")?;
     Ok(())
+}
+
+/// How many bytes a value usually takes. The writer grows when it takes more.
+fn packed_size(ty: &Type) -> usize {
+    match ty {
+        Type::Unit => 0,
+        Type::Bool => 1,
+        Type::I32 | Type::F32 => 4,
+        Type::I64 | Type::F64 => 8,
+        Type::Str | Type::String | Type::Data(_) => 64,
+        Type::Option(inner) => 1 + packed_size(inner),
+    }
 }
 
 fn glue(out: &mut String, methods: &Methods) -> Result<()> {
@@ -180,6 +223,8 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
         );
         let returned = match &method.output {
             Type::Data(_) => ": ByteArray".to_owned(),
+            Type::I32 | Type::I64 => ": Long".to_owned(),
+            Type::F32 | Type::F64 => ": Double".to_owned(),
             other => returns(other),
         };
         writeln!(
@@ -196,6 +241,8 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
                     "val writer = ModuleWriter()\n        writer.put({call})\n        return writer.finish()"
                 )
             }
+            Type::I32 => format!("return {call}.toLong()"),
+            Type::F32 => format!("return {call}.toDouble()"),
             _ => format!("return {call}"),
         };
         writeln!(out, "        {body}\n    }}")?;
@@ -257,7 +304,8 @@ fn parameters(method: &Method) -> String {
                 .iter()
                 .enumerate()
                 .map(|(index, (_, ty))| match ty {
-                    Type::Data(_) => format!("a{index}: Long"),
+                    Type::I32 | Type::I64 | Type::Data(_) => format!("a{index}: Long"),
+                    Type::F32 | Type::F64 => format!("a{index}: Double"),
                     ty => format!("a{index}: {}", kotlin_type(ty)),
                 }),
         )
@@ -269,6 +317,8 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
     let arguments = method.arguments.iter().enumerate();
     arguments.map(|(index, (_, ty))| match ty {
         Type::Data(data) => format!("{}[a{index}.toInt()]", case_list(data)),
+        Type::I32 => format!("a{index}.toInt()"),
+        Type::F32 => format!("a{index}.toFloat()"),
         _ => format!("a{index}"),
     })
 }
@@ -292,6 +342,8 @@ fn jni_type(ty: &Type) -> &'static str {
     match ty {
         Type::Unit => "V",
         Type::Bool => "Z",
+        Type::I32 | Type::I64 => "J",
+        Type::F32 | Type::F64 => "D",
         Type::Str | Type::String | Type::Option(_) => "Ljava/lang/String;",
         Type::Data(_) => "[B",
     }
@@ -308,6 +360,10 @@ fn kotlin_type(ty: &Type) -> String {
     match ty {
         Type::Unit => "Unit".into(),
         Type::Bool => "Boolean".into(),
+        Type::I32 => "Int".into(),
+        Type::I64 => "Long".into(),
+        Type::F32 => "Float".into(),
+        Type::F64 => "Double".into(),
         Type::Str | Type::String => "String".into(),
         Type::Option(inner) => format!("{}?", kotlin_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
@@ -380,7 +436,11 @@ mod tests {
             "    val subTitle: String?,\n    val author: Author,\n)",
             "    val `class`: String,\n    val known: Boolean?,\n)",
             "    optional(value.known) { bool(it) }\n",
-            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n    public abstract suspend fun find(signal: String, order: Order): Note\n    public abstract suspend fun sync()\n}",
+            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n    public abstract suspend fun find(signal: String, order: Order): Note\n    public abstract suspend fun sync()\n    public abstract fun seek(to: Long, by: Float): Int\n    public abstract suspend fun length(line: Int): Double\n",
+            "    protected fun onChange(note: Note?, by: Order) {\n        ModuleGlue.notify(this, 0, ModuleWriter(129).apply {\n            optional(note) { put(it) }\n            put(by)\n        })\n    }\n",
+            "    protected fun onMoved(writer: Double, `in`: Long) {\n        ModuleGlue.notify(this, 1, ModuleWriter(16).apply {\n            f64(writer)\n            i64(`in`)\n        })\n",
+            "    fun seek_11(id: Long, a0: Long, a1: Double): Long {\n        return (ModuleGlue.get(id) as Notes).seek(a0, a1.toFloat()).toLong()\n",
+            "(it as Notes).length(a0.toInt())",
             "public enum class Order { Newest, Title }",
             "fun sort_7(id: Long, a0: Long)",
             ".sort(casesOfOrder[a0.toInt()])",
@@ -405,6 +465,8 @@ mod tests {
             "\"order_8\", \"(J)[B\"",
             "\"find_9\", \"(JLjava/lang/String;JJ)V\"",
             "\"sync_10\", \"(JJ)V\"",
+            "\"seek_11\", \"(JJD)J\"",
+            "\"length_12\", \"(JJJ)V\"",
         ] {
             assert!(
                 registration.contains(expected),

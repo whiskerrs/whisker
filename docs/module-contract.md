@@ -439,7 +439,10 @@ listener, or a download that reports progress.
 - A handler with an answer throws `ModuleError.Detached` once its object has
   ended.
 - **An exception from a method that does not return `Result` stops the app** with
-  the original stack trace. So does a panic in a handler.
+  the original stack trace.
+- A panic in a handler reaches the error boundary around the component that created
+  the object. Without a boundary it stops the app. In Android and iOS release
+  builds every panic stops the app, whether or not there is a boundary.
 - A handler can also return `Result`. `Err` is thrown as a typed error in Kotlin
   and Swift. A notification cannot return `Result`.
 
@@ -1783,7 +1786,8 @@ Authors do not see this layer.
 
 - Methods and handlers are called by number. Names are looked up only during
   registration.
-- Numbers and booleans are passed directly.
+- A method's numbers and booleans are passed directly. A handler's arguments are
+  packed into one byte buffer, like a `struct`.
 - Strings are `jstring` on Android, and a pointer and length on iOS.
 - A `struct`, `enum`, or list is packed into one byte buffer, because creating
   objects one by one through JNI is slow.

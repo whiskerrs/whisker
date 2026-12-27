@@ -6,11 +6,17 @@ use std::sync::{Arc, Mutex};
 
 use crate::RuntimeWakeHandle;
 
-type Dispatch = Box<dyn FnOnce() + Send + 'static>;
+enum Dispatch {
+    Run(Box<dyn FnOnce() + Send + 'static>),
+    /// Tasks run before anything posted after it.
+    Tasks,
+}
 
 struct DispatchState {
     open: bool,
     queue: VecDeque<Dispatch>,
+    /// A wake is on its way for what is in `queue`.
+    woken: bool,
 }
 
 /// Cloneable handle that posts work into one runtime instance.
@@ -30,17 +36,27 @@ impl RuntimeDispatcher {
             state: Arc::new(Mutex::new(DispatchState {
                 open: true,
                 queue: VecDeque::new(),
+                woken: false,
             })),
             wake,
         }
     }
 
-    /// Posts one closure and wakes the owning Host event loop.
+    /// Posts one closure and wakes the owning Host event loop, unless earlier work still waits there.
     ///
     /// Returns `false` and drops the closure if the runtime has already been
     /// unmounted. This makes handles retained by long-lived workers safe to
     /// call after Host teardown.
     pub fn post(&self, callback: impl FnOnce() + Send + 'static) -> bool {
+        self.push(Dispatch::Run(Box::new(callback)))
+    }
+
+    /// Lets the tasks that are ready now run before what is posted after this.
+    pub(crate) fn post_tasks(&self) {
+        self.push(Dispatch::Tasks);
+    }
+
+    fn push(&self, dispatch: Dispatch) -> bool {
         let mut state = self
             .state
             .lock()
@@ -48,9 +64,13 @@ impl RuntimeDispatcher {
         if !state.open {
             return false;
         }
-        state.queue.push_back(Box::new(callback));
+        state.queue.push_back(dispatch);
+        // One wake for all of it: a sensor on another thread can post faster than the Host wakes.
+        let woken = std::mem::replace(&mut state.woken, true);
         drop(state);
-        self.wake.wake();
+        if !woken {
+            self.wake.wake();
+        }
         true
     }
 
@@ -62,7 +82,17 @@ impl RuntimeDispatcher {
             .pop_front()
     }
 
-    fn pending(&self) -> usize {
+    /// The number of closures to run now. Anything posted from here on wakes the Host again.
+    fn start_draining(&self) -> usize {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.woken = false;
+        state.queue.len()
+    }
+
+    pub(crate) fn pending(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -103,19 +133,33 @@ pub fn drain_runtime_dispatches() {
     let Some(dispatcher) = dispatcher else {
         return;
     };
+    // Runs after a panic too.
+    struct Rest<'a>(&'a RuntimeDispatcher);
+    impl Drop for Rest<'_> {
+        fn drop(&mut self) {
+            let mut state = self
+                .0
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !state.queue.is_empty() && !std::mem::replace(&mut state.woken, true) {
+                drop(state);
+                self.0.wake.wake();
+            }
+        }
+    }
+    let _rest = Rest(&dispatcher);
     // A callback that posts again waits for the next drain, or a self-posting loop would never yield to the Host.
-    let pending = dispatcher.pending();
+    let pending = dispatcher.start_draining();
     for _ in 0..pending.min(DISPATCH_CAP) {
-        let Some(callback) = dispatcher.pop() else {
-            return;
-        };
-        callback();
+        match dispatcher.pop() {
+            Some(Dispatch::Run(callback)) => callback(),
+            Some(Dispatch::Tasks) | None => return,
+        }
     }
-    if pending <= DISPATCH_CAP {
-        return;
+    if pending > DISPATCH_CAP {
+        eprintln!(
+            "whisker-runtime: UI dispatch exceeded {DISPATCH_CAP} callbacks; deferring the remainder"
+        );
     }
-    crate::runtime_wake::wake_runtime();
-    eprintln!(
-        "whisker-runtime: UI dispatch exceeded {DISPATCH_CAP} callbacks; deferring the remainder"
-    );
 }

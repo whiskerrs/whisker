@@ -3,20 +3,25 @@
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::marker::PhantomData;
+use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use futures_util::FutureExt;
 use futures_util::future::{AbortHandle, Abortable};
 
-use crate::reactive::{Owner, on_cleanup};
+use crate::RuntimeDispatcher;
+use crate::lifetime::Execution;
+use crate::reactive::error::{ErrorPhase, catch};
+use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
 use crate::runtime_context;
 
@@ -49,13 +54,58 @@ impl std::error::Error for ModuleError {}
 /// What a Rust implementation of a module receives when Whisker creates it.
 #[non_exhaustive]
 pub struct ModuleContext<T> {
+    /// Calls the object's `#[whisker::handlers]`.
+    pub handlers: Handlers<T>,
+}
+
+/// Calls the `#[whisker::handlers]` of one object from its Rust implementation.
+///
+/// It has a method for each handler, which returns at once and works from any
+/// thread. The handler runs later on the UI thread, in the order of the calls.
+/// Nothing happens once the object has ended.
+pub struct Handlers<T> {
     id: Id,
     object: PhantomData<fn() -> T>,
 }
 
+impl<T> Clone for Handlers<T> {
+    fn clone(&self) -> Self {
+        Self::of(self.id)
+    }
+}
+
+impl<T> Handlers<T> {
+    fn of(id: Id) -> Self {
+        Self {
+            id,
+            object: PhantomData,
+        }
+    }
+}
+
+impl<T: Handled> Handlers<T> {
+    #[doc(hidden)]
+    pub fn __notify(&self, handler: impl FnOnce(T) + Send + 'static) {
+        notify(
+            self.id,
+            Notification::Rust(Box::new(|receiver| {
+                handler(*receiver.object().downcast_ref().expect("its type"))
+            })),
+        );
+    }
+}
+
+impl<T: Handled> Deref for Handlers<T> {
+    type Target = T::Calls;
+
+    fn deref(&self) -> &T::Calls {
+        T::calls(self)
+    }
+}
+
 /// Identifies one object. Never reused within a process.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id(i64);
 
 impl Id {
@@ -76,14 +126,84 @@ impl Id {
     }
 }
 
+/// Implemented by `#[whisker::module]`.
+#[doc(hidden)]
+pub trait Module: Copy + 'static {
+    /// Creates the fields, which belong to the current Owner.
+    fn from_id(id: Id) -> Self;
+
+    fn id(self) -> Id;
+}
+
+/// A field of a `#[whisker::module]`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be a field of a module",
+    label = "a field is an `RwSignal` whose type implements `Default`"
+)]
+pub trait ModuleField: Copy {
+    fn create() -> Self;
+}
+
+impl<T: Default + 'static> ModuleField for RwSignal<T> {
+    fn create() -> Self {
+        Self::new(T::default())
+    }
+}
+
+/// Implemented by `#[whisker::handlers]`.
+#[doc(hidden)]
+pub trait Handled: Module {
+    const CHECK: u64;
+    /// The `dyn` trait whose methods [`Handlers`] has.
+    type Calls: ?Sized;
+
+    fn calls(handlers: &Handlers<Self>) -> &Self::Calls;
+    fn receive(self, handler: u32, reader: &mut Reader<'_>);
+}
+
+/// The handlers of a module as a value, because a module may have none.
+#[doc(hidden)]
+pub struct HandlerTable<T> {
+    check: u64,
+    receive: fn(T, u32, &mut Reader<'_>),
+}
+
+/// `Probe::<T>::HANDLERS` is the table when `T` is [`Handled`], and `None` from [`NotHandled`]
+/// otherwise, because the compiler prefers the inherent constant.
+#[doc(hidden)]
+pub struct Probe<T>(PhantomData<T>);
+
+impl<T: Handled> Probe<T> {
+    pub const HANDLERS: Option<HandlerTable<T>> = Some(HandlerTable {
+        check: <T as Handled>::CHECK,
+        receive: T::receive,
+    });
+}
+
+#[doc(hidden)]
+pub trait NotHandled<T> {
+    const HANDLERS: Option<HandlerTable<T>> = None;
+}
+
+impl<T> NotHandled<T> for Probe<T> {}
+
+/// The same function as `whisker_macro_syntax::contract::object_check`.
+#[doc(hidden)]
+pub const fn object_check<T>(methods: u64, handlers: &Option<HandlerTable<T>>) -> u64 {
+    match handlers {
+        Some(handlers) => hash_number(methods, handlers.check),
+        None => methods,
+    }
+}
+
 /// Implemented by `#[whisker::methods]`.
 #[doc(hidden)]
-pub trait Object: Copy + 'static {
+pub trait Object: Module {
     /// `<crate>:<struct>`, the name generated glue registers.
     const NAME: &'static str;
     const CHECK: u64;
-
-    fn from_id(id: Id) -> Self;
+    const HANDLERS: Option<HandlerTable<Self>>;
 
     /// The constructor of the Rust implementation this crate has for the target.
     fn linked() -> Option<Rc<dyn Any>>;
@@ -104,6 +224,8 @@ pub type Created<H> = Rc<dyn Fn(Id, &Rc<H>)>;
 pub enum Argument<'a> {
     Object(Id),
     Bool(bool),
+    Integer(i64),
+    Number(f64),
     Case(u32),
     Text(&'a str),
     /// The number of an `async` call, which the Host gives back to [`finish`].
@@ -125,6 +247,7 @@ pub trait Case {
 #[derive(Debug, Default)]
 pub struct Answer {
     pub integer: i64,
+    pub number: f64,
     pub text: Option<String>,
     pub bytes: Vec<u8>,
 }
@@ -183,6 +306,18 @@ enum Target {
 struct Live {
     target: Target,
     owner: Owner,
+    /// `None` when the module has no handlers.
+    receiver: Option<Rc<dyn Receiver>>,
+    /// The Owner of the fields, which outlive the object.
+    creator: Option<Owner>,
+}
+
+/// An object that has ended while notifications sent before that wait.
+struct Ending {
+    receiver: Rc<dyn Receiver>,
+    creator: Option<Owner>,
+    /// What the constructor sent and [`connect`] has not applied.
+    waiting: Vec<Notification>,
 }
 
 struct Slot {
@@ -200,12 +335,14 @@ impl Objects {
     fn reserve(&mut self) -> Id {
         let slot = self.free.pop().unwrap_or_else(|| {
             self.slots.push(Slot {
-                generation: 1,
+                generation: 0,
                 live: None,
             });
             u32::try_from(self.slots.len() - 1).expect("too many module objects")
         });
-        Id::new(slot, self.slots[slot as usize].generation)
+        let generation = next_generation();
+        self.slots[slot as usize].generation = generation;
+        Id::new(slot, generation)
     }
 
     fn get(&self, id: Id) -> Option<&Live> {
@@ -221,18 +358,22 @@ impl Objects {
             .slots
             .get_mut(id.slot())
             .filter(|slot| slot.generation == id.generation())?;
-        let live = slot.live.take();
-        // A slot whose generation cannot grow is retired, because ids are never reused.
-        if slot.generation < i32::MAX as u32 {
-            slot.generation += 1;
-            self.free.push(id.slot() as u32);
-        }
-        live
+        slot.generation = 0;
+        self.free.push(id.slot() as u32);
+        slot.live.take()
     }
+}
+
+/// Counts across threads, because [`ROUTES`] holds the ids of every thread, and stays above 0,
+/// which marks a free slot.
+fn next_generation() -> u32 {
+    static CREATED: AtomicU32 = AtomicU32::new(0);
+    CREATED.fetch_add(1, Ordering::Relaxed) % i32::MAX as u32 + 1
 }
 
 thread_local! {
     static OBJECTS: RefCell<Objects> = RefCell::default();
+    static ENDING: RefCell<HashMap<Id, Ending>> = RefCell::default();
     static NATIVE_CLASSES: RefCell<HashMap<TypeId, &'static dyn NativeClass>> = RefCell::default();
 }
 
@@ -295,6 +436,7 @@ pub fn create<T: Object>(
     impl Drop for Pending {
         fn drop(&mut self) {
             if !self.committed {
+                routes().remove(&self.id);
                 OBJECTS.with_borrow_mut(|objects| objects.release(self.id));
                 self.owner.dispose();
             }
@@ -308,6 +450,9 @@ pub fn create<T: Object>(
         committed: false,
     };
     let id = pending.id;
+    if T::HANDLERS.is_some() {
+        routes().insert(id, Route::Connecting(Vec::new()));
+    }
     let target = calling(
         || format!("{}::new", T::NAME),
         || {
@@ -319,20 +464,199 @@ pub fn create<T: Object>(
                 Implementation::Rust(constructor) => Target::Rust(rust(
                     &*constructor,
                     ModuleContext {
-                        id,
-                        object: PhantomData,
+                        handlers: Handlers::of(id),
                     },
                 )?),
             })
         },
     )?;
     let owner = pending.owner;
+    let object = T::from_id(id);
+    let receiver = T::HANDLERS.map(|handlers| -> Rc<dyn Receiver> {
+        Rc::new(Receiving {
+            object,
+            receive: handlers.receive,
+        })
+    });
     OBJECTS.with_borrow_mut(|objects| {
-        objects.slots[id.slot()].live = Some(Live { target, owner });
+        objects.slots[id.slot()].live = Some(Live {
+            target,
+            owner,
+            receiver,
+            creator: Owner::current(),
+        });
     });
     pending.committed = true;
     owner.with(|| on_cleanup(move || close(id)));
-    Ok(T::from_id(id))
+    if T::HANDLERS.is_some() {
+        connect(id);
+    }
+    Ok(object)
+}
+
+/// The Rust object that notifications of one Host object reach.
+trait Receiver {
+    fn receive(&self, handler: u32, reader: &mut Reader<'_>);
+    fn object(&self) -> &dyn Any;
+}
+
+struct Receiving<T> {
+    object: T,
+    receive: fn(T, u32, &mut Reader<'_>),
+}
+
+impl<T: Copy + 'static> Receiver for Receiving<T> {
+    fn receive(&self, handler: u32, reader: &mut Reader<'_>) {
+        (self.receive)(self.object, handler, reader);
+    }
+
+    fn object(&self) -> &dyn Any {
+        &self.object
+    }
+}
+
+type RustCall = Box<dyn FnOnce(&dyn Receiver) + Send>;
+
+enum Notification {
+    Packed { handler: u32, arguments: Vec<u8> },
+    Rust(RustCall),
+}
+
+impl Notification {
+    fn apply(self, receiver: &dyn Receiver) {
+        match self {
+            Self::Packed { handler, arguments } => {
+                receiver.receive(handler, &mut Reader(&arguments));
+            }
+            Self::Rust(call) => call(receiver),
+        }
+    }
+}
+
+/// Where notifications of an object go. An object that has ended, or has no handlers, has none.
+enum Route {
+    /// `new` has not returned yet and applies them itself.
+    Connecting(Vec<Notification>),
+    Connected(RuntimeDispatcher),
+}
+
+static ROUTES: Mutex<BTreeMap<Id, Route>> = Mutex::new(BTreeMap::new());
+
+fn routes() -> MutexGuard<'static, BTreeMap<Id, Route>> {
+    ROUTES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn notify(id: Id, notification: Notification) {
+    let mut routes = routes();
+    match routes.get_mut(&id) {
+        Some(Route::Connecting(waiting)) => waiting.push(notification),
+        Some(Route::Connected(dispatcher)) => {
+            let dispatcher = dispatcher.clone();
+            drop(routes);
+            dispatcher.post(move || deliver(id, notification));
+        }
+        None => {}
+    }
+}
+
+/// Queues a call of a handler, from any thread. `arguments` is what generated glue packed.
+#[doc(hidden)]
+pub fn notify_packed(id: i64, handler: u32, arguments: Vec<u8>) {
+    notify(Id(id), Notification::Packed { handler, arguments });
+}
+
+/// Applies what the constructor sent, then sends the rest through the runtime's queue.
+fn connect(id: Id) {
+    let dispatcher = crate::runtime_dispatcher().expect("`create` checked it");
+    loop {
+        let waiting = match routes().get_mut(&id) {
+            Some(Route::Connecting(waiting)) if !waiting.is_empty() => std::mem::take(waiting),
+            Some(route) => {
+                *route = Route::Connected(dispatcher);
+                return;
+            }
+            // A handler closed the object.
+            None => {
+                let ending = ENDING.with_borrow_mut(|ending| {
+                    ending
+                        .get_mut(&id)
+                        .map(|ending| std::mem::take(&mut ending.waiting))
+                });
+                for notification in ending.into_iter().flatten() {
+                    deliver(id, notification);
+                }
+                forget(id);
+                return;
+            }
+        };
+        for notification in waiting {
+            deliver(id, notification);
+        }
+    }
+}
+
+fn deliver(id: Id, notification: Notification) {
+    let live = OBJECTS.with_borrow(|objects| {
+        let live = objects.get(id)?;
+        Some((live.receiver.clone()?, Some(live.owner)))
+    });
+    let ending = || {
+        ENDING.with_borrow(|ending| {
+            let ending = ending.get(&id)?;
+            Some((ending.receiver.clone(), ending.creator))
+        })
+    };
+    let Some((receiver, owner)) = live.or_else(ending) else {
+        return;
+    };
+    if owner.is_some_and(|owner| !owner.is_alive()) {
+        return;
+    }
+    let _execution = Execution::enter();
+    catch(owner, ErrorPhase::Callback, || {
+        let run = || untrack(|| notification.apply(&*receiver));
+        match owner {
+            Some(owner) => owner.with(run),
+            None => run(),
+        }
+    });
+}
+
+fn forget(id: Id) {
+    let ending = ENDING.try_with(|ending| ending.borrow_mut().remove(&id));
+    drop(ending);
+}
+
+/// Keeps the receiver of an ended object until what was sent before its end has arrived.
+fn finish_notifications(id: Id, receiver: Rc<dyn Receiver>, creator: Option<Owner>) {
+    let route = routes().remove(&id);
+    if creator.is_some_and(|creator| !creator.is_alive()) {
+        return;
+    }
+    let (waiting, dispatcher) = match route {
+        Some(Route::Connecting(waiting)) => (waiting, None),
+        Some(Route::Connected(dispatcher)) if dispatcher.pending() > 0 => {
+            (Vec::new(), Some(dispatcher))
+        }
+        _ => return,
+    };
+    let ending = Ending {
+        receiver,
+        creator,
+        waiting,
+    };
+    ENDING.with_borrow_mut(|all| all.insert(id, ending));
+    if let Some(dispatcher) = dispatcher {
+        // Dropped without running when the runtime ends first.
+        struct Forget(Id);
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                forget(self.0);
+            }
+        }
+        let last = Forget(id);
+        dispatcher.post(move || drop(last));
+    }
 }
 
 /// Ends an object. Does nothing when it has already ended.
@@ -341,6 +665,9 @@ pub fn close(id: Id) {
     let Some(live) = OBJECTS.with_borrow_mut(|objects| objects.release(id)) else {
         return;
     };
+    if let Some(receiver) = live.receiver {
+        finish_notifications(id, receiver, live.creator);
+    }
     live.owner.dispose();
     match live.target {
         Target::Native(class) => {
@@ -419,8 +746,17 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
         }
         Target::Rust(implementation) => rust(specific(&implementation)),
     };
+    let dispatcher = crate::runtime_dispatcher().expect("the object was created in a runtime");
     let Some(spawn) = SPAWN_HOST.get() else {
-        return body.await;
+        let result = body.await;
+        // What the body sent arrives before its result, as it does on a platform.
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        dispatcher.post(move || {
+            let _ = sender.send(());
+        });
+        dispatcher.post_tasks();
+        let _ = receiver.await;
+        return result;
     };
     struct Cancel(AbortHandle);
     impl Drop for Cancel {
@@ -447,6 +783,7 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
         });
         if let Ok(result) = result.await {
             let _ = sender.send(result);
+            dispatcher.post_tasks();
         }
     }));
     match receiver.await {
@@ -458,7 +795,8 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
 }
 
 enum Progress {
-    Waiting(Option<Waker>),
+    /// The task that waits, once it was polled.
+    Waiting(Option<(Waker, RuntimeDispatcher)>),
     Finished(Result<Answer, ModuleError>),
 }
 
@@ -493,8 +831,9 @@ impl Future for Call {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         CALLS.with_borrow_mut(|calls| {
-            if let Some(Progress::Waiting(waker)) = calls.running.get_mut(&self.number) {
-                *waker = Some(context.waker().clone());
+            if let Some(Progress::Waiting(task)) = calls.running.get_mut(&self.number) {
+                *task = crate::runtime_dispatcher()
+                    .map(|dispatcher| (context.waker().clone(), dispatcher));
                 return Poll::Pending;
             }
             match calls.running.remove(&self.number) {
@@ -520,17 +859,18 @@ impl Drop for Call {
 /// Gives an `async` call its result, on the UI thread. Does nothing after the call was cancelled.
 #[doc(hidden)]
 pub fn finish(call: i64, result: Result<Answer, ModuleError>) {
-    let waker = CALLS.with_borrow_mut(|calls| match calls.running.get_mut(&call) {
+    let task = CALLS.with_borrow_mut(|calls| match calls.running.get_mut(&call) {
         Some(progress @ Progress::Waiting(_)) => {
             match std::mem::replace(progress, Progress::Finished(result)) {
-                Progress::Waiting(waker) => waker,
+                Progress::Waiting(task) => task,
                 Progress::Finished(_) => None,
             }
         }
         _ => None,
     });
-    if let Some(waker) = waker {
+    if let Some((waker, dispatcher)) = task {
         waker.wake();
+        dispatcher.post_tasks();
     }
 }
 
@@ -586,7 +926,7 @@ pub fn set_host<T: Hosts<H>, H: 'static>() -> Fakes<H> {
 impl<T> ModuleContext<T> {
     #[doc(hidden)]
     pub fn id(&self) -> Id {
-        self.id
+        self.handlers.id
     }
 }
 
@@ -605,8 +945,12 @@ impl<'a> Reader<'a> {
         self.take(1)[0] != 0
     }
 
+    fn array<const N: usize>(&mut self) -> [u8; N] {
+        self.take(N).try_into().expect("this many bytes")
+    }
+
     fn length(&mut self) -> u32 {
-        u32::from_le_bytes(self.take(4).try_into().expect("four bytes"))
+        u32::from_le_bytes(self.array())
     }
 
     /// The position of an enum's case.
@@ -641,6 +985,22 @@ impl Shape for bool {
     const CHECK: u64 = hash_text(HASH_START, "bool");
 }
 
+impl Shape for i32 {
+    const CHECK: u64 = hash_text(HASH_START, "i32");
+}
+
+impl Shape for i64 {
+    const CHECK: u64 = hash_text(HASH_START, "i64");
+}
+
+impl Shape for f32 {
+    const CHECK: u64 = hash_text(HASH_START, "f32");
+}
+
+impl Shape for f64 {
+    const CHECK: u64 = hash_text(HASH_START, "f64");
+}
+
 impl Shape for str {
     const CHECK: u64 = hash_text(HASH_START, "str");
 }
@@ -656,6 +1016,30 @@ impl<T: Shape> Shape for Option<T> {
 impl Field for bool {
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag()
+    }
+}
+
+impl Field for i32 {
+    fn read(reader: &mut Reader<'_>) -> Self {
+        Self::from_le_bytes(reader.array())
+    }
+}
+
+impl Field for i64 {
+    fn read(reader: &mut Reader<'_>) -> Self {
+        Self::from_le_bytes(reader.array())
+    }
+}
+
+impl Field for f32 {
+    fn read(reader: &mut Reader<'_>) -> Self {
+        Self::from_le_bytes(reader.array())
+    }
+}
+
+impl Field for f64 {
+    fn read(reader: &mut Reader<'_>) -> Self {
+        Self::from_le_bytes(reader.array())
     }
 }
 
@@ -683,6 +1067,30 @@ impl Returned for bool {
     }
 }
 
+impl Returned for i32 {
+    fn from_answer(answer: Answer) -> Self {
+        answer.integer as Self
+    }
+}
+
+impl Returned for i64 {
+    fn from_answer(answer: Answer) -> Self {
+        answer.integer
+    }
+}
+
+impl Returned for f32 {
+    fn from_answer(answer: Answer) -> Self {
+        answer.number as Self
+    }
+}
+
+impl Returned for f64 {
+    fn from_answer(answer: Answer) -> Self {
+        answer.number
+    }
+}
+
 impl Returned for String {
     fn from_answer(answer: Answer) -> Self {
         answer.text.expect("generated glue returned the text")
@@ -698,6 +1106,11 @@ impl Returned for Option<String> {
 #[doc(hidden)]
 pub fn unpack<T: Field>(answer: &Answer) -> T {
     T::read(&mut Reader(&answer.bytes))
+}
+
+#[doc(hidden)]
+pub fn unknown_handler(object: &str, number: u32) -> ! {
+    panic!("the Host called handler {number} of `{object}`, which does not exist")
 }
 
 #[doc(hidden)]

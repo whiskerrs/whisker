@@ -2,7 +2,8 @@
 
 use wasm_bindgen::prelude::*;
 use whisker::__module::{
-    Answer, Argument, ModuleError, NativeClass, finish, set_host_spawner, set_native_resolver,
+    Answer, Argument, ModuleError, NativeClass, finish, notify_packed, set_host_spawner,
+    set_native_resolver,
 };
 
 #[wasm_bindgen]
@@ -14,7 +15,7 @@ extern "C" {
     static MODULES: Option<Modules>;
 
     #[wasm_bindgen(method)]
-    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue);
+    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue, notify: &JsValue);
 
     /// The class's number, or -1.
     #[wasm_bindgen(method)]
@@ -62,9 +63,13 @@ fn connect() {
         };
         finish(call as i64, result);
     });
-    // The page calls it for as long as it lives.
-    let finish = finish.into_js_value();
-    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish));
+    let notify = Closure::<dyn Fn(u32, u32, u32, Vec<u8>)>::new(|low, high, handler, arguments| {
+        let id = i64::from(high) << 32 | i64::from(low);
+        notify_packed(id, handler, arguments);
+    });
+    // The page calls them for as long as it lives.
+    let [finish, notify] = [finish.into_js_value(), notify.into_js_value()];
+    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish, &notify));
 }
 
 fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
@@ -97,19 +102,30 @@ impl NativeClass for JsClass {
 
 fn encode(argument: &Argument<'_>) -> Words {
     match argument {
-        // The slot. JavaScript never holds an object longer than Rust does.
-        Argument::Object(id) => [id.number() as u32, 0],
+        Argument::Object(id) => words(id.number()),
         Argument::Bool(value) => [u32::from(*value), 0],
-        Argument::Call(number) => [*number as u32, (*number >> 32) as u32],
+        Argument::Integer(number) | Argument::Call(number) => words(*number),
+        Argument::Number(value) => words(value.to_bits() as i64),
         Argument::Case(position) => [*position, 0],
         Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
     }
+}
+
+fn words(value: i64) -> Words {
+    [value as u32, (value >> 32) as u32]
 }
 
 fn decode(answer: &JsValue) -> Answer {
     let mut decoded = Answer::default();
     if let Some(value) = answer.as_bool() {
         decoded.integer = i64::from(value);
+    } else if let Some(number) = answer.as_f64() {
+        decoded.number = number;
+        decoded.integer = number as i64;
+    } else if answer.is_bigint() {
+        // Like a cast in Rust, the value keeps its lower 64 bits.
+        let value = js_sys::BigInt::as_int_n(64.0, answer.unchecked_ref());
+        decoded.integer = i64::try_from(value).unwrap_or_default();
     } else if let Some(bytes) = answer.dyn_ref::<js_sys::Uint8Array>() {
         decoded.bytes = bytes.to_vec();
     } else {

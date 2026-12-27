@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, DataKind, Method, Methods, Part, Type, check_value,
+    self as syntax, Data, DataKind, Handler, Handlers, Method, Methods, Type,
 };
 
 mod kotlin;
@@ -30,8 +30,16 @@ pub(crate) struct Contract {
 #[derive(Debug)]
 pub(crate) struct Object {
     pub methods: Methods,
+    pub handlers: Option<Handlers>,
     /// Compared with the value the compiler computed.
     pub check: u64,
+}
+
+impl Object {
+    fn handlers(&self) -> impl Iterator<Item = (u32, &Handler)> {
+        let handlers = self.handlers.iter().flat_map(|handlers| &handlers.handlers);
+        (0..).zip(handlers)
+    }
 }
 
 impl Contract {
@@ -74,6 +82,7 @@ impl Gate {
 struct Reader {
     modules: Vec<Ident>,
     methods: Vec<Methods>,
+    handlers: Vec<Handlers>,
     data: Vec<Data>,
 }
 
@@ -151,6 +160,7 @@ impl Reader {
                 let object = attribute.parse_args()?;
                 self.methods.push(syntax::parse_methods(object, item)?);
             }
+            ("handlers", Item::Impl(item)) => self.handlers.push(syntax::parse_handlers(item)?),
             // The macro reports the wrong kind of item with a better position.
             _ => {}
         }
@@ -183,8 +193,14 @@ impl Reader {
             let (Some(methods), None) = (declared.next(), declared.next()) else {
                 bail!("`{name}` needs exactly one trait with `#[whisker::methods({name})]`");
             };
-            let check = check(&methods.parts(), &by_name)
-                .with_context(|| format!("in the methods of `{name}`"))?;
+            let mut handlers = self.handlers.iter().filter(|h| h.object == *name);
+            let handlers = match (handlers.next(), handlers.next()) {
+                (handlers, None) => handlers,
+                _ => bail!("`{name}` has two blocks with `#[whisker::handlers]`"),
+            };
+            let check = syntax::object_check(methods, handlers, &by_name)
+                .map_err(|message| anyhow!(message))
+                .with_context(|| format!("in `{name}`"))?;
             for (argument, ty) in methods.methods.iter().flat_map(|method| &method.arguments) {
                 let is_struct = matches!(ty, Type::Data(data)
                     if matches!(by_name[&data.unraw().to_string()].kind, DataKind::Struct(_)));
@@ -195,6 +211,7 @@ impl Reader {
             }
             objects.push(Object {
                 methods: methods.clone(),
+                handlers: handlers.cloned(),
                 check,
             });
         }
@@ -208,15 +225,21 @@ impl Reader {
                 methods.object
             );
         }
+        if let Some(handlers) = self
+            .handlers
+            .iter()
+            .find(|handlers| !self.modules.contains(&handlers.object))
+        {
+            bail!(
+                "the handlers of `{0}` need a struct `{0}` with `#[whisker::module]`",
+                handlers.object
+            );
+        }
         Ok(Some(Contract {
             objects,
             data: self.data,
         }))
     }
-}
-
-fn check(parts: &[Part], data: &BTreeMap<String, Data>) -> Result<u64> {
-    check_value(parts, data).map_err(|message| anyhow!(message))
 }
 
 fn located(path: &Path, error: &syn::Error) -> anyhow::Error {
@@ -240,7 +263,7 @@ fn attributes(item: &Item) -> &[Attribute] {
     }
 }
 
-const ANNOTATIONS: [&str; 3] = ["module", "methods", "data"];
+const ANNOTATIONS: [&str; 4] = ["module", "methods", "handlers", "data"];
 
 /// Matches `#[whisker::name]`. An imported `#[name]` could be another crate's macro.
 fn annotation(attributes: &[Attribute]) -> Option<(String, &Attribute)> {
@@ -347,7 +370,12 @@ impl Contract {
             ensure_distinct(
                 &format!("`{}`", object.methods.trait_name),
                 camel_case,
-                object.methods.methods.iter().map(|method| &method.name),
+                object
+                    .methods
+                    .methods
+                    .iter()
+                    .map(|method| &method.name)
+                    .chain(object.handlers().map(|(_, handler)| &handler.name)),
             )?;
         }
         Ok(())
@@ -413,6 +441,13 @@ mod tests {
             fn order(&self) -> Result<Order, ModuleError>;
             async fn find(&self, signal: &str, order: Order) -> Result<Note, ModuleError>;
             async fn sync(&self) -> Result<(), ModuleError>;
+            fn seek(&self, to: i64, by: f32) -> Result<i32, ModuleError>;
+            async fn length(&self, line: i32) -> Result<f64, ModuleError>;
+        }
+        #[whisker::handlers] impl Notes {
+            fn on_change(&self, note: Option<Note>, by: Order) {}
+            fn on_moved(&self, writer: f64, r#in: i64) {}
+            fn on_end(&self) {}
         }
         #[whisker::data] enum Order { Newest, Title }
         #[whisker::data] struct Note { title: String, sub_title: Option<String>, author: Author }
@@ -477,6 +512,16 @@ mod tests {
             (
                 format!("{one} {methods} #[whisker::data] struct One {{ a: bool }}"),
                 "two annotated types",
+            ),
+            (
+                format!("{one} {methods} #[whisker::handlers] impl Two {{}}"),
+                "need a struct `Two`",
+            ),
+            (
+                format!(
+                    "{one} {methods} #[whisker::handlers] impl One {{}} #[whisker::handlers] impl One {{}}"
+                ),
+                "two blocks",
             ),
             (
                 "#[whisker::module] struct One {}

@@ -1,7 +1,7 @@
 #if defined(__ANDROID__)
 
-// Calls into generated module glue. Every call happens on the UI thread, below
-// a Java frame, so the thread is always attached.
+// Calls between Rust and generated module glue. Every call into Java happens on
+// the UI thread, below a Java frame, so the thread is always attached.
 
 #include "whisker_module_android.h"
 
@@ -98,6 +98,9 @@ static void call_module(void* data, uint32_t number,
             case WHISKER_MODULE_ARGUMENT_TEXT:
                 values[i].l = to_java(env, (const uint8_t*)arguments[i].text.ptr, arguments[i].text.len);
                 break;
+            case WHISKER_MODULE_ARGUMENT_NUMBER:
+                memcpy(&values[i].d, &arguments[i].integer, sizeof(jdouble));
+                break;
             default:
                 values[i].j = arguments[i].integer;
         }
@@ -113,6 +116,14 @@ static void call_module(void* data, uint32_t number,
             case 'Z':
                 answer->integer = (*env)->CallStaticBooleanMethodA(env, class->glue, method.id, values);
                 break;
+            case 'J':
+                answer->integer = (*env)->CallStaticLongMethodA(env, class->glue, method.id, values);
+                break;
+            case 'D': {
+                jdouble number = (*env)->CallStaticDoubleMethodA(env, class->glue, method.id, values);
+                memcpy(&answer->integer, &number, sizeof(number));
+                break;
+            }
             default:
                 returned = (*env)->CallStaticObjectMethodA(env, class->glue, method.id, values);
         }
@@ -196,6 +207,17 @@ static void JNICALL finish(JNIEnv* env, jclass glue, jlong call, jboolean failed
     }
 }
 
+static void JNICALL notify(JNIEnv* env, jclass glue, jlong object, jint handler, jbyteArray arguments,
+                           jint count) {
+    (void)glue;
+    uint8_t stack[STACK_UNITS];
+    uint8_t* bytes = count <= STACK_UNITS ? stack : malloc((size_t)count);
+    if (bytes == NULL) abort();
+    (*env)->GetByteArrayRegion(env, arguments, 0, count, (jbyte*)bytes);
+    whisker_module_notify(object, (uint32_t)handler, bytes, (size_t)count);
+    if (bytes != stack) free(bytes);
+}
+
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     g_vm = vm;
     jclass glue = (*env)->FindClass(env, "rs/whisker/module/ModuleGlue");
@@ -212,8 +234,9 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     (*env)->DeleteLocalRef(env, string);
     static const JNINativeMethod natives[] = {
         {"nativeFinish", "(JZJLjava/lang/Object;)V", (void*)finish},
+        {"nativeNotify", "(JI[BI)V", (void*)notify},
     };
-    if ((*env)->RegisterNatives(env, g_glue, natives, 1) != JNI_OK) return false;
+    if ((*env)->RegisterNatives(env, g_glue, natives, 2) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
     g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");

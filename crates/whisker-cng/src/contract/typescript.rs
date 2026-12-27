@@ -77,7 +77,7 @@ fn declarations(contract: &Contract) -> Result<String> {
             methods.trait_name.unraw()
         )?;
         for (_, method) in methods.numbered() {
-            let mut parameters: Vec<_> = parameters(method).collect();
+            let mut parameters: Vec<_> = parameters(&method.arguments).collect();
             let mut output = typescript_type(&method.output);
             if method.is_async {
                 parameters.push(format!("{}: AbortSignal", signal(method)));
@@ -90,21 +90,75 @@ fn declarations(contract: &Contract) -> Result<String> {
                 parameters.join(", "),
             )?;
         }
-        writeln!(out, "  abstract close(): void;\n}}")?;
+        writeln!(out, "  abstract close(): void;")?;
+        for (_, handler) in object.handlers() {
+            writeln!(
+                out,
+                "  protected {}({}): void;",
+                camel_case(&handler.name),
+                parameters(&handler.arguments)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
+        writeln!(out, "}}")?;
     }
     Ok(out)
 }
 
 fn base_classes(contract: &Contract) -> Result<String> {
     let mut out = HEADER.to_owned();
+    writeln!(out, "import * as $ from \"../runtime.js\";")?;
+    for data in &contract.data {
+        write_function(&mut out, data)?;
+    }
     for object in &contract.objects {
         writeln!(
             out,
-            "export class {} {{}}",
+            "\nexport class {} extends $.ModuleObject {{",
             object.methods.trait_name.unraw()
         )?;
+        for (number, handler) in object.handlers() {
+            let arguments: Vec<_> = (0..handler.arguments.len())
+                .map(|index| format!("a{index}"))
+                .collect();
+            let writes: String = arguments
+                .iter()
+                .zip(&handler.arguments)
+                .map(|(value, (_, ty))| format!("      {};\n", write_value(value, ty)))
+                .collect();
+            writeln!(
+                out,
+                "  {}({}) {{\n    $.notify(this, {number}, (writer) => {{\n{writes}    }});\n  }}",
+                camel_case(&handler.name),
+                arguments.join(", ")
+            )?;
+        }
+        writeln!(out, "}}")?;
     }
     Ok(out)
+}
+
+fn write_function(out: &mut String, data: &Data) -> Result<()> {
+    let name = data.name.unraw();
+    if let DataKind::Enum(cases) = &data.kind {
+        let cases: Vec<_> = cases.iter().map(quoted_case).collect();
+        writeln!(out, "\nexport const $cases{name} = [{}];", cases.join(", "))?;
+    }
+    writeln!(out, "\nexport function $write{name}(writer, value) {{")?;
+    match &data.kind {
+        DataKind::Struct(fields) => {
+            for (field, ty) in fields {
+                let value = format!("value.{}", camel_case(field));
+                writeln!(out, "  {};", write_value(&value, ty))?;
+            }
+        }
+        DataKind::Enum(_) => {
+            writeln!(out, "  writer.position($cases{name}.indexOf(value));")?;
+        }
+    }
+    writeln!(out, "}}")?;
+    Ok(())
 }
 
 /// Makes `tsc` compare each class with the contract, also when it does not extend the base class.
@@ -142,29 +196,10 @@ fn check_classes(contract: &Contract) -> Result<String> {
 fn glue(contract: &Contract, crate_name: &str) -> Result<String> {
     let mut out = HEADER.to_owned();
     writeln!(out, "import * as $ from \"../runtime.js\";")?;
+    writeln!(out, "import * as $w from \"./whisker.js\";")?;
     for object in &contract.objects {
         let class = object.methods.object.unraw();
         writeln!(out, "import {{ {class} }} from \"./{class}.js\";")?;
-    }
-    for data in &contract.data {
-        let name = data.name.unraw();
-        if let DataKind::Enum(cases) = &data.kind {
-            let cases: Vec<_> = cases.iter().map(quoted_case).collect();
-            writeln!(out, "\nconst $cases{name} = [{}];", cases.join(", "))?;
-        }
-        writeln!(out, "\nfunction $write{name}(writer, value) {{")?;
-        match &data.kind {
-            DataKind::Struct(fields) => {
-                for (field, ty) in fields {
-                    let value = format!("value.{}", camel_case(field));
-                    writeln!(out, "  {};", write_value(&value, ty))?;
-                }
-            }
-            DataKind::Enum(_) => {
-                writeln!(out, "  writer.position($cases{name}.indexOf(value));")?;
-            }
-        }
-        writeln!(out, "}}")?;
     }
     for object in &contract.objects {
         register(&mut out, object, crate_name)?;
@@ -203,7 +238,7 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         if method.is_async {
             let arguments: String = passed(method).map(|value| format!("{value}, ")).collect();
             let convert = match &method.output {
-                Type::Data(name) => format!("$.pack($write{})", name.unraw()),
+                Type::Data(name) => format!("$.pack($w.$write{})", name.unraw()),
                 _ => "(value) => value".into(),
             };
             writeln!(
@@ -229,7 +264,7 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
             Type::Unit => writeln!(out, "      {run};\n      return;")?,
             Type::Data(name) => writeln!(
                 out,
-                "      {{\n        const writer = new $.Writer();\n        $write{}(writer, {run});\n        return writer.finish();\n      }}",
+                "      {{\n        const writer = new $.Writer();\n        $w.$write{}(writer, {run});\n        return writer.finish();\n      }}",
                 name.unraw()
             )?,
             _ => writeln!(out, "      return {run};")?,
@@ -242,6 +277,10 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
 fn write_value(value: &str, ty: &Type) -> String {
     match ty {
         Type::Bool => format!("writer.bool({value})"),
+        Type::I32 => format!("writer.i32({value})"),
+        Type::I64 => format!("writer.i64({value})"),
+        Type::F32 => format!("writer.f32({value})"),
+        Type::F64 => format!("writer.f64({value})"),
         Type::Str | Type::String => format!("writer.text({value})"),
         Type::Data(name) => format!("$write{}(writer, {value})", name.unraw()),
         Type::Option(inner) => format!(
@@ -257,7 +296,10 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
     let arguments = method.arguments.iter().zip(1..);
     arguments.map(|((_, ty), index)| match ty {
         Type::Bool => format!("call.bool({index})"),
-        Type::Data(name) => format!("$cases{}[call.position({index})]", name.unraw()),
+        Type::I32 => format!("call.i32({index})"),
+        Type::I64 => format!("call.i64({index})"),
+        Type::F32 | Type::F64 => format!("call.f64({index})"),
+        Type::Data(name) => format!("$w.$cases{}[call.position({index})]", name.unraw()),
         _ => format!("call.text({index})"),
     })
 }
@@ -272,8 +314,8 @@ fn signal(method: &Method) -> &'static str {
     }
 }
 
-fn parameters(method: &Method) -> impl Iterator<Item = String> {
-    let arguments = method.arguments.iter();
+fn parameters(arguments: &[(Ident, Type)]) -> impl Iterator<Item = String> {
+    let arguments = arguments.iter();
     arguments.map(|(name, ty)| format!("{}: {}", parameter(name), typescript_type(ty)))
 }
 
@@ -325,6 +367,8 @@ fn typescript_type(ty: &Type) -> String {
     match ty {
         Type::Unit => "void".into(),
         Type::Bool => "boolean".into(),
+        Type::I32 | Type::F32 | Type::F64 => "number".into(),
+        Type::I64 => "bigint".into(),
         Type::Str | Type::String => "string".into(),
         Type::Option(inner) => format!("{} | undefined", typescript_type(inner)),
         Type::Data(data) => data.unraw().to_string(),
@@ -355,7 +399,18 @@ mod tests {
                 "whisker.d.ts",
                 "  abstract stop(): void;\n  abstract isOpen(): boolean;\n  abstract lastTitle(): string | undefined;\n  abstract firstNote(findAll: string): Note;\n  abstract sort(order: Order): void;\n",
             ),
-            ("whisker.js", "export class NotesSpec {}"),
+            (
+                "whisker.d.ts",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract close(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+            ),
+            (
+                "whisker.js",
+                "export class NotesSpec extends $.ModuleObject {\n  onChange(a0, a1) {\n    $.notify(this, 0, (writer) => {\n      writer.optional(a0, (value) => $writeNote(writer, value));\n      $writeOrder(writer, a1);\n    });\n  }\n",
+            ),
+            (
+                "glue.js",
+                "      return call.object().seek(call.i64(1), call.f64(2));",
+            ),
             (
                 "check.d.ts",
                 "<T extends new (context: whisker.ModuleContext, folder: string, in_: boolean) => whisker.NotesSpec = typeof Notes> = T;",
@@ -365,12 +420,12 @@ mod tests {
                 "call.attach(new Notes($.context, call.text(1), call.bool(2)));",
             ),
             (
-                "glue.js",
+                "whisker.js",
                 "  writer.optional(value.subTitle, (value) => writer.text(value));\n  $writeAuthor(writer, value.author);",
             ),
             (
                 "glue.js",
-                "call.object().sort($casesOrder[call.position(1)]);",
+                "call.object().sort($w.$casesOrder[call.position(1)]);",
             ),
             ("glue.js", "      return call.object().lastTitle();"),
             (
@@ -379,7 +434,7 @@ mod tests {
             ),
             (
                 "glue.js",
-                "call.start(3, \"find\", [call.text(1), $casesOrder[call.position(2)]], $.pack($writeNote));",
+                "call.start(3, \"find\", [call.text(1), $w.$casesOrder[call.position(2)]], $.pack($w.$writeNote));",
             ),
             ("glue.js", "call.start(1, \"sync\", [], (value) => value);"),
         ] {

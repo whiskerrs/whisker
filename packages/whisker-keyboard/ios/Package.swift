@@ -1,16 +1,10 @@
 // swift-tools-version:5.9
-//
-// SwiftPM manifest for the `whisker-keyboard` module package.
-//
-// Mirrors `whisker-safe-area`'s shape: one library target with sources
-// under `ios/Sources/WhiskerKeyboard`, the WhiskerModuleCodegenPlugin
-// wired so the Module subclass registration lands in
-// `<Target>+Generated.swift` at build time.
 
 import PackageDescription
 
 let package = Package(
     name: "whisker-keyboard",
+    // The Swift macros of the Whisker package need macOS 13 at build time.
     platforms: [.iOS(.v13), .macOS(.v13)],
     products: [
         .library(name: "WhiskerKeyboard", targets: ["WhiskerKeyboard"]),
@@ -23,10 +17,6 @@ let package = Package(
             name: "WhiskerKeyboard",
             dependencies: [
                 .product(name: "WhiskerModule", package: "whisker"),
-            ],
-            path: "ios/Sources/WhiskerKeyboard",
-            plugins: [
-                .plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker"),
             ]
         ),
     ]

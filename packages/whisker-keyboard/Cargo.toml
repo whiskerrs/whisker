@@ -9,18 +9,16 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Whisker module for the on-screen keyboard: a reactive keyboard_height() ReadSignal for keyboard avoidance, plus dismiss() (a real global unfocus — resignFirstResponder / clearFocus). iOS observes keyboardWillChangeFrame; Android reads WindowInsetsCompat.Type.ime()."
+description = "Whisker module for the on-screen keyboard: its height as a signal, and a way to dismiss it."
 
-# Explicit `include` list — mirrors `whisker-safe-area`. `cargo publish`
-# ships the Kotlin + Swift platform sources alongside `src/lib.rs`, but
-# never the local Gradle / Xcode build artifacts.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
-    "src/lib.rs",
-    "android/**/*.kt",
+    "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "README.md",
 ]
 
@@ -28,12 +26,15 @@ include = [
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.keyboard" }
+ios = { manifest = "ios/Package.swift" }
+web = { manifest = "web/package.json" }
 macos = { kind = "common" }
 windows = { kind = "common" }
 linux = { kind = "common" }
 
 [dependencies]
 whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

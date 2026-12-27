@@ -12,13 +12,21 @@ private final class Counted: ModuleObject {
 final class ModuleGlueTests: XCTestCase {
     private static var reserved: UnsafeMutableRawBufferPointer?
     private static var finished: [String] = []
+    private static let lock = NSLock()
+    private static var sent: [String] = []
+    private static var created: Counted?
     private var found = WhiskerMobileModuleClass()
 
     override func setUp() {
         Counted.closes = 0
         ModuleGlue.register("test:Counted", check: 7) { method, call in
             switch method {
-            case 0: call.attach(Counted())
+            case 0:
+                let counted = Counted()
+                Self.created = counted
+                Self.send(counted, 1, 258)
+                DispatchQueue.global().async { for line in 0..<1000 { Self.send(counted, 2, Int32(line)) } }
+                call.attach(counted)
             case 1: call.end(Counted.self) { $0.close() }
             case 2: call.answer(call.object(Counted.self) === call.object(Counted.self) && call.bool(2))
             case 3: call.answer(call.text(1))
@@ -37,6 +45,14 @@ final class ModuleGlueTests: XCTestCase {
                 }
             case 11: call.start(Counted.self, 1) { _ in throw ModuleError.host(message: "é") }
             case 12: call.cancel()
+            case 13: call.answer((call.number(1) as Float) * 2)
+            case 14: call.answer(call.integer(1) as Int32)
+            case 15:
+                var writer = ModuleWriter()
+                writer.i64(1 << 40)
+                writer.f32(1)
+                writer.f64(-2)
+                call.answer(writer)
             default:
                 var writer = ModuleWriter()
                 writer.text("é")
@@ -58,7 +74,14 @@ final class ModuleGlueTests: XCTestCase {
         }, finish: { call, failed, integer, kind, data, count in
             let bytes = UnsafeRawBufferPointer(start: data, count: count).dropFirst()
             Self.finished.append("\(call) \(failed) \(integer) \(kind) \(String(decoding: bytes, as: UTF8.self))")
+        }, notify: { id, handler, data, count in
+            let bytes = UnsafeRawBufferPointer(start: data, count: count)
+            Self.lock.withLock {
+                Self.sent.append("\(id) \(handler) \(bytes.loadUnaligned(as: Int32.self))")
+            }
         })
+        Self.sent = []
+        Self.created = nil
         XCTAssertEqual(found.check, 7)
     }
 
@@ -81,6 +104,34 @@ final class ModuleGlueTests: XCTestCase {
             Self.reserved = nil
         }
         return (answer, Self.reserved.map(Array.init))
+    }
+
+    private static func send(_ counted: Counted, _ handler: UInt32, _ line: Int32) {
+        ModuleGlue.notify(counted, handler) { $0.i32(line) }
+    }
+
+    func testHandlersCalledBeforeRustKnowsTheObjectGoFirst() {
+        let id = Int64(1) << 32 | 11
+        _ = call(0, id)
+        let count = { Self.lock.withLock { Self.sent.count } }
+        let deadline = Date() + 10
+        while count() < 1001 && Date() < deadline { usleep(1000) }
+        XCTAssertEqual(Self.sent, ["\(id) 1 258"] + (0..<1000).map { "\(id) 2 \($0)" })
+        _ = call(1, id)
+    }
+
+    func testNumbersUseTheLayoutRustReads() {
+        let id = Int64(1) << 32 | 12
+        _ = call(0, id)
+        XCTAssertEqual(call(13, id, number: Int64(bitPattern: (-1.5).bitPattern)).answer.integer,
+                       Int64(bitPattern: (-3.0).bitPattern))
+        XCTAssertEqual(call(14, id, number: -7).answer.integer, -7)
+        var expected = Data()
+        withUnsafeBytes(of: Int64(1) << 40) { expected.append(contentsOf: $0) }
+        withUnsafeBytes(of: Float(1)) { expected.append(contentsOf: $0) }
+        withUnsafeBytes(of: -2.0) { expected.append(contentsOf: $0) }
+        XCTAssertEqual(call(15, id).bytes, Array(expected))
+        _ = call(1, id)
     }
 
     func testAnObjectIsClosedOnce() {

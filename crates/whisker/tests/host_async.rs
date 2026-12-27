@@ -68,6 +68,14 @@ impl NotesSpec for FakeNotes {
     fn order(&self) -> Result<Order, ModuleError> {
         Ok(Order::Newest)
     }
+
+    fn scale(&self, _: f32, _: i32) -> Result<f64, ModuleError> {
+        Ok(0.0)
+    }
+
+    fn seek(&self, to: i64) -> Result<i64, ModuleError> {
+        Ok(to)
+    }
 }
 
 /// A runtime whose tasks and event loop the test drives.

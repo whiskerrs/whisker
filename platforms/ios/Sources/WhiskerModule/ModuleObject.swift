@@ -43,4 +43,11 @@ open class ModuleObject: NSObject {
     var running = 0
     /// Set when the object has ended while its `async` methods still run.
     var close: (() -> Void)?
+
+    /// Guards the two values below, because handlers are called from any thread.
+    let lock = NSLock()
+    /// 0 until Rust knows the object.
+    var id: Int64 = 0
+    /// What the handlers were called with before that.
+    var waiting: [(handler: UInt32, arguments: ModuleWriter)] = []
 }
