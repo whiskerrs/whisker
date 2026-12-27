@@ -3,10 +3,10 @@
 > **Status: agreed design, implemented in part.** Objects with methods, handlers,
 > `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in Rust on
 > every platform. Views work on Android, iOS, macOS, and the Web, without
-> children, `async fn`, or measurement. `whisker-paths`, `whisker-secure-store`,
+> children or measurement. `whisker-paths`, `whisker-secure-store`,
 > `whisker-haptics`, `whisker-local-store`, `whisker-web-browser`,
-> `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`, and
-> `whisker-video` use the contract. An annotation or type that is not implemented
+> `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`,
+> `whisker-video`, and `whisker-webview` use the contract. An annotation or type that is not implemented
 > yet is a compile error. `ModuleContext` and `ViewContext` have the application
 > context and the Activity on Android, and the window and view controller on iOS
 > and macOS. Every other module still uses the API
@@ -591,7 +591,7 @@ It always returns `Result`.
 
 ```rust
 // A web view
-async fn evaluate_javascript(&self, script: &str) -> Result<String, WebViewError>;
+async fn evaluate_javascript(&self, script: &str) -> Result<String, ModuleError>;
 ```
 
 | Situation | Result |

@@ -26,7 +26,10 @@ public class ViewContext(
 }
 
 /** What Whisker keeps for each object a class of a module implements. */
-public abstract class ModuleInstance internal constructor() {
+public sealed class ModuleInstance {
+    /** How many `suspend` methods run. */
+    internal var running = 0
+
     /** Handlers do nothing from then on. */
     @Volatile
     internal var ended = false
@@ -58,14 +61,15 @@ public abstract class ModuleView : ModuleInstance() {
     /** Runs after all props of one frame. */
     public open fun propsApplied() {}
 
-    /** Releases what the object holds. Runs once, when the View leaves the screen. */
+    /**
+     * Releases what the object holds. Runs once, when the View has left the screen and its
+     * `suspend` operations, which that cancels, have finished.
+     */
     public open fun close() {}
 }
 
 /** The base of every class generated for a `#[whisker::module]`. */
 public abstract class ModuleObject : ModuleInstance() {
-    internal var running = 0
-
     /**
      * Releases what the object holds. Runs once, whichever side ends the object,
      * and after its `suspend` methods have finished.

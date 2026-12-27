@@ -24,6 +24,8 @@ use crate::reactive::error::{ErrorPhase, catch};
 use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
 use crate::runtime_context;
+use crate::view::{Element, run_view_member};
+use whisker_value::WhiskerValue;
 
 mod view;
 pub use view::*;
@@ -250,6 +252,8 @@ pub enum Argument<'a> {
     Number(f64),
     Case(u32),
     Text(&'a str),
+    /// What [`pack`] made of a `Vec`.
+    Bytes(&'a [u8]),
     /// The number of an `async` call, which the Host gives back to [`finish`].
     Call(i64),
 }
@@ -816,7 +820,7 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
 ) -> Result<R, ModuleError> {
     let body = match target(id).ok_or(ModuleError::Detached)? {
         Target::Native(class) => {
-            let call = Call::begin(id, class);
+            let call = Call::begin(id, Callee::Object(class));
             if let Some(last) = arguments.last_mut() {
                 *last = Argument::Call(call.number);
             }
@@ -825,6 +829,11 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
         }
         Target::Rust(implementation) => rust(specific(&implementation)),
     };
+    run_body(id, body).await
+}
+
+/// Runs the body of an `async` method of a Rust implementation.
+async fn run_body<R: 'static>(id: Id, body: HostFuture<R>) -> Result<R, ModuleError> {
     let dispatcher = crate::runtime_dispatcher().expect("the object was created in a runtime");
     let (_cancel, registration) = BodyCall::begin(id);
     let Some(spawn) = SPAWN_HOST.get() else {
@@ -884,6 +893,9 @@ struct Calls {
     running: HashMap<i64, Progress>,
     /// Those into Rust implementations.
     bodies: HashMap<i64, (Id, AbortHandle)>,
+    /// Those that wait for the frame with which a Rust implementation of a View starts them.
+    /// Holds an `oneshot::Sender<HostFuture<_>>`.
+    starting: HashMap<i64, (Id, Box<dyn Any>)>,
 }
 
 impl Calls {
@@ -899,11 +911,17 @@ thread_local!(static CALLS: RefCell<Calls> = RefCell::default());
 struct Call {
     number: i64,
     id: Id,
-    class: &'static dyn NativeClass,
+    callee: Callee,
+}
+
+enum Callee {
+    Object(&'static dyn NativeClass),
+    /// A View receives its operations with a frame.
+    View(Element),
 }
 
 impl Call {
-    fn begin(id: Id, class: &'static dyn NativeClass) -> Self {
+    fn begin(id: Id, callee: Callee) -> Self {
         let number = CALLS.with_borrow_mut(|calls| {
             let number = calls.next();
             calls
@@ -911,7 +929,7 @@ impl Call {
                 .insert(number, Progress::Waiting { id, task: None });
             number
         });
-        Self { number, id, class }
+        Self { number, id, callee }
     }
 }
 
@@ -937,10 +955,16 @@ impl Drop for Call {
     fn drop(&mut self) {
         let progress = CALLS.with_borrow_mut(|calls| calls.running.remove(&self.number));
         if let Some(Progress::Waiting { .. }) = progress {
-            let _ = self.class.call(
-                CANCEL,
-                &[Argument::Object(self.id), Argument::Call(self.number)],
-            );
+            match self.callee {
+                Callee::Object(class) => {
+                    let arguments = [Argument::Object(self.id), Argument::Call(self.number)];
+                    let _ = class.call(CANCEL, &arguments);
+                }
+                Callee::View(element) if target(self.id).is_some() => {
+                    run_view_member(element, CANCEL, WhiskerValue::Int(self.number));
+                }
+                Callee::View(_) => {}
+            }
         }
     }
 }
@@ -971,7 +995,10 @@ impl Drop for BodyCall {
 
 /// Cancels the running `async` calls of an object that the Host ended.
 fn detach_calls(id: Id) {
-    let (numbers, bodies) = CALLS.with_borrow(|calls| {
+    let (numbers, bodies, has_stopped) = CALLS.with_borrow_mut(|calls| {
+        let count = calls.starting.len();
+        calls.starting.retain(|_, (of, _)| *of != id);
+        let has_stopped = calls.starting.len() < count;
         let numbers = calls.running.iter().filter_map(|(number, progress)| {
             matches!(progress, Progress::Waiting { id: of, .. } if *of == id).then_some(*number)
         });
@@ -979,8 +1006,14 @@ fn detach_calls(id: Id) {
         (
             numbers.collect::<Vec<_>>(),
             bodies.map(|(_, abort)| abort.clone()).collect::<Vec<_>>(),
+            has_stopped,
         )
     });
+    if (has_stopped || !bodies.is_empty())
+        && let Some(dispatcher) = crate::runtime_dispatcher()
+    {
+        dispatcher.post_tasks();
+    }
     for abort in bodies {
         abort.abort();
     }
@@ -1278,6 +1311,7 @@ pub trait Shape {
 #[doc(hidden)]
 pub trait Field: Shape + Sized {
     fn read(reader: &mut Reader<'_>) -> Self;
+    fn write(&self, bytes: &mut Vec<u8>);
 
     /// Text has its own place in an answer, everything else is packed.
     fn from_optional(answer: Answer) -> Option<Self> {
@@ -1327,9 +1361,17 @@ impl<T: Shape> Shape for Option<T> {
     const CHECK: u64 = hash_number(hash_text(HASH_START, "Option"), T::CHECK);
 }
 
+impl<T: Shape> Shape for Vec<T> {
+    const CHECK: u64 = hash_number(hash_text(HASH_START, "Vec"), T::CHECK);
+}
+
 impl Field for bool {
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag()
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.push(u8::from(*self));
     }
 }
 
@@ -1337,11 +1379,19 @@ impl Field for i32 {
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.to_le_bytes());
+    }
 }
 
 impl Field for i64 {
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.to_le_bytes());
     }
 }
 
@@ -1349,11 +1399,19 @@ impl Field for f32 {
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.to_le_bytes());
+    }
 }
 
 impl Field for f64 {
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        bytes.extend(self.to_le_bytes());
     }
 }
 
@@ -1364,6 +1422,11 @@ impl Field for String {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    fn write(&self, bytes: &mut Vec<u8>) {
+        write_length(self.len(), bytes);
+        bytes.extend(self.as_bytes());
+    }
+
     fn from_optional(answer: Answer) -> Option<Self> {
         answer.text
     }
@@ -1372,6 +1435,13 @@ impl Field for String {
 impl<T: Field> Field for Option<T> {
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag().then(|| T::read(reader))
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        self.is_some().write(bytes);
+        if let Some(value) = self {
+            value.write(bytes);
+        }
     }
 }
 
@@ -1419,6 +1489,22 @@ impl<T: Field> Returned for Option<T> {
     fn from_answer(answer: Answer) -> Self {
         T::from_optional(answer)
     }
+}
+
+fn write_length(length: usize, bytes: &mut Vec<u8>) {
+    let length = u32::try_from(length).expect("an argument of less than 4 GiB");
+    bytes.extend(length.to_le_bytes());
+}
+
+/// The items of a `Vec` after their number.
+#[doc(hidden)]
+pub fn pack<T: Field>(items: &[T]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_length(items.len(), &mut bytes);
+    for item in items {
+        item.write(&mut bytes);
+    }
+    bytes
 }
 
 #[doc(hidden)]
@@ -1485,8 +1571,8 @@ mod tests {
         let id = Id::new(3, 1);
         let mut context = Context::from_waker(Waker::noop());
 
-        let mut first = Call::begin(id, &CLASS);
-        let mut second = Call::begin(id, &CLASS);
+        let mut first = Call::begin(id, Callee::Object(&CLASS));
+        let mut second = Call::begin(id, Callee::Object(&CLASS));
         assert!(Pin::new(&mut first).poll(&mut context).is_pending());
         finish(second.number, Err(ModuleError::Unavailable));
         assert!(matches!(
@@ -1499,6 +1585,15 @@ mod tests {
 
         finish(cancelled, Ok(Answer::default()));
         assert!(CALLS.with_borrow(|calls| calls.running.is_empty()));
+    }
+
+    #[test]
+    fn a_vec_is_packed_like_the_fields_of_data() {
+        let packed = pack(&[Some(String::from("é")), None]);
+        assert_eq!(packed, [2, 0, 0, 0, 1, 2, 0, 0, 0, 0xC3, 0xA9, 0]);
+        assert_eq!(pack(&[-2_i32]), [1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(pack(&[0.5_f32]), [1, 0, 0, 0, 0, 0, 0, 0x3F]);
+        assert_eq!(pack::<bool>(&[]), [0; 4]);
     }
 
     #[test]

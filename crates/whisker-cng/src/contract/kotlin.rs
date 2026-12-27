@@ -28,6 +28,9 @@ pub(crate) fn render(
     for data in &contract.data {
         data_class(&mut out, data)?;
     }
+    for data in contract.read_data() {
+        read_function(&mut out, data)?;
+    }
     for object in &contract.objects {
         base_class(&mut out, object)?;
         match &object.methods.constructor {
@@ -90,6 +93,45 @@ fn data_class(out: &mut String, data: &Data) -> Result<()> {
     Ok(())
 }
 
+fn read_function(out: &mut String, data: &Data) -> Result<()> {
+    let class = name(&data.name.unraw().to_string());
+    let DataKind::Struct(fields) = &data.kind else {
+        writeln!(
+            out,
+            "\nprivate fun ModuleReader.read{}(): {class} = {}[position()]",
+            data.name.unraw(),
+            case_list(&data.name)
+        )?;
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "\nprivate fun ModuleReader.read{}(): {class} = {class}(",
+        data.name.unraw()
+    )?;
+    for (_, ty) in fields {
+        writeln!(out, "    {},", read_value("", ty))?;
+    }
+    writeln!(out, ")")?;
+    Ok(())
+}
+
+/// Reads one packed value. `from` is the reader with a dot, or nothing inside an extension.
+fn read_value(from: &str, ty: &Type) -> String {
+    match ty {
+        Type::Bool => format!("{from}bool()"),
+        Type::I32 => format!("{from}position()"),
+        Type::I64 => format!("{from}integer()"),
+        Type::F32 => format!("{from}f32()"),
+        Type::F64 => format!("{from}number()"),
+        Type::Str | Type::String => format!("{from}text()"),
+        Type::Option(inner) => format!("{from}optional {{ {} }}", read_value("it.", inner)),
+        Type::List(inner) => format!("{from}list {{ {} }}", read_value("it.", inner)),
+        Type::Data(data) => format!("{from}read{}()", data.unraw()),
+        Type::Unit => String::new(),
+    }
+}
+
 fn case_list(name: &Ident) -> String {
     format!("casesOf{}", name.unraw())
 }
@@ -104,6 +146,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
+        Type::List(_) => unreachable!("only an argument contains a `Vec`"),
         Type::Unit => String::new(),
     }
 }
@@ -174,6 +217,7 @@ fn packed_size(ty: &Type) -> usize {
         Type::I64 | Type::F64 => 8,
         Type::Str | Type::String | Type::Data(_) => 64,
         Type::Option(inner) => 1 + packed_size(inner),
+        Type::List(_) => unreachable!("only an argument contains a `Vec`"),
     }
 }
 
@@ -202,9 +246,26 @@ fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
                 Type::F32 => "arguments.number().toFloat()".into(),
                 Type::F64 => "arguments.number()".into(),
                 Type::Data(data) => format!("{}[arguments.integer().toInt()]", case_list(data)),
+                Type::List(_) => read_value("arguments.", ty),
                 _ => "arguments.text()".into(),
             })
             .collect();
+        if method.is_async {
+            writeln!(out, "            {number} -> {{")?;
+            for (index, value) in arguments.iter().enumerate() {
+                writeln!(out, "                val a{index} = {value}")?;
+            }
+            let passed: Vec<_> = (0..arguments.len())
+                .map(|index| format!("a{index}"))
+                .collect();
+            let run = format!("target.{}({})", member(&method.name), passed.join(", "));
+            writeln!(
+                out,
+                "                ModuleGlue.start(target, arguments.integer()) {{ {} }}\n            }}",
+                answer(run, &method.output)
+            )?;
+            continue;
+        }
         writeln!(
             out,
             "            {number} -> target.{}({})",
@@ -254,15 +315,7 @@ fn glue(out: &mut String, methods: &Methods, constructor: &Method) -> Result<()>
                 member(&method.name),
                 passed(method).collect::<Vec<_>>().join(", ")
             );
-            let run = match &method.output {
-                ty if ty.is_packed() => {
-                    format!(
-                        "ModuleWriter().apply {{ {} }}.finish()",
-                        write_value(&run, ty)
-                    )
-                }
-                _ => run,
-            };
+            let run = answer(run, &method.output);
             writeln!(
                 out,
                 "\n    @JvmStatic\n    fun {}({}, call: Long) {{\n        ModuleGlue.start(id, call) {{ {run} }}\n    }}",
@@ -303,6 +356,18 @@ fn glue(out: &mut String, methods: &Methods, constructor: &Method) -> Result<()>
     }
     writeln!(out, "}}")?;
     Ok(())
+}
+
+/// What the body of an `async` method gives to `ModuleGlue`.
+fn answer(run: String, output: &Type) -> String {
+    if output.is_packed() {
+        format!(
+            "ModuleWriter().apply {{ {} }}.finish()",
+            write_value(&run, output)
+        )
+    } else {
+        run
+    }
 }
 
 fn registration(
@@ -368,6 +433,7 @@ fn parameters(method: &Method) -> String {
                 .map(|(index, (_, ty))| match ty {
                     Type::I32 | Type::I64 | Type::Data(_) => format!("a{index}: Long"),
                     Type::F32 | Type::F64 => format!("a{index}: Double"),
+                    Type::List(_) => format!("a{index}: ByteArray"),
                     ty => format!("a{index}: {}", kotlin_type(ty)),
                 }),
         )
@@ -381,6 +447,7 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         Type::Data(data) => format!("{}[a{index}.toInt()]", case_list(data)),
         Type::I32 => format!("a{index}.toInt()"),
         Type::F32 => format!("a{index}.toFloat()"),
+        Type::List(_) => read_value(&format!("ModuleReader(a{index})."), ty),
         _ => format!("a{index}"),
     })
 }
@@ -406,6 +473,7 @@ fn jni_type(ty: &Type) -> &'static str {
         Type::Bool => "Z",
         Type::I32 | Type::I64 => "J",
         Type::F32 | Type::F64 => "D",
+        Type::List(_) => "[B",
         ty if ty.is_packed() => "[B",
         _ => "Ljava/lang/String;",
     }
@@ -428,6 +496,7 @@ fn kotlin_type(ty: &Type) -> String {
         Type::F64 => "Double".into(),
         Type::Str | Type::String => "String".into(),
         Type::Option(inner) => format!("{}?", kotlin_type(inner)),
+        Type::List(inner) => format!("List<{}>", kotlin_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -486,8 +555,11 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let files = render(&clip(), "whisker-clip", "WhiskerClipBehaviors", "a.b").unwrap();
         for expected in [
-            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n\n    protected fun ended(at: Double) {\n",
+            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n\n    protected fun ended(at: Double) {\n",
             "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
+            "                val a1 = arguments.text()\n                ModuleGlue.start(target, arguments.integer()) { ModuleWriter().apply { optional(target.capture(a0, a1)) { put(it) } }.finish() }\n",
+            "            8 -> target.mark(arguments.list { it.readMark() }, arguments.list { it.optional { it.f32() } })\n",
+            "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",
         ] {
             assert!(
@@ -527,6 +599,7 @@ mod tests {
             "    protected fun onMoved(writer: Double, `in`: Long) {\n        ModuleGlue.notify(this, 1, ModuleWriter(16).apply {\n            f64(writer)\n            i64(`in`)\n        })\n",
             "    fun seek_11(id: Long, a0: Long, a1: Double): Long {\n        return (ModuleGlue.get(id) as Notes).seek(a0, a1.toFloat()).toLong()\n",
             "(it as Notes).length(a0.toInt())",
+            "    fun tag_15(id: Long, a0: ByteArray, a1: ByteArray, call: Long) {\n        ModuleGlue.start(id, call) { (it as Notes).tag(ModuleReader(a0).list { it.text() }, ModuleReader(a1).list { it.readOrder() }) }\n",
             "public enum class Order { Newest, Title }",
             "fun sort_7(id: Long, a0: Long)",
             ".sort(casesOfOrder[a0.toInt()])",
@@ -555,6 +628,7 @@ mod tests {
             "\"length_12\", \"(JJJ)V\"",
             "\"width_13\", \"(J)[B\"",
             "\"next_14\", \"(JJ)V\"",
+            "\"tag_15\", \"(J[B[BJ)V\"",
         ] {
             assert!(
                 registration.contains(expected),

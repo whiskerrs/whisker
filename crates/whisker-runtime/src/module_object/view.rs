@@ -8,11 +8,15 @@ use std::rc::Rc;
 
 use whisker_engine::whisker_protocol::{NodeId, Operation, WhiskerValue};
 
+use futures_channel::oneshot;
+
 use super::{
-    Case, Field, Handled, Handlers, Id, Implementation, Live, OBJECTS, Object, Objects, Reader,
-    Receiver, Receiving, Route, Target, implementation, routes,
+    CALLS, Call, Callee, Case, Field, Handled, Handlers, HostFuture, Id, Implementation, Live,
+    ModuleError, OBJECTS, Object, Objects, Reader, Receiver, Receiving, Returned, Route, Target,
+    detach_calls, implementation, pack, routes, run_body, target,
 };
 use crate::reactive::{Owner, on_cleanup};
+use crate::view::{Element, run_view_member};
 
 /// What a Rust implementation of a View receives when Whisker creates it.
 #[non_exhaustive]
@@ -64,6 +68,11 @@ pub fn case_value(case: &impl Case) -> WhiskerValue {
     WhiskerValue::Int(i64::from(case.position()))
 }
 
+#[doc(hidden)]
+pub fn list_value<T: Field>(items: &[T]) -> WhiskerValue {
+    WhiskerValue::Bytes(pack(items))
+}
+
 /// The arguments of one prop or operation as a Rust implementation reads them.
 #[doc(hidden)]
 pub struct Arguments<'a>(&'a [WhiskerValue]);
@@ -105,6 +114,71 @@ impl<'a> Arguments<'a> {
 
     pub fn case<T: Field>(&self, index: usize) -> T {
         T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
+    }
+
+    pub fn list<T: Field>(&self, index: usize) -> Vec<T> {
+        let WhiskerValue::Bytes(bytes) = &self.0[index] else {
+            return Vec::new();
+        };
+        let mut reader = Reader(bytes);
+        (0..reader.length()).map(|_| T::read(&mut reader)).collect()
+    }
+}
+
+/// Runs an `async` operation, which starts with the next frame. `arguments` receives the number
+/// of the call, which has to be the last argument.
+#[doc(hidden)]
+pub async fn wait_view<R: Returned + 'static>(
+    id: Id,
+    element: Element,
+    member: u32,
+    arguments: impl FnOnce(i64) -> WhiskerValue,
+) -> Result<R, ModuleError> {
+    match target(id).ok_or(ModuleError::Detached)? {
+        Target::Native(_) => {
+            let call = Call::begin(id, Callee::View(element));
+            run_view_member(element, member, arguments(call.number));
+            call.await.map(R::from_answer)
+        }
+        Target::Rust(_) => {
+            let (sender, receiver) = oneshot::channel::<HostFuture<R>>();
+            let starting = Starting::begin(id, Box::new(sender));
+            run_view_member(element, member, arguments(starting.0));
+            let body = receiver.await.map_err(|_| ModuleError::Detached)?;
+            run_body(id, body).await
+        }
+    }
+}
+
+/// One `async` operation before its frame. Dropping it prevents the start.
+struct Starting(i64);
+
+impl Starting {
+    fn begin(id: Id, sender: Box<dyn Any>) -> Self {
+        Self(CALLS.with_borrow_mut(|calls| {
+            let number = calls.next();
+            calls.starting.insert(number, (id, sender));
+            number
+        }))
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        CALLS.with_borrow_mut(|calls| calls.starting.remove(&self.0));
+    }
+}
+
+/// Hands the body of an `async` operation to [`wait_view`], unless it stopped waiting.
+#[doc(hidden)]
+pub fn start_view_call<R: 'static>(number: i64, body: HostFuture<R>) {
+    let starting = CALLS.with_borrow_mut(|calls| calls.starting.remove(&number));
+    if let Some((_, sender)) = starting {
+        let sender = sender.downcast::<oneshot::Sender<HostFuture<R>>>();
+        let _ = sender.expect("the type of its contract").send(body);
+        if let Some(dispatcher) = crate::runtime_dispatcher() {
+            dispatcher.post_tasks();
+        }
     }
 }
 
@@ -174,6 +248,7 @@ pub fn attach_view<T: Object>(view: T, class: ViewClass) -> (Id, WhiskerValue) {
 fn detach_view(id: Id) {
     OBJECTS.with_borrow_mut(|objects| objects.release(id));
     routes().remove(&id);
+    detach_calls(id);
 }
 
 /// The Host objects of the Views in one scene whose implementation is written in Rust.

@@ -31,7 +31,7 @@ public enum ModuleGlue {
     // Slots of the ids Rust hands out, which carry a generation in the upper half.
     fileprivate static var objects: [(id: Int64, object: ModuleObject?)] = []
 
-    fileprivate static var calls: [Int64: Task<Void, Never>] = [:]
+    fileprivate static var calls: [Int64: (target: ModuleInstance, task: Task<Void, Never>)] = [:]
     fileprivate static var finish: Finish = { _, _, _, _, _, _ in }
     fileprivate static var send: Notify = { _, _, _, _ in }
 
@@ -99,6 +99,8 @@ public enum ModuleGlue {
                 place(node, created)
                 created.hasNewProps = true
                 changed.append(created)
+            } else if kind == cancel | 1 << 31 {
+                calls[reader.integer()]?.task.cancel()
             } else if let target = find(node) {
                 target.run?(target, kind & ~(1 << 31), &reader)
                 if !isOperation && !target.hasNewProps {
@@ -119,12 +121,47 @@ public enum ModuleGlue {
         changed.removeAll()
     }
 
+    /// The number of the operation that cancels an `async` one.
+    private static let cancel: UInt32 = 2
+
     /// Ends a View whose node is gone.
     public static func closeView(_ view: ModuleView & ModuleViewMethods) {
         view.lock.lock()
         view.ended = true
         view.lock.unlock()
-        view.close()
+        if view.running == 0 { return view.close() }
+        view.closeWhenIdle = { [unowned view] in view.close() }
+        for (number, call) in calls where call.target === view {
+            call.task.cancel()
+            fail(number, ModuleError.detached)
+        }
+    }
+
+    /// Runs the body of an `async` operation of a View after the current Rust work.
+    public static func start(
+        _ target: ModuleInstance,
+        _ number: Int64,
+        _ body: @escaping @MainActor (ModuleInstance) async throws -> ModuleResult
+    ) {
+        target.running += 1
+        let task = Task { @MainActor in
+            do {
+                try Task.checkCancellation()
+                try await body(target).send(to: number)
+            } catch {
+                fail(number, error)
+            }
+            calls[number] = nil
+            target.running -= 1
+            if target.running == 0 { target.closeWhenIdle?() }
+        }
+        calls[number] = (target, task)
+    }
+
+    private static func fail(_ call: Int64, _ error: Error) {
+        encode(error).withUnsafeBytes {
+            finish(call, true, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), $0.baseAddress, $0.count)
+        }
     }
 
     /// Lets Rust find the registered classes. Runs before the first runtime is created.
@@ -189,6 +226,12 @@ public struct ModuleCall {
         }
     }
 
+    public func list<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> [T] {
+        let packed = arguments[index].text
+        var reader = ModuleReader(bytes: UnsafeRawBufferPointer(start: packed.ptr, count: packed.len))
+        return reader.list(read)
+    }
+
     public func attach(_ created: ModuleObject) {
         while ModuleGlue.objects.count <= slot { ModuleGlue.objects.append((0, nil)) }
         ModuleGlue.objects[slot] = (id, created)
@@ -205,7 +248,7 @@ public struct ModuleCall {
     public func end<T: ModuleObject>(_ type: T.Type, _ close: @escaping (T) -> Void) {
         let ended = object(type)
         ModuleGlue.objects[slot] = (0, nil)
-        if ended.running == 0 { close(ended) } else { ended.close = { [unowned ended] in close(ended) } }
+        if ended.running == 0 { close(ended) } else { ended.closeWhenIdle = { [unowned ended] in close(ended) } }
     }
 
     /// Runs an `async` method after the current Rust work. `index` is the argument with its number.
@@ -215,26 +258,11 @@ public struct ModuleCall {
         _ body: @escaping @MainActor (T) async throws -> ModuleResult
     ) {
         let target = object(type)
-        let number = arguments[index].integer
-        target.running += 1
-        ModuleGlue.calls[number] = Task { @MainActor in
-            do {
-                try Task.checkCancellation()
-                try await body(target).send(to: number)
-            } catch {
-                encode(error).withUnsafeBytes {
-                    ModuleGlue.finish(
-                        number, true, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), $0.baseAddress, $0.count)
-                }
-            }
-            ModuleGlue.calls[number] = nil
-            target.running -= 1
-            if target.running == 0 { target.close?() }
-        }
+        ModuleGlue.start(target, arguments[index].integer) { _ in try await body(target) }
     }
 
     /// Cancels the `async` call whose number is argument 1.
-    public func cancel() { ModuleGlue.calls[arguments[1].integer]?.cancel() }
+    public func cancel() { ModuleGlue.calls[arguments[1].integer]?.task.cancel() }
 
     public func answer(_ value: Bool) { answer.pointee.integer = value ? 1 : 0 }
 
@@ -311,7 +339,7 @@ public enum ModuleResult {
     }
 }
 
-/// Reads the props and operations of Views. Used by generated code.
+/// Reads what Rust packed. Used by generated code.
 public struct ModuleReader {
     fileprivate let bytes: UnsafeRawBufferPointer
     fileprivate var offset = 0
@@ -342,6 +370,27 @@ public struct ModuleReader {
         let length = Int(read() as UInt32)
         defer { offset += length }
         return String(decoding: bytes[offset..<offset + length], as: UTF8.self)
+    }
+
+    public mutating func i32() -> Int32 { read() }
+
+    public mutating func f32() -> Float { Float(bitPattern: read()) }
+
+    /// An enum inside packed data, where its position takes four bytes.
+    public mutating func packedCase<T: RawRepresentable>() -> T where T.RawValue == UInt32 {
+        T(rawValue: read())!
+    }
+
+    public mutating func optional<T>(_ read: (inout ModuleReader) -> T) -> T? {
+        bool() ? read(&self) : nil
+    }
+
+    public mutating func list<T>(_ item: (inout ModuleReader) -> T) -> [T] {
+        let count = Int(read() as UInt32)
+        var items: [T] = []
+        items.reserveCapacity(count)
+        for _ in 0..<count { items.append(item(&self)) }
+        return items
     }
 }
 

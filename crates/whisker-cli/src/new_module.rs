@@ -442,8 +442,7 @@ dependencies {{
 /// The Maven release tag the scaffolded `build.gradle.kts` pins for the
 /// Whisker Android runtime + KSP processor. Like the iOS SPM tag, the
 /// Android Maven release is versioned independently from the cargo
-/// crate — must match first-party (see
-/// `packages/whisker-webview/build.gradle.kts`, currently `0.1.0`).
+/// crate.
 const WHISKER_ANDROID_MAVEN_TAG: &str = "0.1.0";
 
 fn lib_rs_view(v: &Vars) -> String {

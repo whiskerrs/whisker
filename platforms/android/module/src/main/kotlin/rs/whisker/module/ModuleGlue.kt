@@ -81,6 +81,10 @@ public object ModuleGlue {
                 hasAppliedProps = true
                 finishProps(changed)
             }
+            if (member == CANCEL or Int.MIN_VALUE) {
+                cancel(reader.integer())
+                continue
+            }
             val target = if (member == 0) createView(node, reader, nodes) else nodes.find(node)
             if (target != null) {
                 if (member > 0) target.glue.run(target, member, reader)
@@ -112,11 +116,18 @@ public object ModuleGlue {
         return created
     }
 
+    /** The number of the operation that cancels an `async` one. */
+    private const val CANCEL = 2
+
     /** Ends a View whose node is gone. */
     @JvmStatic
     public fun closeView(view: ModuleView) {
         view.ended = true
-        orCrash { view.close() }
+        if (view.running == 0) return orCrash { view.close() }
+        for ((call, started) in calls.filterValues { it.target === view }) {
+            started.job.cancel()
+            finish(call, true, 0, describe(ModuleError.Detached()))
+        }
     }
 
     @JvmStatic
@@ -180,26 +191,40 @@ public object ModuleGlue {
         ended.closeWhenIdle()
     }
 
-    private fun ModuleObject.closeWhenIdle() {
-        if (ended && running == 0) orCrash { close() }
+    private fun ModuleInstance.closeWhenIdle() {
+        if (!ended || running > 0) return
+        orCrash {
+            when (this) {
+                is ModuleObject -> close()
+                is ModuleView -> close()
+            }
+        }
     }
 
+    private class Started(val target: ModuleInstance, val job: Job)
+
     private val scope = MainScope()
-    private val calls = HashMap<Long, Job>()
+    private val calls = HashMap<Long, Started>()
 
     /** Runs the [body] of an `async` method after the current Rust work. */
     @JvmStatic
     public fun start(id: Long, call: Long, body: suspend (ModuleObject) -> Any?) {
         val target = get(id)
+        start(target, call) { body(target) }
+    }
+
+    /** Runs the [body] of an `async` operation of a View, also after the current Rust work. */
+    @JvmStatic
+    public fun start(target: ModuleInstance, call: Long, body: suspend () -> Any?) {
         target.running++
         val job = scope.launch {
             try {
-                finish(call, body(target))
+                finish(call, body())
             } catch (thrown: Throwable) {
                 finish(call, true, 0, describe(thrown))
             }
         }
-        calls[call] = job
+        calls[call] = Started(target, job)
         job.invokeOnCompletion {
             calls.remove(call)
             target.running--
@@ -209,7 +234,7 @@ public object ModuleGlue {
 
     @JvmStatic
     public fun cancel(call: Long) {
-        calls[call]?.cancel()
+        calls[call]?.job?.cancel()
     }
 
     private fun finish(call: Long, value: Any?) {
@@ -261,8 +286,8 @@ public object ModuleGlue {
     }
 }
 
-/** Reads the props and operations of Views. Used by generated code. */
-public class ModuleReader internal constructor(private val bytes: ByteArray) {
+/** Reads what Rust packed. Used by generated code. */
+public class ModuleReader(private val bytes: ByteArray) {
     private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
     internal var offset: Int
@@ -276,7 +301,9 @@ public class ModuleReader internal constructor(private val bytes: ByteArray) {
 
     public fun bool(): Boolean = buffer.get() != 0.toByte()
 
-    internal fun position(): Int = buffer.getInt()
+    public fun position(): Int = buffer.getInt()
+
+    public fun f32(): Float = buffer.getFloat()
 
     public fun integer(): Long = buffer.getLong()
 
@@ -288,6 +315,10 @@ public class ModuleReader internal constructor(private val bytes: ByteArray) {
         offset = start + length
         return String(bytes, start, length, Charsets.UTF_8)
     }
+
+    public inline fun <T : Any> optional(read: (ModuleReader) -> T): T? = if (bool()) read(this) else null
+
+    public inline fun <T> list(read: (ModuleReader) -> T): List<T> = List(position()) { read(this) }
 }
 
 /** Packs values for Rust. Used by generated code. */

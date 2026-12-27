@@ -1,4 +1,4 @@
-package rs.whisker.elements.webview
+package rs.whisker.modules.webview
 
 import java.net.IDN
 import java.net.URI

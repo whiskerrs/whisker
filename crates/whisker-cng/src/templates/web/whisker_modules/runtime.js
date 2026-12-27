@@ -14,6 +14,9 @@ let view;
 
 export const context = Object.freeze({});
 
+// The number of the operation that cancels an `async` one of a View.
+const CANCEL = 2;
+
 // The number that ends an object instead of calling a handler.
 const END = 0xffffffff;
 
@@ -78,8 +81,10 @@ export function registerView(name, check, create, run) {
 
 /** The arguments of one call, two 32-bit words each. Argument 0 is the object. */
 class Call {
-  constructor(at) {
+  /** `entry` is that of a View, which `objects` does not have. */
+  constructor(at, entry) {
     this.at = at;
+    this.entry = entry;
     // Growing the memory detaches the buffer.
     if (view?.buffer !== memory.buffer) view = new DataView(memory.buffer);
     this.slot = this.position(0);
@@ -110,6 +115,12 @@ class Call {
     return decoder.decode(new Uint8Array(memory.buffer, this.position(index), length));
   }
 
+  list(index, read) {
+    const start = this.position(index);
+    const reader = new Reader(start);
+    return reader.list(() => read(reader));
+  }
+
   attach(created) {
     objects[this.slot] = { host: created, running: 0, ended: false };
     ModuleInstance.attach(created, this.slot, view.getUint32(this.at + 4, true));
@@ -128,10 +139,10 @@ class Call {
 
   /** Runs an `async` method after the current Rust work. `index` is the argument with its number. */
   start(index, method, values, convert) {
-    const entry = objects[this.slot];
+    const entry = this.entry ?? objects[this.slot];
     const number = this.number(index);
     const controller = new AbortController();
-    calls.set(number, controller);
+    calls.set(number, { controller, entry });
     entry.running += 1;
     Promise.resolve()
       .then(() => {
@@ -151,7 +162,7 @@ class Call {
   }
 
   cancel() {
-    calls.get(this.number(1))?.abort();
+    calls.get(this.number(1))?.controller.abort();
   }
 
   /** Two words, because a number of a call has 64 bits in Rust. */
@@ -166,6 +177,55 @@ function closeWhenIdle(entry) {
     entry.host.close();
   } catch (error) {
     crash(error);
+  }
+}
+
+/** Reads what Rust packed. */
+class Reader {
+  constructor(at) {
+    this.at = at;
+  }
+
+  #take(length) {
+    this.at += length;
+    return this.at - length;
+  }
+
+  bool() {
+    return view.getUint8(this.#take(1)) !== 0;
+  }
+
+  position() {
+    return view.getUint32(this.#take(4), true);
+  }
+
+  i32() {
+    return view.getInt32(this.#take(4), true);
+  }
+
+  i64() {
+    return view.getBigInt64(this.#take(8), true);
+  }
+
+  f32() {
+    return view.getFloat32(this.#take(4), true);
+  }
+
+  f64() {
+    return view.getFloat64(this.#take(8), true);
+  }
+
+  text() {
+    const length = this.position();
+    return decoder.decode(new Uint8Array(memory.buffer, this.#take(length), length));
+  }
+
+  optional(read) {
+    return this.bool() ? read() : undefined;
+  }
+
+  list(read) {
+    return Array.from({ length: this.position() }, read);
   }
 }
 
@@ -252,14 +312,24 @@ globalThis.__whisker_modules = {
     ModuleInstance.attach(target, low, high);
     Object.assign(target.view.style, { width: "100%", height: "100%", boxSizing: "border-box" });
     parent.append(target.view);
-    return target;
+    return { host: target, running: 0, ended: false };
   },
-  runView: (index, target, member, start) => classes[index].run(target, member, new Call(start)),
-  propsApplied: (target) => target.propsApplied(),
-  closeView(target) {
-    ModuleInstance.detach(target);
-    target.view.remove();
-    target.close();
+  runView(index, entry, member, start) {
+    const call = new Call(start, entry);
+    if (member === CANCEL) call.cancel();
+    else classes[index].run(entry.host, member, call);
+  },
+  propsApplied: (entry) => entry.host.propsApplied(),
+  closeView(entry) {
+    ModuleInstance.detach(entry.host);
+    entry.host.view.remove();
+    entry.ended = true;
+    for (const [number, call] of calls) {
+      if (call.entry !== entry) continue;
+      call.controller.abort();
+      finish(number, true, undefined);
+    }
+    closeWhenIdle(entry);
   },
   describe: (error) => String(error),
 };

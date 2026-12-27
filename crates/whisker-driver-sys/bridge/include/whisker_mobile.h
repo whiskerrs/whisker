@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 34
+#define WHISKER_MOBILE_ABI_MINOR 35
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -94,6 +94,11 @@
  * The integer has the bits of an `f64`.
  */
 #define WHISKER_MODULE_ARGUMENT_NUMBER 3
+
+/**
+ * A packed `Vec`, to which `text` points.
+ */
+#define WHISKER_MODULE_ARGUMENT_BYTES 4
 
 #define WHISKER_MODULE_ANSWER_BYTES 0
 
@@ -178,7 +183,10 @@
  *
  * A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
  * the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
- * a text four for its length plus its UTF-8 bytes. Everything is little-endian and packed.
+ * a text four for its length plus its UTF-8 bytes. A `Vec` has four for the number of its items,
+ * which are packed like the fields of data. Everything is little-endian and packed.
+ *
+ * The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
  */
 #define WHISKER_OP_VIEWS 29
 

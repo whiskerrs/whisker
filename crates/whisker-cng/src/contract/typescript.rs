@@ -105,7 +105,7 @@ fn declarations(contract: &Contract) -> Result<String> {
         if object.is_view() {
             writeln!(
                 out,
-                "  /** Runs after all props of one frame. */\n  propsApplied(): void;\n  /** Runs once, when the View leaves the screen. */\n  close(): void;"
+                "  /** Runs after all props of one frame. */\n  propsApplied(): void;\n  /** Runs once, when the View has left the screen and its `async` operations, which that cancels, have finished. */\n  close(): void;"
             )?;
         } else {
             writeln!(out, "  abstract close(): void;\n  protected end(): void;")?;
@@ -130,6 +130,9 @@ fn base_classes(contract: &Contract) -> Result<String> {
     writeln!(out, "import * as $ from \"../runtime.js\";")?;
     for data in &contract.data {
         write_function(&mut out, data)?;
+    }
+    for data in contract.read_data() {
+        read_function(&mut out, data)?;
     }
     for object in &contract.objects {
         writeln!(
@@ -185,6 +188,42 @@ fn write_function(out: &mut String, data: &Data) -> Result<()> {
     Ok(())
 }
 
+fn read_function(out: &mut String, data: &Data) -> Result<()> {
+    let name = data.name.unraw();
+    match &data.kind {
+        DataKind::Struct(fields) => {
+            writeln!(out, "\nexport function $read{name}(reader) {{\n  return {{")?;
+            for (field, ty) in fields {
+                writeln!(out, "    {}: {},", camel_case(field), read_value("", ty))?;
+            }
+            writeln!(out, "  }};\n}}")?;
+        }
+        DataKind::Enum(_) => writeln!(
+            out,
+            "\nexport function $read{name}(reader) {{\n  return $cases{name}[reader.position()];\n}}"
+        )?,
+    }
+    Ok(())
+}
+
+/// Reads one packed value. `module` comes before the names of generated functions.
+fn read_value(module: &str, ty: &Type) -> String {
+    match ty {
+        Type::Bool => "reader.bool()".into(),
+        Type::I32 => "reader.i32()".into(),
+        Type::I64 => "reader.i64()".into(),
+        Type::F32 => "reader.f32()".into(),
+        Type::F64 => "reader.f64()".into(),
+        Type::Str | Type::String => "reader.text()".into(),
+        Type::Option(inner) => {
+            format!("reader.optional(() => {})", read_value(module, inner))
+        }
+        Type::List(inner) => format!("reader.list(() => {})", read_value(module, inner)),
+        Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
+        Type::Unit => String::new(),
+    }
+}
+
 /// Makes `tsc` compare each class with the contract, also when it does not extend the base class.
 fn check_classes(contract: &Contract) -> Result<String> {
     let mut out = HEADER.to_owned();
@@ -198,14 +237,12 @@ fn check_classes(contract: &Contract) -> Result<String> {
             "ModuleContext"
         };
         let arguments = methods.constructor.iter().flat_map(|new| &new.arguments);
-        let parameters: Vec<_> = std::iter::once(format!("context: whisker.{context}"))
-            .chain(arguments.map(|(name, ty)| match ty {
-                Type::Data(data) => {
-                    format!("{}: whisker.{}", parameter(name), data.unraw())
-                }
-                ty => format!("{}: {}", parameter(name), typescript_type(ty)),
-            }))
-            .collect();
+        let parameters: Vec<_> =
+            std::iter::once(format!("context: whisker.{context}"))
+                .chain(arguments.map(|(name, ty)| {
+                    format!("{}: {}", parameter(name), type_from("whisker.", ty))
+                }))
+                .collect();
         writeln!(out, "import type {{ {class} }} from \"./{class}.js\";")?;
         writeln!(
             out,
@@ -243,6 +280,10 @@ fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<
         object.check
     )?;
     for (number, method) in methods.numbered() {
+        if method.is_async {
+            start(out, number, method)?;
+            continue;
+        }
         writeln!(
             out,
             "    case {number}:\n      target.{}({});\n      return;",
@@ -288,21 +329,7 @@ fn register(
     )?;
     for (number, method) in methods.numbered() {
         if method.is_async {
-            let arguments: String = passed(method).map(|value| format!("{value}, ")).collect();
-            let convert = match &method.output {
-                ty if ty.is_packed() => format!(
-                    "$.pack((writer, value) => {})",
-                    write_value("$w.", "value", ty)
-                ),
-                _ => "(value) => value".into(),
-            };
-            writeln!(
-                out,
-                "    case {number}:\n      call.start({}, \"{}\", [{}], {convert});\n      return;",
-                method.arguments.len() + 1,
-                camel_case(&method.name),
-                arguments.trim_end_matches(", "),
-            )?;
+            start(out, number, method)?;
             continue;
         }
         let run = format!(
@@ -329,6 +356,24 @@ fn register(
     Ok(())
 }
 
+fn start(out: &mut String, number: u32, method: &Method) -> Result<()> {
+    let convert = match &method.output {
+        ty if ty.is_packed() => format!(
+            "$.pack((writer, value) => {})",
+            write_value("$w.", "value", ty)
+        ),
+        _ => "(value) => value".into(),
+    };
+    writeln!(
+        out,
+        "    case {number}:\n      call.start({}, \"{}\", [{}], {convert});\n      return;",
+        method.arguments.len() + 1,
+        camel_case(&method.name),
+        passed(method).collect::<Vec<_>>().join(", "),
+    )?;
+    Ok(())
+}
+
 /// `module` comes before the names of generated functions, such as `$w.`.
 fn write_value(module: &str, value: &str, ty: &Type) -> String {
     match ty {
@@ -343,6 +388,7 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
         ),
+        Type::List(_) => unreachable!("only an argument contains a `Vec`"),
         Type::Unit => String::new(),
     }
 }
@@ -356,6 +402,10 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         Type::I64 => format!("call.i64({index})"),
         Type::F32 | Type::F64 => format!("call.f64({index})"),
         Type::Data(name) => format!("$w.$cases{}[call.position({index})]", name.unraw()),
+        Type::List(inner) => format!(
+            "call.list({index}, (reader) => {})",
+            read_value("$w.", inner)
+        ),
         _ => format!("call.text({index})"),
     })
 }
@@ -420,14 +470,23 @@ fn quoted_case(case: &Ident) -> String {
 }
 
 fn typescript_type(ty: &Type) -> String {
+    type_from("", ty)
+}
+
+/// `module` comes before the names of the contract's data.
+fn type_from(module: &str, ty: &Type) -> String {
     match ty {
         Type::Unit => "void".into(),
         Type::Bool => "boolean".into(),
         Type::I32 | Type::F32 | Type::F64 => "number".into(),
         Type::I64 => "bigint".into(),
         Type::Str | Type::String => "string".into(),
-        Type::Option(inner) => format!("{} | undefined", typescript_type(inner)),
-        Type::Data(data) => data.unraw().to_string(),
+        Type::Option(inner) => format!("{} | undefined", type_from(module, inner)),
+        Type::List(inner) if matches!(**inner, Type::Option(_)) => {
+            format!("({})[]", type_from(module, inner))
+        }
+        Type::List(inner) => format!("{}[]", type_from(module, inner)),
+        Type::Data(data) => format!("{module}{}", data.unraw()),
     }
 }
 
@@ -447,7 +506,7 @@ mod tests {
             ("whisker.d.ts", "  abstract readonly view: HTMLElement;\n"),
             (
                 "whisker.d.ts",
-                "  abstract setSrc(src: string): void;\n  abstract setFit(fit: Fit): void;\n  abstract play(): void;\n  abstract seek(to: number, frame: number, in_: boolean): void;\n",
+                "  abstract setSrc(src: string): void;\n  abstract setFit(fit: Fit): void;\n  abstract play(): void;\n  abstract seek(to: number, frame: number, in_: boolean): void;\n  abstract capture(at: number, name: string, signal: AbortSignal): Promise<Fit | undefined>;\n  abstract mark(marks: Mark[], sizes: (number | undefined)[]): void;\n",
             ),
             ("whisker.d.ts", "  propsApplied(): void;\n"),
             ("whisker.d.ts", "  protected ended(at: number): void;\n}"),
@@ -462,6 +521,18 @@ mod tests {
             (
                 "glue.js",
                 "n, (context) => new Clip(context), (target, member, call) => {\n  switch (member) {\n    case 3:\n      target.setSrc(call.text(1));\n      return;\n    case 4:\n      target.setFit($w.$casesFit[call.position(1)]);\n",
+            ),
+            (
+                "glue.js",
+                "      call.start(3, \"capture\", [call.f64(1), call.text(2)], $.pack(",
+            ),
+            (
+                "glue.js",
+                "      target.mark(call.list(1, (reader) => $w.$readMark(reader)), call.list(2, (reader) => reader.optional(() => reader.f32())));\n",
+            ),
+            (
+                "whisker.js",
+                "    subTitle: reader.optional(() => reader.text()),\n    fit: $readFit(reader),\n",
             ),
             (
                 "glue.js",
@@ -498,7 +569,7 @@ mod tests {
             ),
             (
                 "whisker.d.ts",
-                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract tag(tags: string[], orders: Order[], signal: AbortSignal): Promise<void>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
             ),
             (
                 "whisker.js",

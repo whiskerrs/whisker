@@ -15,6 +15,9 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
     for data in &contract.data {
         data_struct(&mut out, data)?;
     }
+    for data in contract.read_data() {
+        read_function(&mut out, data)?;
+    }
     for object in &contract.objects {
         base_class(&mut out, object)?;
     }
@@ -64,6 +67,46 @@ fn data_struct(out: &mut String, data: &Data) -> Result<()> {
     Ok(())
 }
 
+fn read_function(out: &mut String, data: &Data) -> Result<()> {
+    let object = name(&data.name.unraw().to_string());
+    let DataKind::Struct(fields) = &data.kind else {
+        writeln!(
+            out,
+            "\nprivate extension ModuleReader {{\n    mutating func read{}() -> {object} {{ packedCase() }}\n}}",
+            data.name.unraw()
+        )?;
+        return Ok(());
+    };
+    // The reader moves with every field, and Swift evaluates them from left to right.
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(field, ty)| format!("{}: {}", member(field), read_value("", ty)))
+        .collect();
+    writeln!(
+        out,
+        "\nprivate extension ModuleReader {{\n    mutating func read{}() -> {object} {{\n        {object}({})\n    }}\n}}",
+        data.name.unraw(),
+        fields.join(", ")
+    )?;
+    Ok(())
+}
+
+/// Reads one packed value. `from` is the reader with a dot, or nothing inside an extension.
+fn read_value(from: &str, ty: &Type) -> String {
+    match ty {
+        Type::Bool => format!("{from}bool()"),
+        Type::I32 => format!("{from}i32()"),
+        Type::I64 => format!("{from}integer()"),
+        Type::F32 => format!("{from}f32()"),
+        Type::F64 => format!("{from}number()"),
+        Type::Str | Type::String => format!("{from}text()"),
+        Type::Option(inner) => format!("{from}optional {{ {} }}", read_value("$0.", inner)),
+        Type::List(inner) => format!("{from}list {{ {} }}", read_value("$0.", inner)),
+        Type::Data(data) => format!("{from}read{}()", data.unraw()),
+        Type::Unit => String::new(),
+    }
+}
+
 fn write_value(value: &str, ty: &Type) -> String {
     match ty {
         Type::Bool => format!("bool({value})"),
@@ -76,6 +119,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Option(inner) => {
             format!("optional({value}) {{ $0.{} }}", write_value("$1", inner))
         }
+        Type::List(_) => unreachable!("only an argument contains a `Vec`"),
         Type::Unit => String::new(),
     }
 }
@@ -180,7 +224,7 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
     )?;
     writeln!(
         out,
-        "    }} run: {{ target, member, arguments in\n        let target = unsafeDowncast(target, to: {host}.self) as any {class}Methods\n        switch member {{"
+        "    }} run: {{ view, member, arguments in\n        let target = unsafeDowncast(view, to: {host}.self) as any {class}Methods\n        switch member {{"
     )?;
     for (number, method) in methods.numbered() {
         // The reader moves with every argument, and Swift evaluates them from left to right.
@@ -188,13 +232,27 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
             .arguments
             .iter()
             .map(|(_, ty)| match ty {
-                Type::Bool => "arguments.bool()",
-                Type::I32 | Type::I64 => "arguments.integer()",
-                Type::F32 | Type::F64 => "arguments.number()",
-                Type::Data(_) => "arguments.position()",
-                _ => "arguments.text()",
+                Type::Bool => "arguments.bool()".to_owned(),
+                Type::I32 | Type::I64 => "arguments.integer()".into(),
+                Type::F32 | Type::F64 => "arguments.number()".into(),
+                Type::Data(_) => "arguments.position()".into(),
+                Type::List(_) => read_value("arguments.", ty),
+                _ => "arguments.text()".into(),
             })
             .collect();
+        if method.is_async {
+            writeln!(
+                out,
+                "        case {number}:\n{}",
+                start(
+                    method,
+                    arguments.into_iter(),
+                    "target",
+                    "ModuleGlue.start(view, arguments.integer()) { _ in"
+                )
+            )?;
+            continue;
+        }
         writeln!(
             out,
             "        case {number}: target.{}({})",
@@ -246,7 +304,12 @@ fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &st
             writeln!(
                 out,
                 "        case {number}:\n{}",
-                start(method, &class, &host)
+                start(
+                    method,
+                    passed(method),
+                    &format!("($0 as any {class}Methods)"),
+                    &format!("call.start({host}.self, {}) {{", method.arguments.len() + 1)
+                )
             )?;
             continue;
         }
@@ -274,16 +337,21 @@ fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &st
 }
 
 /// The arguments are read first, because they are gone when the method runs.
-fn start(method: &Method, class: &str, host: &str) -> String {
+fn start(
+    method: &Method,
+    values: impl Iterator<Item = String>,
+    target: &str,
+    opening: &str,
+) -> String {
     let mut out = String::new();
-    for (index, (value, (_, ty))) in passed(method).zip(&method.arguments).enumerate() {
+    for (index, (value, (_, ty))) in values.zip(&method.arguments).enumerate() {
         out += &format!("            let a{index}: {} = {value}\n", swift_type(ty));
     }
     let arguments: Vec<_> = (0..method.arguments.len())
         .map(|index| format!("a{index}"))
         .collect();
     let run = format!(
-        "try await ($0 as any {class}Methods).{}({})",
+        "try await {target}.{}({})",
         member(&method.name),
         arguments.join(", ")
     );
@@ -298,10 +366,7 @@ fn start(method: &Method, class: &str, host: &str) -> String {
         ),
         _ => format!("return .text({run})"),
     };
-    out + &format!(
-        "            call.start({host}.self, {}) {{\n                {body}\n            }}",
-        method.arguments.len() + 1
-    )
+    out + &format!("            {opening}\n                {body}\n            }}")
 }
 
 /// Reads the arguments of a call. Index 0 is the object.
@@ -315,6 +380,13 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
             Type::I32 | Type::I64 => format!("call.integer({})", index + 1),
             Type::F32 | Type::F64 => format!("call.number({})", index + 1),
             Type::Data(_) => format!("call.position({})", index + 1),
+            Type::List(inner) => {
+                format!(
+                    "call.list({}) {{ {} }}",
+                    index + 1,
+                    read_value("$0.", inner)
+                )
+            }
             _ => format!("call.text({})", index + 1),
         })
 }
@@ -329,6 +401,7 @@ fn swift_type(ty: &Type) -> String {
         Type::F64 => "Double".into(),
         Type::Str | Type::String => "String".into(),
         Type::Option(inner) => format!("{}?", swift_type(inner)),
+        Type::List(inner) => format!("[{}]", swift_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -407,9 +480,12 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let glue = render(&clip(), "whisker-clip", "WhiskerClip").unwrap();
         for expected in [
-            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
+            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
             "    ModuleGlue.registerView(\"whisker-clip:Clip\", check: 0x",
-            "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { target, member, arguments in\n        let target = unsafeDowncast(target, to: Clip.self) as any ClipMethods\n",
+            "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { view, member, arguments in\n        let target = unsafeDowncast(view, to: Clip.self) as any ClipMethods\n",
+            "            let a1: String = arguments.text()\n            ModuleGlue.start(view, arguments.integer()) { _ in\n                let value = try await target.capture(a0, a1)\n",
+            "        case 8: target.mark(arguments.list { $0.readMark() }, arguments.list { $0.optional { $0.f32() } })\n",
+            "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
         ] {
             assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
@@ -422,12 +498,13 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func width() throws -> Float?\n    @MainActor func next() async throws -> Note?\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func width() throws -> Float?\n    @MainActor func next() async throws -> Note?\n    @MainActor func tag(_ tags: [String], _ orders: [Order]) async throws\n    func close()\n",
             "            let value = try (call.object(Notes.self) as any NotesMethods).width()\n            var writer = ModuleWriter()\n            writer.optional(value) { $0.f32($1) }\n            call.answer(writer)\n",
             "                writer.optional(value) { $0.put($1) }\n                return .data(writer)\n",
             "class NotesBase: ModuleObject {\n    final func onChange(_ note: Note?, _ by: Order) {\n        ModuleGlue.notify(self, 0) {\n            $0.optional(note) { $0.put($1) }\n            $0.put(by)\n        }\n    }\n",
             "    final func onEnd() {\n        ModuleGlue.notify(self, 2) { _ in }\n    }\n}\n",
             ".seek(call.integer(1), call.number(2)))",
+            "            let a0: [String] = call.list(1) { $0.text() }\n            let a1: [Order] = call.list(2) { $0.readOrder() }\n            call.start(Notes.self, 3) {\n",
             "return .number(Double(try await ($0 as any NotesMethods).length(a0)))",
             "enum Order: UInt32 {\n    case newest, title\n}",
             ".sort(call.position(1))",

@@ -98,6 +98,12 @@ static void call_module(void* data, uint32_t number,
             case WHISKER_MODULE_ARGUMENT_TEXT:
                 values[i].l = to_java(env, (const uint8_t*)arguments[i].text.ptr, arguments[i].text.len);
                 break;
+            case WHISKER_MODULE_ARGUMENT_BYTES: {
+                jsize length = (jsize)arguments[i].text.len;
+                values[i].l = (*env)->NewByteArray(env, length);
+                if (values[i].l != NULL) (*env)->SetByteArrayRegion(env, values[i].l, 0, length, (const jbyte*)arguments[i].text.ptr);
+                break;
+            }
             case WHISKER_MODULE_ARGUMENT_NUMBER:
                 memcpy(&values[i].d, &arguments[i].integer, sizeof(jdouble));
                 break;
@@ -129,7 +135,9 @@ static void call_module(void* data, uint32_t number,
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        if (arguments[i].kind == WHISKER_MODULE_ARGUMENT_TEXT) (*env)->DeleteLocalRef(env, values[i].l);
+        if (arguments[i].kind == WHISKER_MODULE_ARGUMENT_TEXT || arguments[i].kind == WHISKER_MODULE_ARGUMENT_BYTES) {
+            (*env)->DeleteLocalRef(env, values[i].l);
+        }
     }
 
     jthrowable thrown = (*env)->ExceptionOccurred(env);

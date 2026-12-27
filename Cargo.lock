@@ -7704,7 +7704,6 @@ dependencies = [
 name = "whisker-webview"
 version = "0.14.12"
 dependencies = [
- "serde",
  "whisker",
 ]
 

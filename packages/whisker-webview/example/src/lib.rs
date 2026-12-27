@@ -4,17 +4,18 @@
 //! `whisker run` round-trip verifies the native module wiring:
 //!
 //! * **URL load** — a [`WebView`] driven by a reactive `RwSignal<String>`,
-//!   with a reload / back / forward button row over a [`WebViewRef`].
+//!   with a reload / back / forward button row over an [`ElementRef`].
 //! * **JS bridge** — `on_message` surfaces the page's
 //!   `window.whisker.postMessage(...)` into a live `<text>`, and a button
-//!   pushes back via `post_message` + `evaluate_javascript`.
+//!   reads the title of the page with `evaluate_javascript`.
 //! * **Inline HTML** — a second [`WebView`] rendering `html:` with a
 //!   `<button>` that posts a message back to Rust.
 
 use whisker::css::{FlexDirection, FontWeight};
 use whisker::prelude::*;
 use whisker::runtime::view::Element;
-use whisker_webview::{WebView, WebViewRef};
+use whisker::task::spawn_local;
+use whisker_webview::WebView;
 
 const BG: u32 = 0x101012;
 const CARD_BG: u32 = 0x1c1c1f;
@@ -51,13 +52,13 @@ pub fn app() -> Element {
     }
 }
 
-/// A URL-loading web view with a control row driving a `WebViewRef`,
+/// A URL-loading web view with a control row driving an `ElementRef`,
 /// plus a JS-bridge round-trip.
 #[component]
 fn url_demo() -> Element {
     let url = RwSignal::new("https://example.com".to_string());
     let last_message = RwSignal::new(String::from("(none)"));
-    let webview = WebViewRef::new();
+    let webview = ElementRef::<WebView>::new();
 
     let msg_style = Css::new()
         .color(Color::hex(MUTED))
@@ -70,7 +71,7 @@ fn url_demo() -> Element {
 
             WebView(
                 url: url,
-                webview_ref: webview,
+                element_ref: webview,
                 on_message: {
                     move |msg: String| last_message.set(msg)
                 },
@@ -79,26 +80,14 @@ fn url_demo() -> Element {
             )
 
             View(style: Css::new().display_flex().flex_direction(FlexDirection::Row).margin_top(px(10))) {
-                Text(style: button_style(), value: "Reload", on_tap: {
-                    let w = webview;
-                    move |_| w.reload()
-                })
-                Text(style: button_style(), value: "Back", on_tap: {
-                    let w = webview;
-                    move |_| w.go_back()
-                })
-                Text(style: button_style(), value: "Forward", on_tap: {
-                    let w = webview;
-                    move |_| w.go_forward()
-                })
-                Text(style: button_style(), value: "Ping JS", on_tap: {
-                    let w = webview;
-                    move |_| {
-                        w.post_message("ping from rust");
-                        w.evaluate_javascript(
-                            "window.whisker.postMessage('pong: ' + document.title)",
-                        );
-                    }
+                Text(style: button_style(), value: "Reload", on_tap: move |_| webview.reload())
+                Text(style: button_style(), value: "Back", on_tap: move |_| webview.go_back())
+                Text(style: button_style(), value: "Forward", on_tap: move |_| webview.go_forward())
+                Text(style: button_style(), value: "Title", on_tap: move |_| {
+                    spawn_local(async move {
+                        let title = webview.evaluate_javascript("document.title").await;
+                        last_message.set(format!("{title:?}"));
+                    });
                 })
             }
 
