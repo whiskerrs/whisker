@@ -23,6 +23,8 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
         attrs, vis, fields, ..
     } = &item;
     let fields: Vec<_> = fields.iter().collect();
+    let names = fields.iter().map(|field| &field.ident);
+    let count = fields.len();
     let created = fields.iter().map(|field| {
         let (name, ty) = (&field.ident, &field.ty);
         quote!(#name: <#ty as __m::ModuleField>::create())
@@ -48,6 +50,15 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
 
                 fn id(self) -> __m::Id {
                     self.__id
+                }
+
+                fn move_fields(
+                    self,
+                    owner: ::whisker::Owner,
+                ) -> ::std::option::Option<::whisker::Owner> {
+                    let owners = [#(__m::ModuleField::move_to(self.#names, owner)),*];
+                    let owners: [::std::option::Option<::whisker::Owner>; #count] = owners;
+                    owners.into_iter().flatten().next()
                 }
             }
         };
@@ -441,6 +452,11 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 /// Ends the object before its Owner does. A second call does nothing.
                 #visibility fn close(&self) {
                     __m::close(self.__id)
+                }
+
+                /// Keeps the object beyond the component that created it.
+                #visibility fn shared(&self) -> ::whisker::Shared<Self> {
+                    __m::share(*self)
                 }
             }
         };

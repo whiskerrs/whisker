@@ -28,6 +28,12 @@ final class ModuleGlueTests: XCTestCase {
                 DispatchQueue.global().async { for line in 0..<1000 { Self.send(counted, 2, Int32(line)) } }
                 call.attach(counted)
             case 1: call.end(Counted.self) { $0.close() }
+            case 16:
+                let counted = Counted()
+                Self.send(counted, 1, 7)
+                counted.end()
+                call.attach(counted)
+                DispatchQueue.global().sync { counted.end() }
             case 2: call.answer(call.object(Counted.self) === call.object(Counted.self) && call.bool(2))
             case 3: call.answer(call.text(1))
             case 4: call.answer(nil as String?)
@@ -77,7 +83,8 @@ final class ModuleGlueTests: XCTestCase {
         }, notify: { id, handler, data, count in
             let bytes = UnsafeRawBufferPointer(start: data, count: count)
             Self.lock.withLock {
-                Self.sent.append("\(id) \(handler) \(bytes.loadUnaligned(as: Int32.self))")
+                let line = bytes.isEmpty ? "" : "\(bytes.loadUnaligned(as: Int32.self))"
+                Self.sent.append("\(id) \(handler) \(line)")
             }
         })
         Self.sent = []
@@ -118,6 +125,15 @@ final class ModuleGlueTests: XCTestCase {
         while count() < 1001 && Date() < deadline { usleep(1000) }
         XCTAssertEqual(Self.sent, ["\(id) 1 258"] + (0..<1000).map { "\(id) 2 \($0)" })
         _ = call(1, id)
+    }
+
+    func testEndIsSentAfterTheHandlersCalledBeforeIt() {
+        let id = Int64(1) << 32 | 13
+        _ = call(16, id)
+        XCTAssertEqual(Self.sent, ["\(id) 1 7"] + Array(repeating: "\(id) \(UInt32.max) ", count: 2))
+        XCTAssertEqual(Counted.closes, 0, "Rust closes it")
+        _ = call(1, id)
+        XCTAssertEqual(Counted.closes, 1)
     }
 
     func testNumbersUseTheLayoutRustReads() {

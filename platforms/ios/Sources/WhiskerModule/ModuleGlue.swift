@@ -33,6 +33,9 @@ public enum ModuleGlue {
 
     public static let context = ModuleContext()
 
+    /// The number that ends the object instead of calling a handler.
+    static let end = UInt32.max
+
     /// Calls a handler of the Rust object by its number, from any thread.
     public static func notify(
         _ object: ModuleObject, _ handler: UInt32, _ write: (inout ModuleWriter) -> Void

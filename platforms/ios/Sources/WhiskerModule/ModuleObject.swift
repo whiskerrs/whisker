@@ -50,4 +50,8 @@ open class ModuleObject: NSObject {
     var id: Int64 = 0
     /// What the handlers were called with before that.
     var waiting: [(handler: UInt32, arguments: ModuleWriter)] = []
+
+    /// Ends the object, from any thread. Handlers called before this still run, later ones do
+    /// not. Its running `async` methods are cancelled, and `close` runs after them.
+    public final func end() { ModuleGlue.notify(self, ModuleGlue.end) { _ in } }
 }

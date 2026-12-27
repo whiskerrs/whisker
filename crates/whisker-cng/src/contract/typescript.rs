@@ -90,7 +90,7 @@ fn declarations(contract: &Contract) -> Result<String> {
                 parameters.join(", "),
             )?;
         }
-        writeln!(out, "  abstract close(): void;")?;
+        writeln!(out, "  abstract close(): void;\n  protected end(): void;")?;
         for (_, handler) in object.handlers() {
             writeln!(
                 out,
@@ -401,7 +401,7 @@ mod tests {
             ),
             (
                 "whisker.d.ts",
-                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract close(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
             ),
             (
                 "whisker.js",

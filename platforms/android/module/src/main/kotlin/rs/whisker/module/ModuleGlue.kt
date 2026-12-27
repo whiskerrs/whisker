@@ -56,6 +56,9 @@ public object ModuleGlue {
         }
     }
 
+    /** The number that ends the object instead of calling a handler. */
+    internal const val END: Int = -1
+
     /** Calls a handler of the Rust object by its number, from any thread. */
     @JvmStatic
     public fun notify(from: ModuleObject, handler: Int, arguments: ModuleWriter) {

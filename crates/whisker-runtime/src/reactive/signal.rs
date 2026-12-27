@@ -234,6 +234,10 @@ impl<T: 'static> RwSignal<T> {
         }
     }
 
+    pub(crate) fn node(self) -> NodeId {
+        self.id
+    }
+
     /// Project to a write-only handle pointing at the same underlying
     /// value. Mirror of [`read_only`](RwSignal::read_only); useful when
     /// handing the signal to consumers that should only write.

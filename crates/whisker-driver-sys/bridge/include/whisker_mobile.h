@@ -939,7 +939,8 @@ extern void whisker_module_finish(int64_t call,
 
 /**
  * Calls the handler with this number on an object, later on the UI thread. Works from any
- * thread. `arguments` holds `count` packed bytes and is borrowed.
+ * thread. `arguments` holds `count` packed bytes and is borrowed. The number `UINT32_MAX`
+ * ends the object instead.
  */
 extern void whisker_module_notify(int64_t object,
                                   uint32_t handler,

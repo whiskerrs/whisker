@@ -80,7 +80,6 @@ members = [
     "packages/whisker-video",
     "packages/whisker-video/web",
     "packages/whisker-audio",
-    "packages/whisker-audio/web",
     "packages/whisker-audio/example",
     "packages/whisker-webview",
     "packages/whisker-webview/example",

@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Waker};
 
 use whisker::task::{JoinError, JoinHandle, spawn_local};
 use whisker::test::{Fakes, set_host};
-use whisker::{ModuleContext, ModuleError, Owner};
+use whisker::{Handlers, ModuleContext, ModuleError, Owner};
 use whisker_runtime::reactive::flush;
 use whisker_runtime::task::run_until_stalled;
 use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
@@ -33,11 +33,11 @@ fn turn() -> usize {
     BODIES.with_borrow(Vec::len)
 }
 
-struct FakeNotes(Rc<()>);
+struct FakeNotes(Rc<()>, Handlers<Notes>);
 
 impl NotesSpec for FakeNotes {
-    fn new(_: ModuleContext<Notes>, _: &str, _: bool) -> Result<Self, ModuleError> {
-        Ok(Self(Rc::new(())))
+    fn new(context: ModuleContext<Notes>, _: &str, _: bool) -> Result<Self, ModuleError> {
+        Ok(Self(Rc::new(()), context.handlers))
     }
 
     async fn load(&self, name: &str, _: Order, _: Format) -> Result<Note, ModuleError> {
@@ -156,6 +156,20 @@ fn an_aborted_task_drops_the_body_at_the_next_turn() {
     assert!(answer(task).unwrap_err().is_cancelled());
     assert_eq!(turn(), 0);
     assert_eq!(Rc::strong_count(&fake.0), 1);
+}
+
+#[test]
+fn the_host_ends_an_object_while_a_body_runs() {
+    let app = App::new();
+    let task = app.load("slow");
+    assert_eq!(turn(), 1);
+    let fake = app.fakes.alive().remove(0);
+    fake.1.end();
+    app.run(whisker_runtime::drain_runtime_dispatches);
+    assert_eq!(turn(), 0);
+    app.run(|| {});
+    assert_eq!(answer(task).unwrap(), Err(ModuleError::Detached));
+    assert_eq!(Rc::strong_count(&fake), 1, "the runtime has let go of it");
 }
 
 #[test]
