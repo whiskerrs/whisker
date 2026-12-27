@@ -443,6 +443,8 @@ mod tests {
             async fn sync(&self) -> Result<(), ModuleError>;
             fn seek(&self, to: i64, by: f32) -> Result<i32, ModuleError>;
             async fn length(&self, line: i32) -> Result<f64, ModuleError>;
+            fn width(&self) -> Result<Option<f32>, ModuleError>;
+            async fn next(&self) -> Result<Option<Note>, ModuleError>;
         }
         #[whisker::handlers] impl Notes {
             fn on_change(&self, note: Option<Note>, by: Order) {}

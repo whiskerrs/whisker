@@ -12,7 +12,7 @@
 //! rest. On release/commit they hand off to `reverse()` (commit → run the
 //! reconcile pop + `navigator.back()`) or `forward()` (cancel → restore).
 //! The *only* platform-specific part is the progress input path: an
-//! `Element` touch loop vs the `PredictiveBack` native module's events.
+//! `Element` touch loop vs the handlers of [`system_back`](super::system_back).
 //!
 //! The intermediate `0..1` lives in a real signal (the controller's
 //! progress); both screens are posed by the runtime's pose effects — no
@@ -21,12 +21,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use whisker::AnimationController;
 use whisker::event::TouchEvent;
-use whisker::platform_module::WhiskerValue;
 use whisker::runtime::event::bind_typed;
 use whisker::runtime::reactive::on_mount;
 use whisker::runtime::view::{BindType, Element, set_pointer_capture};
-use whisker::{AnimationController, PlatformModule, on_cleanup};
 
 use crate::render::handle::{PoseBinding, RouterHandle, StackBridge};
 use crate::render::transition::{self, PoseMode, Role, RouteTransition, SwipeEdge};
@@ -47,27 +46,6 @@ const SWIPE_COMMIT_THRESHOLD: f32 = 0.5;
 const SWIPE_VELOCITY_GAIN: f32 = 4.0;
 /// Cap on the approximated hand-off velocity.
 const SWIPE_VELOCITY_MAX: f32 = 6.0;
-
-// The Android predictive-back native protocol, centralized so a rename is a
-// single-site change (the failure mode otherwise is a silent no-op).
-/// Predictive-back event names (must match the native emitter).
-const PB_EV_STARTED: &str = "backStarted";
-const PB_EV_PROGRESSED: &str = "backProgressed";
-const PB_EV_CANCELLED: &str = "backCancelled";
-const PB_EV_INVOKED: &str = "backInvoked";
-/// Module method returning the device display corner radius (dp).
-const PB_M_DEVICE_CORNER_RADIUS: &str = "getDeviceCornerRadius";
-const PB_M_SET_BACK_ENABLED: &str = "setBackEnabled";
-const PB_M_EXIT_APP: &str = "exitApp";
-/// Predictive-back event payload keys.
-const PB_K_TOUCH_Y: &str = "touchY";
-const PB_K_PROGRESS: &str = "progress";
-const PB_K_SWIPE_EDGE: &str = "swipeEdge";
-
-/// The Android predictive-back native module.
-fn pb_module() -> PlatformModule {
-    PlatformModule::named("whisker-router:PredictiveBack")
-}
 
 /// In-flight gesture state. `None` when no swipe is active.
 struct Gesture {
@@ -102,13 +80,13 @@ pub(crate) fn drag_intent(dx: f32, dy: f32) -> DragIntent {
 /// Install the Host navigation inputs owned by one [`Router`](crate::render::Router).
 ///
 /// Host integration is an implementation detail of the Router rather than an
-/// empty visual element callers must remember to mount. Android installs the
-/// system back / predictive-back module subscription, iOS binds an edge swipe
-/// to the Router's real root element, and Web/Desktop need no gesture input
-/// here (Web History is installed by [`RouterHandle`]).
+/// empty visual element callers must remember to mount. Android reports the
+/// system back, iOS binds an edge swipe to the Router's real root element,
+/// and Web/Desktop need no gesture input here (Web History is installed by
+/// [`RouterHandle`]).
 pub(crate) fn install(container: Element, nav: RouterHandle) {
     if cfg!(target_os = "android") {
-        install_android_predictive_back(nav);
+        super::system_back::install(nav);
     } else if cfg!(target_os = "ios") {
         on_mount(move || install_edge_swipe(container, nav));
     }
@@ -395,226 +373,3 @@ fn point(binding: &PoseBinding, c: &AnimationController, role: Role, mode: PoseM
     binding.role.set(role);
     binding.mode.set(mode);
 }
-
-/// Install Android's system-back and predictive-back input for one Router.
-/// Subscribes to the `whisker-router:PredictiveBack` native module:
-///
-/// - `backStarted` → [`begin`] the gesture on the active stack.
-/// - `backProgressed { progress }` → [`scrub`] the pair by `progress`.
-/// - `backCancelled` → [`settle`] as a cancel (spring back to present).
-/// - `backInvoked` (commit) → [`settle`] as a commit → `navigator.back()`.
-///
-/// On API < 34 the platform delivers only `backInvoked` (no preview), so
-/// back still works without the interactive drag preview.
-pub(super) fn install_android_predictive_back(nav: RouterHandle) {
-    let module = pb_module();
-
-    // Prime the device radius once the Host view is attached. Gesture events
-    // retry when attachment was not ready yet.
-    on_mount(try_fetch_device_corner_radius);
-
-    whisker::back::set_exit_impl(|| {
-        let _ = pb_module().invoke(PB_M_EXIT_APP, std::vec![]);
-    });
-    // Mirror "something here will consume back" into the Kotlin callback's
-    // enabled state; when false, the OS default (exit / background) runs
-    // instead of a swallowed press.
-    let nav_for_enabled = nav.clone();
-    let last_sent: Rc<std::cell::Cell<Option<bool>>> = Rc::new(std::cell::Cell::new(None));
-    whisker::runtime::reactive::effect(move || {
-        // Derived from the state itself, not the gesture bridges: `Stack`
-        // re-registers its bridge during reconcile after the state write, so
-        // a bridge-based read here is one navigation stale.
-        let state = nav_for_enabled.state().get();
-        let can_pop = state
-            .active_chain()
-            .iter()
-            .any(|node| matches!(node, crate::core::RouteState::Stack(s) if s.history.len() > 1));
-        // A pop's survivor stays paused until its settle finishes, so use the
-        // pause-independent predicate for the Host callback's enabled state.
-        let enabled = can_pop || whisker::back::has_any_handler();
-        if last_sent.get() != Some(enabled) {
-            last_sent.set(Some(enabled));
-            let _ = pb_module().invoke(
-                PB_M_SET_BACK_ENABLED,
-                std::vec![WhiskerValue::Bool(enabled)],
-            );
-        }
-    });
-
-    // The in-flight bridge for the current predictive-back gesture. Shared
-    // across the four event listeners. The native `PredictiveBack` module
-    // fires on the Android UI thread — the same thread as Whisker's main
-    // loop — so the `MainThreadOnly` shim safely carries the `!Sync`
-    // `RouterHandle` + `RefCell` state across the `Send + Sync` bound the
-    // bridge's listener box requires.
-    let state: Rc<RefCell<Option<StackBridge>>> = Rc::new(RefCell::new(None));
-
-    let started = {
-        let shared = MainThreadOnly {
-            inner: (nav.clone(), state.clone()),
-        };
-        module.on_event(PB_EV_STARTED, move |payload| {
-            // Capture `shared` whole (not `shared.inner`) so Rust 2021
-            // disjoint captures carry its `Send + Sync` impl.
-            let shared = &shared;
-            let (nav, state) = &shared.inner;
-            // Fallback in case the router-init fetch ran before the host
-            // Activity attached (idempotent once installed).
-            try_fetch_device_corner_radius();
-            *state.borrow_mut() = back_edge(&payload).and_then(|edge| begin(nav, edge));
-        })
-    };
-
-    let progressed = {
-        let shared = MainThreadOnly {
-            inner: state.clone(),
-        };
-        module.on_event(PB_EV_PROGRESSED, move |payload| {
-            let shared = &shared;
-            let state = &shared.inner;
-            // Also retry here in case the platform skips `backStarted`.
-            try_fetch_device_corner_radius();
-            if let Some(bridge) = state.borrow().as_ref() {
-                // Update the finger's vertical pivot so the shared-element
-                // card follows it, then scrub. The drag scrubs only the
-                // PREVIEW half of the predictive timeline (value 1.0 → 0.5);
-                // the commit/cancel settle drives the rest. See
-                // `predictive_pose`'s two-phase doc.
-                transition::set_gesture_pivot_y(payload_touch_y(&payload));
-                scrub(
-                    bridge,
-                    back_progress(&payload) * (1.0 - transition::PB_PREVIEW_SPLIT),
-                );
-            }
-        })
-    };
-
-    let cancelled = {
-        let shared = MainThreadOnly {
-            inner: (nav.clone(), state.clone()),
-        };
-        module.on_event(PB_EV_CANCELLED, move |_payload| {
-            let shared = &shared;
-            let (nav, state) = &shared.inner;
-            if let Some(bridge) = state.borrow_mut().take() {
-                settle(nav, &bridge, /* commit = */ false, None);
-            }
-        })
-    };
-
-    let invoked = {
-        let shared = MainThreadOnly {
-            inner: (nav.clone(), state.clone()),
-        };
-        module.on_event(PB_EV_INVOKED, move |_payload| {
-            let shared = &shared;
-            let (nav, state) = &shared.inner;
-            match state.borrow_mut().take() {
-                // Interactive path (API 34+): a gesture was in flight, so
-                // commit it (animate the top off, then `back()`).
-                Some(bridge) => settle(nav, &bridge, /* commit = */ true, None),
-                // No preview (API < 34, a discrete press, or an app-level
-                // handler suppressed it): the handler gets first claim,
-                // then `back()` (which handles the keyboard's targeted
-                // blur via `with_navigator`).
-                None => {
-                    if !whisker::back::dispatch() {
-                        let _ = nav.back();
-                    }
-                }
-            }
-        })
-    };
-
-    // Hold the subscriptions for the component's lifetime; dropping them on
-    // unmount fires the module's `OnStopObserving` → the Activity releases
-    // its `OnBackPressedCallback`.
-    on_cleanup(move || {
-        drop(started);
-        drop(progressed);
-        drop(cancelled);
-        drop(invoked);
-    });
-}
-
-/// Read `touchY` (0..1, finger Y as a fraction of screen height) from a
-/// back-event payload, defaulting to centre (0.5).
-fn payload_touch_y(payload: &WhiskerValue) -> f32 {
-    let WhiskerValue::Map(fields) = payload else {
-        return 0.5;
-    };
-    match fields.get(PB_K_TOUCH_Y) {
-        Some(WhiskerValue::Float(v)) => *v as f32,
-        Some(WhiskerValue::Int(v)) => *v as f32,
-        _ => 0.5,
-    }
-}
-
-/// Read `progress` (0..1, back-direction) from a back-event payload.
-pub(crate) fn back_progress(payload: &WhiskerValue) -> f32 {
-    let WhiskerValue::Map(fields) = payload else {
-        return 0.0;
-    };
-    match fields.get(PB_K_PROGRESS) {
-        Some(WhiskerValue::Float(v)) => *v as f32,
-        Some(WhiskerValue::Int(v)) => *v as f32,
-        _ => 0.0,
-    }
-    .clamp(0.0, 1.0)
-}
-
-/// Global "device corner radius successfully installed" latch. Set true
-/// only on a *successful* fetch (a numeric result), so an early attempt
-/// (e.g. at router init, before the host Activity attaches) that falls
-/// back to the default can be retried on the first real gesture.
-static CORNER_RADIUS_INSTALLED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Query the device display corner radius and install it, at most once
-/// (idempotent across the router-init call and the per-gesture fallback).
-/// No-op once a value has been installed. `pub(crate)` so `Router` can
-/// prime it at init.
-pub(crate) fn try_fetch_device_corner_radius() {
-    use std::sync::atomic::Ordering;
-    if CORNER_RADIUS_INSTALLED.load(Ordering::Relaxed) {
-        return;
-    }
-    let dp = match pb_module().invoke(PB_M_DEVICE_CORNER_RADIUS, std::vec![]) {
-        WhiskerValue::Float(f) => f as f32,
-        WhiskerValue::Int(i) => i as f32,
-        // Non-numeric: module not ready / wrong platform — retry later.
-        _ => return,
-    };
-    // A non-positive reading is the "host not attached yet" sentinel (the
-    // Activity/insets weren't resolvable at router init). Keep the default
-    // and retry on the first real gesture rather than latching it.
-    if dp <= 0.0 {
-        return;
-    }
-    transition::set_device_corner_radius(dp);
-    CORNER_RADIUS_INSTALLED.store(true, Ordering::Relaxed);
-}
-
-// Android also sends preview events for buttons, with EDGE_NONE (2).
-fn back_edge(payload: &WhiskerValue) -> Option<SwipeEdge> {
-    let WhiskerValue::Map(fields) = payload else {
-        return None;
-    };
-    match fields.get(PB_K_SWIPE_EDGE) {
-        Some(WhiskerValue::Int(0)) | Some(WhiskerValue::Float(0.0)) => Some(SwipeEdge::Left),
-        Some(WhiskerValue::Int(1)) | Some(WhiskerValue::Float(1.0)) => Some(SwipeEdge::Right),
-        _ => None,
-    }
-}
-
-/// Asserts main-thread-only access to `inner`. The native `PredictiveBack`
-/// module fires on the Android UI thread, the same thread as the Whisker
-/// main loop, so the unsafe `Send + Sync` is sound for this single source.
-/// Never expose this beyond the gesture module.
-struct MainThreadOnly<T> {
-    inner: T,
-}
-// SAFETY: see the type-level comment.
-unsafe impl<T> Send for MainThreadOnly<T> {}
-unsafe impl<T> Sync for MainThreadOnly<T> {}

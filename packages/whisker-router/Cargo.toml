@@ -14,14 +14,12 @@ readme = "../../README.md"
 
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/**/*.rs",
     "bin/**/*.rs",
-    "android/**/*.kt",
-    "ios/**/*.swift",
-    "web/Cargo.toml",
-    "web/src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "web/package.json",
+    "web/**/*.ts",
     "README.md",
 ]
 
@@ -32,9 +30,9 @@ include = [
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.router" }
 ios = { kind = "common" }
-web = { manifest = "web/Cargo.toml" }
+web = { manifest = "web/package.json" }
 macos = { kind = "common" }
 windows = { kind = "common" }
 linux = { kind = "common" }
@@ -68,6 +66,7 @@ anyhow = { workspace = true }
 whisker-macros = { path = "../../crates/whisker-macros", version = "0.19.5" }
 
 [dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }
 # Test-only: drive animation frames (`__step_for_tests`) so the
 # render-layer tests can advance a push/pop transition to completion and
 # assert the wrappers settle to their resting pose.

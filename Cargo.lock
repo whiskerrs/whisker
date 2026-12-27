@@ -7464,16 +7464,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisker-router-web"
-version = "0.14.9"
-dependencies = [
- "wasm-bindgen",
- "web-sys",
- "whisker",
- "whisker-web",
-]
-
-[[package]]
 name = "whisker-runtime"
 version = "0.19.7"
 dependencies = [

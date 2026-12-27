@@ -205,7 +205,12 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
                 passed(method).collect::<Vec<_>>().join(", ")
             );
             let run = match &method.output {
-                Type::Data(_) => format!("ModuleWriter().apply {{ put({run}) }}.finish()"),
+                ty if ty.is_packed() => {
+                    format!(
+                        "ModuleWriter().apply {{ {} }}.finish()",
+                        write_value(&run, ty)
+                    )
+                }
                 _ => run,
             };
             writeln!(
@@ -222,7 +227,7 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
             passed(method).collect::<Vec<_>>().join(", ")
         );
         let returned = match &method.output {
-            Type::Data(_) => ": ByteArray".to_owned(),
+            ty if ty.is_packed() => ": ByteArray".to_owned(),
             Type::I32 | Type::I64 => ": Long".to_owned(),
             Type::F32 | Type::F64 => ": Double".to_owned(),
             other => returns(other),
@@ -236,11 +241,10 @@ fn glue(out: &mut String, methods: &Methods) -> Result<()> {
         let body = match &method.output {
             Type::Unit if !method.fallible => format!("ModuleGlue.orCrash {{ {call} }}"),
             Type::Unit => call,
-            Type::Data(_) => {
-                format!(
-                    "val writer = ModuleWriter()\n        writer.put({call})\n        return writer.finish()"
-                )
-            }
+            ty if ty.is_packed() => format!(
+                "return ModuleWriter().apply {{ {} }}.finish()",
+                write_value(&call, ty)
+            ),
             Type::I32 => format!("return {call}.toLong()"),
             Type::F32 => format!("return {call}.toDouble()"),
             _ => format!("return {call}"),
@@ -344,8 +348,8 @@ fn jni_type(ty: &Type) -> &'static str {
         Type::Bool => "Z",
         Type::I32 | Type::I64 => "J",
         Type::F32 | Type::F64 => "D",
-        Type::Str | Type::String | Type::Option(_) => "Ljava/lang/String;",
-        Type::Data(_) => "[B",
+        ty if ty.is_packed() => "[B",
+        _ => "Ljava/lang/String;",
     }
 }
 
@@ -436,7 +440,9 @@ mod tests {
             "    val subTitle: String?,\n    val author: Author,\n)",
             "    val `class`: String,\n    val known: Boolean?,\n)",
             "    optional(value.known) { bool(it) }\n",
-            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n    public abstract suspend fun find(signal: String, order: Order): Note\n    public abstract suspend fun sync()\n    public abstract fun seek(to: Long, by: Float): Int\n    public abstract suspend fun length(line: Int): Double\n",
+            "public abstract class NotesSpec : ModuleObject() {\n    public abstract fun stop()\n    public abstract fun isOpen(): Boolean\n    public abstract fun lastTitle(): String?\n    public abstract fun firstNote(findAll: String): Note\n    public abstract fun sort(order: Order)\n    public abstract fun order(): Order\n    public abstract suspend fun find(signal: String, order: Order): Note\n    public abstract suspend fun sync()\n    public abstract fun seek(to: Long, by: Float): Int\n    public abstract suspend fun length(line: Int): Double\n    public abstract fun width(): Float?\n    public abstract suspend fun next(): Note?\n",
+            "    fun width_13(id: Long): ByteArray {\n        return ModuleWriter().apply { optional((ModuleGlue.get(id) as Notes).width()) { f32(it) } }.finish()\n",
+            "{ ModuleWriter().apply { optional((it as Notes).next()) { put(it) } }.finish() }",
             "    protected fun onChange(note: Note?, by: Order) {\n        ModuleGlue.notify(this, 0, ModuleWriter(129).apply {\n            optional(note) { put(it) }\n            put(by)\n        })\n    }\n",
             "    protected fun onMoved(writer: Double, `in`: Long) {\n        ModuleGlue.notify(this, 1, ModuleWriter(16).apply {\n            f64(writer)\n            i64(`in`)\n        })\n",
             "    fun seek_11(id: Long, a0: Long, a1: Double): Long {\n        return (ModuleGlue.get(id) as Notes).seek(a0, a1.toFloat()).toLong()\n",
@@ -467,6 +473,8 @@ mod tests {
             "\"sync_10\", \"(JJ)V\"",
             "\"seek_11\", \"(JJD)J\"",
             "\"length_12\", \"(JJJ)V\"",
+            "\"width_13\", \"(J)[B\"",
+            "\"next_14\", \"(JJ)V\"",
         ] {
             assert!(
                 registration.contains(expected),

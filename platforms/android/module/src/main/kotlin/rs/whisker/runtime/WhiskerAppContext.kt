@@ -1,18 +1,6 @@
 // Module-side host context (Android).
 //
-// Modelled on Expo's `appContext.currentActivity`. A `Module` body
-// reaches the host Activity via:
-//
-//   @WhiskerModule
-//   class PredictiveBackModule : Module() {
-//       override fun definition() = ModuleDefinition {
-//           Name("PredictiveBack")
-//           OnStartObserving("backInvoked") {
-//               val act = appContext.currentActivity ?: return@OnStartObserving
-//               act.onBackInvokedDispatcher.registerOnBackInvokedCallback(...)
-//           }
-//       }
-//   }
+// Modelled on Expo's `appContext.currentActivity`.
 //
 // Whisker isn't Activity-centric — a host app can embed `WhiskerView`
 // inside any Activity / Fragment / Compose AndroidView / Dialog /
@@ -111,9 +99,7 @@ public class WhiskerAppContext internal constructor() {
      * runtime's first render fires during `WhiskerView`'s
      * constructor (inside `nativeAppMain`), but
      * `onAttachedToWindow` only fires after `setContentView`
-     * inflates the view hierarchy. `rs.whisker.router`'s
-     * `PredictiveBackModule` defers its `addCallback` against the
-     * host Activity through this hook.
+     * inflates the view hierarchy.
      *
      * Caller is responsible for [removeOnRuntimeAttachedListener] —
      * stale listeners pin nothing (the listener list holds Kotlin

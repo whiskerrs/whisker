@@ -33,7 +33,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use whisker::runtime::reactive::Owner;
 use whisker::{AnimationController, ReadSignal, RwSignal, computed, provide_context, use_context};
@@ -41,7 +41,7 @@ use whisker::{AnimationController, ReadSignal, RwSignal, computed, provide_conte
 use crate::core::{
     CompiledTree, Location, NavError, Navigator, NodePath, RouteInstance, RouteState,
 };
-use crate::render::history;
+use crate::render::history::{History, HistoryEntry};
 use crate::render::registry::{LayoutFn, LayoutRegistry, RenderFn, RouteRegistry, RouteSet};
 use crate::render::transition::RouteTransition;
 
@@ -136,11 +136,19 @@ struct Inner {
     /// the swipe-back gesture to find the deepest active stack's top
     /// wrapper + controller.
     bridges: RefCell<HashMap<NodePath, BridgeRegistration>>,
-    /// Whether a Host history adapter was installed for this Router.
-    history_enabled: bool,
-    /// Retains the Host `popstate` subscription for this handle's lifetime.
-    history_subscription: RefCell<Option<history::Subscription>>,
+    /// The browser's history, on the Web.
+    history: Option<History>,
     owner: whisker::runtime::lifetime::OwnedOwner,
+}
+
+/// For the objects the handle owns, so that they do not keep it alive.
+#[derive(Clone)]
+pub(crate) struct WeakRouter(Weak<Inner>);
+
+impl WeakRouter {
+    pub(crate) fn upgrade(&self) -> Option<RouterHandle> {
+        self.0.upgrade().map(|inner| RouterHandle { inner })
+    }
 }
 
 struct BridgeRegistration {
@@ -149,7 +157,7 @@ struct BridgeRegistration {
 }
 
 struct BridgeLease {
-    inner: std::rc::Weak<Inner>,
+    inner: Weak<Inner>,
     path: NodePath,
     identity: Rc<()>,
 }
@@ -181,21 +189,18 @@ impl RouterHandle {
             layouts,
         } = routes.into();
         let owner = whisker::runtime::lifetime::OwnedOwner::new();
-        let initial_location = history::initialize();
-        let history_enabled = initial_location.is_some();
         let mut initial = RouteState::initial(&tree);
-        if let Some(location) = &initial_location {
-            let result = Navigator::new(&tree, &mut initial).reset(&location.target);
-            if let Err(error) = result {
+        let history = owner.with(History::open).map(|(history, target)| {
+            if let Err(error) = Navigator::new(&tree, &mut initial).reset(&target) {
                 eprintln!(
-                    "[whisker-router] ignoring unmatched browser location `{}`: {error:?}",
-                    location.target
+                    "[whisker-router] ignoring unmatched browser location `{target}`: {error:?}"
                 );
                 initial = RouteState::initial(&tree);
                 let fallback = initial.current().location.to_url();
-                history::replace(&fallback, &fallback);
+                history.replace(&fallback, &fallback);
             }
-        }
+            history
+        });
         let state = owner.with(|| RwSignal::new(initial));
         let handle = RouterHandle {
             inner: Rc::new(Inner {
@@ -204,37 +209,28 @@ impl RouterHandle {
                 layouts,
                 state,
                 bridges: RefCell::new(HashMap::new()),
-                history_enabled,
-                history_subscription: RefCell::new(None),
+                history,
                 owner,
             }),
         };
-        handle
-            .inner
-            .owner
-            .with(|| handle.install_history_subscription());
+        let weak = WeakRouter(Rc::downgrade(&handle.inner));
+        handle.inner.owner.with(|| provide_context(weak));
         handle
     }
 
-    fn install_history_subscription(&self) {
-        if !self.inner.history_enabled {
+    /// Shows the entry the browser moved to.
+    pub(crate) fn follow_history(&self, entry: HistoryEntry) {
+        let history = self.inner.history.as_ref();
+        let Some(target) = history.and_then(|history| history.target(&entry)) else {
             return;
+        };
+        if let Err(error) = self.with_navigator(HistoryMutation::None, |navigator| {
+            navigator.navigate(&target)
+        }) {
+            eprintln!(
+                "[whisker-router] browser history target `{target}` did not match: {error:?}"
+            );
         }
-        let inner = Rc::downgrade(&self.inner);
-        let subscription = history::subscribe(move |target| {
-            let Some(inner) = inner.upgrade() else {
-                return;
-            };
-            let handle = RouterHandle { inner };
-            if let Err(error) = handle.with_navigator(HistoryMutation::None, |navigator| {
-                navigator.navigate(&target)
-            }) {
-                eprintln!(
-                    "[whisker-router] browser history target `{target}` did not match: {error:?}"
-                );
-            }
-        });
-        *self.inner.history_subscription.borrow_mut() = subscription;
     }
 
     /// The `Layout(X)` chrome registered for the container at `path`, if any.
@@ -375,18 +371,18 @@ impl RouterHandle {
             // is fully transactional and has no UI side effects.
             crate::render::keyboard::on_page_change_confirm(false);
             self.inner.state.set(state);
-            if self.inner.history_enabled {
+            if let Some(history) = &self.inner.history {
                 let public_url = self
                     .inner
                     .state
                     .with_untracked(|state| state.current().location.to_url());
                 match history_mutation {
                     HistoryMutation::None => {}
-                    HistoryMutation::Push(target) => history::push(&public_url, target),
-                    HistoryMutation::Replace(target) => history::replace(&public_url, target),
+                    HistoryMutation::Push(target) => history.push(&public_url, target),
+                    HistoryMutation::Replace(target) => history.replace(&public_url, target),
                     HistoryMutation::Back => {
-                        if history::back() != Some(true) {
-                            history::replace(&public_url, &public_url);
+                        if !history.back() {
+                            history.replace(&public_url, &public_url);
                         }
                     }
                 }

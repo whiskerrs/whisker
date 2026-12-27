@@ -55,6 +55,14 @@ impl NotesSpec for FakeNotes {
 
     fn rename(&self, _: &str) {}
 
+    fn width(&self) -> Result<Option<f64>, ModuleError> {
+        unreachable!()
+    }
+
+    fn last(&self) -> Result<Option<Note>, ModuleError> {
+        unreachable!()
+    }
+
     fn read(&self, _: &str) -> Result<Option<String>, ModuleError> {
         Ok(None)
     }

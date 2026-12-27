@@ -42,6 +42,14 @@ impl NotesSpec for FakeNotes {
         Ok((name == "known").then(|| format!("{} text", self.folder)))
     }
 
+    fn width(&self) -> Result<Option<f64>, ModuleError> {
+        Ok(Some(1.5))
+    }
+
+    fn last(&self) -> Result<Option<Note>, ModuleError> {
+        Ok(None)
+    }
+
     fn first(&self) -> Result<Note, ModuleError> {
         Ok(Note {
             title: "one".into(),
@@ -102,6 +110,8 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     assert_eq!(notes.read("known"), Ok(Some("inbox text".into())));
     assert_eq!(notes.read("unknown"), Ok(None));
     assert!(notes.first().unwrap().pinned);
+    assert_eq!(notes.width(), Ok(Some(1.5)));
+    assert_eq!(notes.last(), Ok(None));
     notes.sort(Order::Title);
     assert_eq!(notes.order(), Ok(Order::Title));
     assert_eq!(notes.scale(0.5, -3), Ok(-1.5));

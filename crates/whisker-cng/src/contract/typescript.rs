@@ -125,7 +125,7 @@ fn base_classes(contract: &Contract) -> Result<String> {
             let writes: String = arguments
                 .iter()
                 .zip(&handler.arguments)
-                .map(|(value, (_, ty))| format!("      {};\n", write_value(value, ty)))
+                .map(|(value, (_, ty))| format!("      {};\n", write_value("", value, ty)))
                 .collect();
             writeln!(
                 out,
@@ -150,7 +150,7 @@ fn write_function(out: &mut String, data: &Data) -> Result<()> {
         DataKind::Struct(fields) => {
             for (field, ty) in fields {
                 let value = format!("value.{}", camel_case(field));
-                writeln!(out, "  {};", write_value(&value, ty))?;
+                writeln!(out, "  {};", write_value("", &value, ty))?;
             }
         }
         DataKind::Enum(_) => {
@@ -238,7 +238,10 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         if method.is_async {
             let arguments: String = passed(method).map(|value| format!("{value}, ")).collect();
             let convert = match &method.output {
-                Type::Data(name) => format!("$.pack($w.$write{})", name.unraw()),
+                ty if ty.is_packed() => format!(
+                    "$.pack((writer, value) => {})",
+                    write_value("$w.", "value", ty)
+                ),
                 _ => "(value) => value".into(),
             };
             writeln!(
@@ -262,10 +265,10 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
                 "      try {{\n        {run};\n      }} catch (error) {{\n        $.crash(error);\n      }}\n      return;"
             )?,
             Type::Unit => writeln!(out, "      {run};\n      return;")?,
-            Type::Data(name) => writeln!(
+            ty if ty.is_packed() => writeln!(
                 out,
-                "      {{\n        const writer = new $.Writer();\n        $w.$write{}(writer, {run});\n        return writer.finish();\n      }}",
-                name.unraw()
+                "      {{\n        const writer = new $.Writer();\n        {};\n        return writer.finish();\n      }}",
+                write_value("$w.", &run, ty)
             )?,
             _ => writeln!(out, "      return {run};")?,
         }
@@ -274,7 +277,8 @@ fn register(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_value(value: &str, ty: &Type) -> String {
+/// `module` comes before the names of generated functions, such as `$w.`.
+fn write_value(module: &str, value: &str, ty: &Type) -> String {
     match ty {
         Type::Bool => format!("writer.bool({value})"),
         Type::I32 => format!("writer.i32({value})"),
@@ -282,10 +286,10 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::F32 => format!("writer.f32({value})"),
         Type::F64 => format!("writer.f64({value})"),
         Type::Str | Type::String => format!("writer.text({value})"),
-        Type::Data(name) => format!("$write{}(writer, {value})", name.unraw()),
+        Type::Data(name) => format!("{module}$write{}(writer, {value})", name.unraw()),
         Type::Option(inner) => format!(
             "writer.optional({value}, (value) => {})",
-            write_value("value", inner)
+            write_value(module, "value", inner)
         ),
         Type::Unit => String::new(),
     }
@@ -401,7 +405,7 @@ mod tests {
             ),
             (
                 "whisker.d.ts",
-                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
             ),
             (
                 "whisker.js",
@@ -434,7 +438,15 @@ mod tests {
             ),
             (
                 "glue.js",
-                "call.start(3, \"find\", [call.text(1), $w.$casesOrder[call.position(2)]], $.pack($w.$writeNote));",
+                "call.start(3, \"find\", [call.text(1), $w.$casesOrder[call.position(2)]], $.pack((writer, value) => $w.$writeNote(writer, value)));",
+            ),
+            (
+                "glue.js",
+                "        writer.optional(call.object().width(), (value) => writer.f32(value));\n        return writer.finish();",
+            ),
+            (
+                "glue.js",
+                "$.pack((writer, value) => writer.optional(value, (value) => $w.$writeNote(writer, value)))",
             ),
             ("glue.js", "call.start(1, \"sync\", [], (value) => value);"),
         ] {

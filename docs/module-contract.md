@@ -1,10 +1,11 @@
 # Module contract
 
-> **Status: agreed design, implemented in part.** Objects with synchronous and
-> `async` methods work on Android, iOS, macOS, and the Web, and in Rust on every
-> platform. `whisker-paths`, `whisker-secure-store`, `whisker-haptics`,
-> `whisker-local-store`, and `whisker-web-browser` use them. An annotation or type
-> that is not implemented yet is a compile error. `ModuleContext` has the
+> **Status: agreed design, implemented in part.** Objects with methods, handlers,
+> `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in Rust on
+> every platform. `whisker-paths`, `whisker-secure-store`, `whisker-haptics`,
+> `whisker-local-store`, `whisker-web-browser`, `whisker-safe-area`,
+> `whisker-keyboard`, `whisker-audio`, and `whisker-router` use them. An
+> annotation or type that is not implemented yet is a compile error. `ModuleContext` has the
 > application context and the Activity on Android, and the window and view
 > controller on iOS and macOS. Every other module still uses the API
 > described in [`module-api-design.md`](module-api-design.md). The implementation
