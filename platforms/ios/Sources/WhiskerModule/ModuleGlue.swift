@@ -6,15 +6,25 @@ public enum ModuleGlue {
     /// Runs one method by number. An error reaches Rust as `ModuleError`.
     public typealias Call = (UInt32, ModuleCall) throws -> Void
 
+    public typealias CreateView = (ViewContext) -> ModuleView & ModuleViewMethods
+
+    /// Sets a prop or runs an operation by its number.
+    public typealias RunMember = (ModuleView, UInt32, inout ModuleReader) -> Void
+
     fileprivate final class Class {
         let check: UInt64
         let call: Call
+        /// The number of a View's class, or 0.
+        let view: UInt32
 
-        init(check: UInt64, call: @escaping Call) {
+        init(check: UInt64, view: UInt32 = 0, call: @escaping Call) {
             self.check = check
+            self.view = view
             self.call = call
         }
     }
+
+    private static var views: [(create: CreateView, run: RunMember)] = []
 
     fileprivate static var classes: [String: Class] = [:]
 
@@ -38,19 +48,83 @@ public enum ModuleGlue {
 
     /// Calls a handler of the Rust object by its number, from any thread.
     public static func notify(
-        _ object: ModuleObject, _ handler: UInt32, _ write: (inout ModuleWriter) -> Void
+        _ object: ModuleInstance, _ handler: UInt32, _ write: (inout ModuleWriter) -> Void
     ) {
         var arguments = ModuleWriter()
         write(&arguments)
         object.lock.lock()
-        let id = object.id
+        let id = object.ended ? -1 : object.id
         if id == 0 { object.waiting.append((handler, arguments)) }
         object.lock.unlock()
-        if id != 0 { arguments.send(to: id, handler) }
+        if id > 0 { arguments.send(to: id, handler) }
     }
 
     public static func register(_ name: String, check: UInt64, call: @escaping Call) {
         classes[name] = Class(check: check, call: call)
+    }
+
+    public static func registerView(
+        _ name: String, check: UInt64, create: @escaping CreateView, run: @escaping RunMember
+    ) {
+        views.append((create, run))
+        classes[name] = Class(check: check, view: UInt32(views.count)) { _, _ in
+            preconditionFailure("a frame carries the members of a View")
+        }
+    }
+
+    /// Applies the `WHISKER_OP_VIEWS` of a frame, whose format `whisker_mobile.h` describes.
+    /// `find` returns the View of a node and `place` puts a new one there.
+    public static func applyViews(
+        _ frame: UnsafeRawBufferPointer,
+        find: (UInt64) -> (ModuleView & ModuleViewMethods)?,
+        place: (UInt64, ModuleView & ModuleViewMethods) -> Void
+    ) {
+        var reader = ModuleReader(bytes: frame)
+        var changed: [ModuleView & ModuleViewMethods] = []
+        while reader.offset < frame.count {
+            let node: UInt64 = reader.integer()
+            let kind: UInt32 = reader.read()
+            let length: UInt32 = reader.read()
+            let end = reader.offset + Int(length)
+            let isOperation = kind >> 31 != 0
+            if isOperation {
+                finishProps(&changed)
+            }
+            if kind == 0 {
+                let id: Int64 = reader.integer()
+                let glue = views[reader.integer() - 1]
+                let created = glue.create(ViewContext())
+                created.run = glue.run
+                created.connect(id)
+                place(node, created)
+                created.hasNewProps = true
+                changed.append(created)
+            } else if let target = find(node) {
+                target.run?(target, kind & ~(1 << 31), &reader)
+                if !isOperation && !target.hasNewProps {
+                    target.hasNewProps = true
+                    changed.append(target)
+                }
+            }
+            reader.offset = end
+        }
+        finishProps(&changed)
+    }
+
+    private static func finishProps(_ changed: inout [ModuleView & ModuleViewMethods]) {
+        for view in changed {
+            view.hasNewProps = false
+            view.propsApplied()
+        }
+        changed.removeAll()
+    }
+
+    /// Ends a View whose node is gone.
+    public static func closeView(_ view: ModuleView & ModuleViewMethods) {
+        view.lock.lock()
+        view.ended = true
+        view.lock.unlock()
+        view.close()
     }
 
     /// Lets Rust find the registered classes. Runs before the first runtime is created.
@@ -75,6 +149,7 @@ public enum ModuleGlue {
             // `classes` keeps the object for the life of the process.
             into.pointee.data = Unmanaged.passUnretained(found).toOpaque()
             into.pointee.check = found.check
+            into.pointee.view = found.view
             into.pointee.call = { data, method, arguments, count, answer in
                 whisker_module_guard(data, method, arguments, count, answer)
             }
@@ -117,11 +192,7 @@ public struct ModuleCall {
     public func attach(_ created: ModuleObject) {
         while ModuleGlue.objects.count <= slot { ModuleGlue.objects.append((0, nil)) }
         ModuleGlue.objects[slot] = (id, created)
-        created.lock.lock()
-        defer { created.lock.unlock() }
-        for (handler, arguments) in created.waiting { arguments.send(to: id, handler) }
-        created.waiting = []
-        created.id = id
+        created.connect(id)
     }
 
     public func object<T: ModuleObject>(_: T.Type) -> T {
@@ -240,6 +311,40 @@ public enum ModuleResult {
     }
 }
 
+/// Reads the props and operations of Views. Used by generated code.
+public struct ModuleReader {
+    fileprivate let bytes: UnsafeRawBufferPointer
+    fileprivate var offset = 0
+
+    fileprivate init(bytes: UnsafeRawBufferPointer) { self.bytes = bytes }
+
+    fileprivate mutating func read<T: FixedWidthInteger>() -> T {
+        defer { offset += MemoryLayout<T>.size }
+        return T(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: T.self))
+    }
+
+    public mutating func bool() -> Bool { (read() as UInt8) != 0 }
+
+    public mutating func integer<T: FixedWidthInteger>() -> T {
+        T(truncatingIfNeeded: read() as Int64)
+    }
+
+    public mutating func number<T: BinaryFloatingPoint>() -> T {
+        T(Double(bitPattern: read()))
+    }
+
+    /// An enum by the position of its case.
+    public mutating func position<T: RawRepresentable>() -> T where T.RawValue == UInt32 {
+        T(rawValue: integer())!
+    }
+
+    public mutating func text() -> String {
+        let length = Int(read() as UInt32)
+        defer { offset += length }
+        return String(decoding: bytes[offset..<offset + length], as: UTF8.self)
+    }
+}
+
 /// Packs values for Rust. Used by generated code.
 public struct ModuleWriter {
     fileprivate var bytes: [UInt8] = []
@@ -262,7 +367,7 @@ public struct ModuleWriter {
         withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
     }
 
-    fileprivate func send(to id: Int64, _ handler: UInt32) {
+    func send(to id: Int64, _ handler: UInt32) {
         bytes.withUnsafeBufferPointer { ModuleGlue.send(id, handler, $0.baseAddress, $0.count) }
     }
 

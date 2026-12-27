@@ -408,13 +408,13 @@ mod tests {
             .build()
             .unwrap();
 
-        assert_eq!(registry.registrations().len(), 4);
+        assert_eq!(registry.registrations().len(), 5);
         assert_eq!(
             registry
                 .registration_for_name("example.maps/Map")
                 .unwrap()
                 .element_type,
-            ElementTypeId::new(4).unwrap()
+            ElementTypeId::new(5).unwrap()
         );
         assert!(
             registry

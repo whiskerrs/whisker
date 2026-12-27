@@ -1,0 +1,23 @@
+error[E0277]: `ElementRef<Clip>` cannot point at `Photo`
+  --> tests/ui/view_reference.rs:17:42
+   |
+17 |     let _ = Photo::builder().element_ref(clip).build();
+   |                              ----------- ^^^^ use `ElementRef::<Photo>::new()`
+   |                              |
+   |                              required by a bound introduced by this call
+   |
+   = help: the trait `whisker::__view::PointsAt<Photo>` is not implemented for `ElementRef<Clip>`
+help: the following other types implement trait `whisker::__view::PointsAt<T>`
+  --> src/view.rs
+   |
+   | impl<T: View> PointsAt<T> for ElementRef<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef<T>`
+...
+   | impl<T: View> PointsAt<T> for ElementRef {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef`
+note: required by a bound in `PhotoBuilder::<__S>::element_ref`
+  --> tests/ui/view_reference.rs:9:1
+   |
+ 9 | #[whisker::view]
+   | ^^^^^^^^^^^^^^^^ required by this bound in `PhotoBuilder::<__S>::element_ref`
+   = note: this error originates in the attribute macro `whisker::view` (in Nightly builds, run with -Z macro-backtrace for more info)

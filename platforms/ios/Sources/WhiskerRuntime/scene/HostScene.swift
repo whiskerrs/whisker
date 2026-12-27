@@ -318,6 +318,8 @@ final class HostScene {
                         .flatMap({ WhiskerElementRegistry.registration($0) }),
                       registration.property(Int(operation.member)) != nil
                 else { return false }
+            case UInt32(WHISKER_OP_VIEWS):
+                guard operation.payload != nil else { return false }
             case UInt32(WHISKER_OP_CLIP), UInt32(WHISKER_OP_Z_ORDER),
                  UInt32(WHISKER_OP_EVENT_MASK):
                 guard staged.exists(operation.node) else { return false }
@@ -345,6 +347,11 @@ final class HostScene {
             guard let registration = WhiskerElementRegistry.registration(elementType) else {
                 return false
             }
+            let node = WhiskerNodeView(element: registration.name)
+            node.elementType = elementType
+            nodes[id] = node
+            nodeOrder.append(id)
+            if registration.name == WhiskerBuiltInElements.moduleViewName { return true }
             let eventSink: WhiskerElementEventSink = { [weak self] event, detail in
                 self?.emitElementEvent(id, event.name, detail)
             }
@@ -361,14 +368,11 @@ final class HostScene {
             } else {
                 return false
             }
-            let node = WhiskerNodeView(element: registration.name)
             node.mountedElement = mounted
             (mounted.view as? WhiskerScrollContainerView)?.installWhiskerPresentationSink {
                 [weak self] offset in self?.updateScrollOffset(id, offset)
             }
             node.installMountedContent()
-            nodes[id] = node
-            nodeOrder.append(id)
         case UInt32(WHISKER_OP_DELETE):
             deleteNode(id)
         case UInt32(WHISKER_OP_INSERT), UInt32(WHISKER_OP_MOVE):
@@ -542,6 +546,15 @@ final class HostScene {
                 Int(operation.member),
                 parameters: WhiskerValue.from(raw: payload)
             )
+        case UInt32(WHISKER_OP_VIEWS):
+            ModuleGlue.applyViews(
+                UnsafeRawBufferPointer(start: operation.payload, count: operation.payload_count),
+                find: { nodes[$0]?.moduleView },
+                place: { node, created in
+                    guard let node = nodes[node] else { preconditionFailure("a View without a node") }
+                    node.placeModuleView(created)
+                }
+            )
         default:
             return false
         }
@@ -626,6 +639,7 @@ final class HostScene {
     }
 
     private func releasePresentation(_ node: WhiskerNodeView) {
+        node.removeModuleView().map(ModuleGlue.closeView)
         guard let mounted = node.mountedElement else { return }
         mounted.view.removeFromSuperview()
         node.mountedElement = nil
@@ -900,7 +914,7 @@ private struct StagedStructure {
     func elementType(_ id: UInt64) -> Int? {
         if let type = created[id] { return type }
         guard live, !deleted.contains(id) else { return nil }
-        return nodes[id]?.mountedElement?.registration.elementType
+        return nodes[id]?.elementType
     }
 
     func parent(_ id: UInt64) -> UInt64? {

@@ -11,11 +11,19 @@ public object WhiskerBuiltInElements {
     public const val VIEW: String = "whisker.ui/View"
     public const val TEXT: String = "whisker.ui/Text"
     public const val SCROLL_VIEW: String = "whisker.ui/ScrollView"
+    public const val MODULE_VIEW: String = "whisker.ui/ModuleView"
 
     @JvmStatic
     public fun view(): WhiskerElementFactory = WhiskerElementFactory(
         name = VIEW,
         makeView = ::WhiskerContainerView,
+    )
+
+    /** The scene places the View of a module instead of what this makes. */
+    @JvmStatic
+    public fun moduleView(): WhiskerElementFactory = WhiskerElementFactory(
+        name = MODULE_VIEW,
+        makeView = ::View,
     )
 
     @JvmStatic
@@ -100,6 +108,7 @@ public class BuiltInElementModule : Module() {
     override fun definition(): ModuleDefinition = ModuleDefinition {
         Name("whisker.ui")
         View(WhiskerBuiltInElements.view())
+        View(WhiskerBuiltInElements.moduleView())
         View(WhiskerBuiltInElements.text()) {
             Prop("selectable", clear = { view: WhiskerTextView -> view.setTextIsSelectable(false) }) { view: WhiskerTextView, value ->
                 view.setTextIsSelectable(value.asBool() ?: false)

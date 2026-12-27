@@ -13,6 +13,8 @@ import android.view.PointerIcon
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import rs.whisker.runtime.WhiskerView
+import rs.whisker.module.ModuleView
+import rs.whisker.runtime.WhiskerBuiltInElements
 import rs.whisker.runtime.WhiskerChildPolicy
 import rs.whisker.runtime.WhiskerContainerView
 import rs.whisker.runtime.WhiskerMountedElement
@@ -81,6 +83,26 @@ internal class HostNode(
     var boxPaintLayers: Int = 1
     var clipPath: HostClipPath? = null
     var mountedElement: WhiskerMountedElement? = null
+    var elementType: Int = 0
+
+    /** Takes the place of [mountedElement] in a [WhiskerBuiltInElements.MODULE_VIEW]. */
+    var moduleView: ModuleView? = null
+        private set
+
+    val content: View?
+        get() = mountedElement?.view ?: moduleView?.view
+
+    fun placeModuleView(placed: ModuleView) {
+        moduleView = placed
+        if (!whiskerVisible) placed.view.visibility = INVISIBLE
+        addView(placed.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun removeModuleView(): ModuleView? = moduleView?.also {
+        removeView(it.view)
+        moduleView = null
+    }
+
     var zOrder: Int = 0
     var imageRendering: HostImageRendering = HostImageRendering.Auto
     var backdropBlur: Float = 0f
@@ -246,6 +268,7 @@ internal class HostNode(
                 mounted.view.visibility = if (visible) VISIBLE else INVISIBLE
             }
         }
+        moduleView?.view?.visibility = if (visible) VISIBLE else INVISIBLE
         invalidate()
     }
 
@@ -315,7 +338,9 @@ internal class HostNode(
      * or returns null when its content corners are square.
      */
     private fun leafContentClipPath(geometry: ResolvedBoxGeometry, contentBox: RectF): Path? {
-        if (mountedElement?.registration?.childPolicy != WhiskerChildPolicy.None) return null
+        val isLeaf = element == WhiskerBuiltInElements.MODULE_VIEW ||
+            mountedElement?.registration?.childPolicy == WhiskerChildPolicy.None
+        if (!isLeaf) return null
         if (contentBox.isEmpty) return null
         val radii = insetRadii(
             geometry.cornerRadii,
@@ -505,7 +530,7 @@ internal class HostNode(
     }
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
-        val clip = contentClipPath?.takeIf { child === mountedElement?.view }
+        val clip = contentClipPath?.takeIf { child === content }
             ?: return drawUnclippedChild(canvas, child, drawingTime)
         val save = canvas.save()
         canvas.clipPath(clip)

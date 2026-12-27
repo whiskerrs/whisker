@@ -11,10 +11,17 @@ public enum WhiskerBuiltInElements {
     public static let textName = "whisker.ui/Text"
     public static let scrollViewName = "whisker.ui/ScrollView"
 
+    public static let moduleViewName = "whisker.ui/ModuleView"
+
     public static func view() -> WhiskerElementFactory {
         WhiskerElementFactory(name: viewName) {
             WhiskerContainerView(frame: .zero)
         }
+    }
+
+    /// The scene places the View of a module instead of what this makes.
+    public static func moduleView() -> WhiskerElementFactory {
+        WhiskerElementFactory(name: moduleViewName) { WhiskerPlatformView(frame: .zero) }
     }
 
     public static func text() -> WhiskerElementFactory {
@@ -291,6 +298,7 @@ public final class BuiltInElementModule: Module {
         ModuleDefinition {
             Name("whisker.ui")
             View(WhiskerBuiltInElements.view())
+            View(WhiskerBuiltInElements.moduleView())
             View(WhiskerBuiltInElements.text()) {
                 Prop("selectable", clear: { (view: WhiskerTextLabel) in view.setSelectable(false) }) { (view: WhiskerTextLabel, value: WhiskerValue) in
                     view.setSelectable(value.asBool ?? false)

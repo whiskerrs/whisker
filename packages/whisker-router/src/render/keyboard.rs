@@ -134,7 +134,7 @@ mod tests {
             let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
             runtime.enter(|| {
                 let owner = Owner::new(None);
-                let input = owner.with(ElementRef::new);
+                let input = owner.with(ElementRef::<()>::new);
                 input.__bind(Element::from_raw(42));
                 whisker::focus::note_focused(input);
                 on_page_change_start();
@@ -167,7 +167,7 @@ mod runtime_isolation_tests {
         let second = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
         first.enter(|| {
             let owner = Owner::new(None);
-            let input = owner.with(ElementRef::new);
+            let input = owner.with(ElementRef::<()>::new);
             input.__bind(Element::from_raw(42));
             whisker::focus::note_focused(input);
             on_page_change_start();
@@ -176,7 +176,7 @@ mod runtime_isolation_tests {
             let owner = Owner::new(None);
             let input = owner.with(|| {
                 let _ = RwSignal::new(0);
-                ElementRef::new()
+                ElementRef::<()>::new()
             });
             input.__bind(Element::from_raw(43));
             whisker::focus::note_focused(input);

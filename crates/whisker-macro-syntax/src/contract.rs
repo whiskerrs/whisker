@@ -21,6 +21,62 @@ const MAX_ARGUMENTS: usize = 14;
 
 const RESERVED: [&str; 4] = ["close", "shared", "end", "from_host"];
 
+/// `new` and `props_applied` are what a Host class has besides the methods of a View, and
+/// `bound` belongs to the reference that gives access to the others.
+const RESERVED_IN_VIEWS: [&str; 5] = ["new", "props_applied", "bound", "builder", "view"];
+
+/// What the builder of every element has. A prop or an event with such a name would hide it.
+const BUILDER_FUNCTIONS: [&str; 48] = [
+    "style",
+    "id",
+    "dataset",
+    "accessibility",
+    "child",
+    "element_ref",
+    "build",
+    "body",
+    "on_tap",
+    "on_tap_catch",
+    "on_capture_tap",
+    "on_capture_tap_catch",
+    "on_longpress",
+    "on_longpress_catch",
+    "on_capture_longpress",
+    "on_capture_longpress_catch",
+    "on_click",
+    "on_click_catch",
+    "on_capture_click",
+    "on_capture_click_catch",
+    "on_wheel",
+    "on_wheel_catch",
+    "on_capture_wheel",
+    "on_capture_wheel_catch",
+    "on_touchstart",
+    "on_touchstart_catch",
+    "on_capture_touchstart",
+    "on_capture_touchstart_catch",
+    "on_touchmove",
+    "on_touchmove_catch",
+    "on_capture_touchmove",
+    "on_capture_touchmove_catch",
+    "on_touchend",
+    "on_touchend_catch",
+    "on_capture_touchend",
+    "on_capture_touchend_catch",
+    "on_touchcancel",
+    "on_touchcancel_catch",
+    "on_capture_touchcancel",
+    "on_capture_touchcancel_catch",
+    "on_animationstart",
+    "on_animationend",
+    "on_animationcancel",
+    "on_animationiteration",
+    "on_transitionstart",
+    "on_transitionend",
+    "on_transitioncancel",
+    "children",
+];
+
 /// A type that crosses the boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -66,7 +122,9 @@ pub enum DataKind {
 pub struct Methods {
     pub object: Ident,
     pub trait_name: Ident,
-    /// `new` comes first and the rest keep their source order.
+    /// `None` for a View, which `build()` creates.
+    pub constructor: Option<Method>,
+    /// Those that take `&self`, in source order.
     pub methods: Vec<Method>,
 }
 
@@ -78,6 +136,31 @@ pub struct Method {
     pub output: Type,
     pub fallible: bool,
     pub is_async: bool,
+    /// Only in the trait of a View.
+    pub prop: Option<Prop>,
+}
+
+/// `#[prop]`
+#[derive(Clone)]
+pub struct Prop {
+    /// The builder's function: `src` for `set_src`.
+    pub name: Ident,
+    /// A prop without one is required.
+    pub default: Option<syn::Expr>,
+}
+
+impl std::fmt::Debug for Prop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(formatter)
+    }
+}
+
+/// `#[whisker::view]`
+#[derive(Clone)]
+pub struct View {
+    pub name: Ident,
+    /// The `EventCallback` fields with their argument and answer.
+    pub events: Vec<(Ident, syn::Type, syn::Type)>,
 }
 
 /// `#[whisker::handlers]`
@@ -101,13 +184,9 @@ pub const CANCEL: u32 = 2;
 pub const FIRST_METHOD: u32 = 3;
 
 impl Methods {
-    pub fn constructor(&self) -> &Method {
-        &self.methods[0]
-    }
-
-    /// Methods that take `&self`, with their numbers.
+    /// The methods with their numbers, which are also those of a View's props and operations.
     pub fn numbered(&self) -> impl Iterator<Item = (u32, &Method)> {
-        (FIRST_METHOD..).zip(&self.methods[1..])
+        (FIRST_METHOD..).zip(&self.methods)
     }
 }
 
@@ -120,6 +199,46 @@ pub fn parse_module(item: &ItemStruct) -> Result<Ident> {
             "`#[whisker::module]` needs a struct with braces, such as `struct Player {}`",
         )),
     }
+}
+
+pub fn parse_view(item: &ItemStruct) -> Result<View> {
+    no_generics(&item.generics)?;
+    let Fields::Named(fields) = &item.fields else {
+        return Err(Error::new(
+            item.ident.span(),
+            "`#[whisker::view]` needs a struct with braces, such as `struct Video {}`",
+        ));
+    };
+    let mut events = Vec::new();
+    for field in &fields.named {
+        if last_segment(&field.ty).is_none_or(|segment| segment != "EventCallback") {
+            continue;
+        }
+        let name = field.ident.clone().expect("named field");
+        not_common(&name)?;
+        let unit = || syn::parse_quote!(());
+        let mut arguments = generic(&field.ty)
+            .map(|(_, arguments)| arguments)
+            .unwrap_or_default()
+            .into_iter();
+        let argument = arguments.next().unwrap_or_else(unit);
+        let answer = arguments.next().unwrap_or_else(unit);
+        events.push((name, argument, answer));
+    }
+    Ok(View {
+        name: item.ident.clone(),
+        events,
+    })
+}
+
+fn not_common(name: &Ident) -> Result<()> {
+    if BUILDER_FUNCTIONS.contains(&name.unraw().to_string().as_str()) {
+        return Err(Error::new(
+            name.span(),
+            format!("every element has `{name}` already, so a prop or an event needs another name"),
+        ));
+    }
+    Ok(())
 }
 
 pub fn parse_data(item: &Item) -> Result<Data> {
@@ -198,18 +317,75 @@ pub fn parse_methods(object: Ident, item: &ItemTrait) -> Result<Methods> {
             methods.push(method);
         }
     }
-    let constructor = constructor.ok_or_else(|| {
-        Error::new(
-            item.ident.span(),
-            "objects without `new` are not implemented yet",
-        )
-    })?;
-    methods.insert(0, constructor);
+    for method in &methods {
+        if constructor.is_some() {
+            if let Some(prop) = &method.prop {
+                return Err(Error::new(prop.name.span(), "only a View has props"));
+            }
+        } else {
+            in_view(method)?;
+        }
+    }
     Ok(Methods {
         object,
         trait_name: item.ident.clone(),
+        constructor,
         methods,
     })
+}
+
+/// What only the trait of a View forbids. A trait without `new` is one.
+fn in_view(method: &Method) -> Result<()> {
+    let name = &method.name;
+    let error = |message: String| Err(Error::new(name.span(), message));
+    if RESERVED_IN_VIEWS.contains(&name.unraw().to_string().as_str()) {
+        return error(format!("`{name}` is reserved for every View"));
+    }
+    if method.is_async {
+        return error("an `async` operation is not implemented yet".into());
+    }
+    if method.fallible {
+        return error(
+            "an operation returns nothing, because it runs with the next frame. A trait for `#[whisker::module]` needs `new`"
+                .into(),
+        );
+    }
+    if method.prop.is_some() && method.arguments.len() != 1 {
+        return error("a prop has one value".into());
+    }
+    Ok(())
+}
+
+fn parse_prop(function: &syn::TraitItemFn) -> Result<Option<Prop>> {
+    let Some(attribute) = function
+        .attrs
+        .iter()
+        .find(|attribute| attribute.path().is_ident("prop"))
+    else {
+        return Ok(None);
+    };
+    let mut default = None;
+    if !matches!(attribute.meta, syn::Meta::Path(_)) {
+        attribute.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("default") {
+                return Err(meta.error("the only setting of a prop is `default`"));
+            }
+            default = Some(meta.value()?.parse()?);
+            Ok(())
+        })?;
+    }
+    let method = &function.sig.ident;
+    let text = method.unraw().to_string();
+    let Some(name) = text.strip_prefix("set_").filter(|name| !name.is_empty()) else {
+        return Err(Error::new(
+            method.span(),
+            "the method of a prop starts with `set_`, such as `set_src` for `src`",
+        ));
+    };
+    let mut name = syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, method.span()));
+    name.set_span(method.span());
+    not_common(&name)?;
+    Ok(Some(Prop { name, default }))
 }
 
 fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
@@ -266,6 +442,7 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         output,
         fallible,
         is_async: signature.asyncness.is_some(),
+        prop: parse_prop(function)?,
     })
 }
 
@@ -584,12 +761,13 @@ impl Methods {
             "glue {GLUE_VERSION} object {}",
             self.object.unraw()
         ))];
-        for method in &self.methods {
-            parts.push(Part::Text(format!(
-                "{} {}",
-                if method.is_async { "async fn" } else { "fn" },
-                method.name.unraw()
-            )));
+        for method in self.constructor.iter().chain(&self.methods) {
+            let kind = match (&method.prop, method.is_async) {
+                (Some(_), _) => "prop",
+                (None, true) => "async fn",
+                (None, false) => "fn",
+            };
+            parts.push(Part::Text(format!("{kind} {}", method.name.unraw())));
             for (name, ty) in &method.arguments {
                 parts.push(Part::Text(name.unraw().to_string()));
                 parts.push(Part::Type(ty.clone()));
@@ -702,9 +880,10 @@ mod tests {
              fn at(&self) -> Result<Option<f64>, ModuleError>; }",
         )
         .unwrap();
-        assert_eq!(methods.constructor().arguments[0].1, Type::Str);
-        assert!(!methods.methods[2].output.is_packed());
-        assert!(methods.methods[3].output.is_packed());
+        let new = methods.constructor.as_ref().unwrap();
+        assert_eq!(new.arguments[0].1, Type::Str);
+        assert!(!methods.methods[1].output.is_packed());
+        assert!(methods.methods[2].output.is_packed());
         let numbered: Vec<_> = methods
             .numbered()
             .map(|(number, method)| (number, method.name.to_string(), method.fallible))
@@ -755,6 +934,90 @@ mod tests {
             let message = message(&format!("trait S {{ {source} }}"));
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn a_trait_without_new_belongs_to_a_view() {
+        let methods = methods(
+            "trait S { #[prop] fn set_src(&self, src: &str); fn play(&self);
+             #[prop(default = Fit::Cover)] fn set_fit(&self, fit: Fit);
+             #[prop(default = 1)] fn set_type(&self, kind: i32); }",
+        )
+        .unwrap();
+        assert!(methods.constructor.is_none());
+        let props: Vec<_> = methods
+            .numbered()
+            .filter_map(|(number, method)| {
+                let prop = method.prop.as_ref()?;
+                Some((number, prop.name.to_string(), prop.default.is_some()))
+            })
+            .collect();
+        assert_eq!(
+            props,
+            [
+                (3, "src".into(), false),
+                (5, "fit".into(), true),
+                (6, "r#type".into(), true)
+            ]
+        );
+        for (source, expected) in [
+            ("#[prop] fn src(&self, src: &str);", "starts with `set_`"),
+            ("#[prop] fn set_src(&self);", "one value"),
+            (
+                "#[prop] fn set_style(&self, to: &str);",
+                "every element has",
+            ),
+            ("#[prop(optional)] fn set_a(&self, a: i32);", "is `default`"),
+            ("fn bound(&self);", "reserved for every View"),
+            (
+                "fn at(&self) -> Result<f64, ModuleError>;",
+                "returns nothing",
+            ),
+            (
+                "async fn at(&self) -> Result<f64, ModuleError>;",
+                "not implemented yet",
+            ),
+            (
+                "fn new() -> Result<Self, ModuleError>; #[prop] fn set_a(&self, a: i32);",
+                "only a View has props",
+            ),
+        ] {
+            let message = message(&format!("trait S {{ {source} }}"));
+            assert!(message.contains(expected), "{source}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_view_lists_its_events() {
+        let parse = |source: &str| parse_view(&syn::parse_str(source).unwrap());
+        let view = parse(
+            "struct Video { on_ended: EventCallback<f64>, on_load: whisker::EventCallback,
+             on_navigate: EventCallback<String, bool>, pub position: RwSignal<f64> }",
+        )
+        .unwrap();
+        let events: Vec<_> = view
+            .events
+            .iter()
+            .map(|(name, argument, answer)| {
+                let name_of = |ty| plain_name(ty).map(|name| name.to_string());
+                (name.to_string(), name_of(argument), name_of(answer))
+            })
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("on_ended".into(), Some("f64".into()), None),
+                ("on_load".into(), None, None),
+                (
+                    "on_navigate".into(),
+                    Some("String".into()),
+                    Some("bool".into())
+                )
+            ]
+        );
+        let error = parse("struct Video { on_tap: EventCallback }").err();
+        let message = error.unwrap().to_string();
+        assert!(message.contains("every element has"), "{message}");
     }
 
     #[test]

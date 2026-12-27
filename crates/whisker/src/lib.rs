@@ -42,9 +42,9 @@
 //!   shared `style` / semantics / `on_<event>` methods.
 //! - **Platform bridges** — [`module`](macro@module) and
 //!   [`methods`](macro@methods) for objects implemented by the Host,
+//!   [`view`](macro@view) for those on screen,
 //!   [`PlatformModule`] for function-shaped native modules, [`ElementRef`]
-//!   for imperative methods on mounted components, [`ElementHandle`]
-//!   et al for the typed return values.
+//!   for the elements on screen.
 //! - **Typed control options** — see [`attrs`] for ScrollView options.
 //!
 //! Everything intended for direct user code is also pulled into
@@ -89,10 +89,12 @@ pub use whisker_macros::builtin_element;
 pub use whisker_macros::test;
 pub use whisker_macros::{
     WhiskerModule, component, compose, data, handlers, main, methods, module, module_element,
-    render,
+    render, view,
 };
 
-pub use whisker_runtime::module_object::{Handlers, ModuleContext, ModuleError, Shared};
+pub use whisker_runtime::module_object::{
+    Handlers, ModuleContext, ModuleError, Shared, ViewContext,
+};
 
 /// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
 /// and [`data`](macro@crate::data) expansions.
@@ -118,7 +120,14 @@ pub mod back;
 mod element_ref;
 pub mod focus;
 
-pub use element_ref::{ElementHandle, ElementRef, RefError, ScrollViewHandle, TextHandle};
+/// Internal entry points of [`view`](macro@crate::view) expansions.
+#[doc(hidden)]
+#[allow(missing_docs)]
+#[path = "view.rs"]
+pub mod __view;
+
+pub use __view::EventCallback;
+pub use element_ref::{ElementRef, RefError, ScrollViewHandle, TextHandle};
 pub use whisker_engine::whisker_protocol::LayoutRect as TextRect;
 pub use whisker_runtime::text_query::TextQueryError;
 
@@ -468,8 +477,7 @@ pub mod __hot {
 ///   [`WhenFn`], [`Fallback`]).
 /// - **Refs** — [`ElementRef`] (construct with `ElementRef::new()`),
 ///   and the typed
-///   handles ([`ElementHandle`], [`ScrollViewHandle`], [`TextHandle`],
-///   [`RefError`]).
+///   handles ([`ScrollViewHandle`], [`TextHandle`], [`RefError`]).
 /// - **CSS** — [`Css`](crate::css::Css), the builder API,
 ///   numeric extension traits (`8.px()`, `45.deg()`, …), and the
 ///   `css!` macro.
@@ -497,7 +505,7 @@ pub mod prelude {
     pub use crate::{EachFn, Fallback, ItemFn, KeyFn, WhenFn};
     pub use crate::{Element, ElementTag};
     pub use crate::{
-        ElementHandle, ElementRef, ListHandle, ListHandleError, ListRef, ListScrollTarget,
+        ElementRef, EventCallback, ListHandle, ListHandleError, ListRef, ListScrollTarget,
         ListSnapshot, RefError, ScrollAlignment, ScrollAxis, ScrollBehavior, ScrollViewHandle,
         TextHandle,
     };

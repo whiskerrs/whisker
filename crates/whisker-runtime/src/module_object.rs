@@ -25,6 +25,9 @@ use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
 use crate::runtime_context;
 
+mod view;
+pub use view::*;
+
 /// Why a call to a module's Host implementation gave no value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModuleError {
@@ -83,7 +86,7 @@ impl<T> Handlers<T> {
     }
 }
 
-impl<T> Handlers<T> {
+impl<T: Module> Handlers<T> {
     /// Ends the object, from any thread. Handlers called before this still run, later ones do not.
     ///
     /// Its running `async` methods return [`ModuleError::Detached`]. It takes effect on the UI
@@ -172,7 +175,7 @@ impl<T: Default + 'static> ModuleField for RwSignal<T> {
 
 /// Implemented by `#[whisker::handlers]`.
 #[doc(hidden)]
-pub trait Handled: Module {
+pub trait Handled: Copy + 'static {
     const CHECK: u64;
     /// The `dyn` trait whose methods [`Handlers`] has.
     type Calls: ?Sized;
@@ -218,7 +221,7 @@ pub const fn object_check<T>(methods: u64, handlers: &Option<HandlerTable<T>>) -
 
 /// Implemented by `#[whisker::methods]`.
 #[doc(hidden)]
-pub trait Object: Module {
+pub trait Object: Copy + 'static {
     /// `<crate>:<struct>`, the name generated glue registers.
     const NAME: &'static str;
     const CHECK: u64;
@@ -276,6 +279,11 @@ pub struct Answer {
 pub trait NativeClass {
     fn check(&self) -> u64;
     fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError>;
+
+    /// The number by which a frame names the class of a View.
+    fn view(&self) -> u32 {
+        0
+    }
 }
 
 #[doc(hidden)]
@@ -445,7 +453,7 @@ fn native_class<T: Object>(resolve: ResolveNative) -> Option<&'static dyn Native
 
 /// Creates an object that ends with the current Owner.
 #[doc(hidden)]
-pub fn create<T: Object>(
+pub fn create<T: Object + Module>(
     arguments: impl FnOnce(Id, &dyn NativeClass) -> Result<Answer, ModuleError>,
     rust: impl FnOnce(&dyn Any, ModuleContext<T>) -> Result<Rc<dyn Any>, ModuleError>,
 ) -> Result<T, ModuleError> {

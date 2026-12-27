@@ -782,6 +782,7 @@ class WhiskerView(context: Context) :
         texts: Array<String?>,
         names: Array<Array<String>?>,
         values: Array<WhiskerValue?>,
+        views: ByteArray?,
         response: LongArray,
     ): Boolean {
         if (response.size < 2) return false
@@ -823,6 +824,7 @@ class WhiskerView(context: Context) :
                     text = texts[index],
                     names = names[index],
                     value = values[index],
+                    views = views,
                 ),
             )
         }

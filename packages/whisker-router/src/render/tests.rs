@@ -3009,7 +3009,7 @@ fn navigation_after_focused_form_disposal_reaches_home() {
         let router = simple_handle();
         router.navigate("/detail/form").unwrap();
         let form = Owner::new(None);
-        let input = form.with(whisker::ElementRef::new);
+        let input = form.with(whisker::ElementRef::<()>::new);
         input.__bind(whisker::runtime::view::Element::from_raw(42));
         form.with(|| whisker::on_cleanup(move || input.__unbind()));
         whisker::focus::note_focused(input);

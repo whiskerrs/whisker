@@ -487,6 +487,24 @@ impl DynRenderer for SurfaceRuntime {
         })
     }
 
+    fn set_view_member(&self, handle: Element, member: u32, value: WhiskerValue) {
+        let mut state = self.state.borrow_mut();
+        let result = (|| {
+            if let Some(node) = state.element(handle)?.node {
+                let property = PropertyId::view_member(member);
+                state.surface.set_property(node, property, value)?;
+            }
+            Ok(())
+        })();
+        state.record(result);
+    }
+
+    fn run_view_member(&self, handle: Element, member: u32, value: WhiskerValue) -> bool {
+        let waiting = &mut self.state.borrow_mut().view_operations;
+        waiting.push((handle, CommandId::view_member(member), value));
+        waiting.len() == 1
+    }
+
     fn set_root(&self, root: Element) {
         let mut state = self.state.borrow_mut();
         if state

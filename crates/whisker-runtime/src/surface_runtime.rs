@@ -22,10 +22,10 @@ use crate::value::WhiskerValue;
 use crate::view::{BindType, DynRenderer, Element, LayoutObservation, with_installed_renderer};
 use whisker_engine::whisker_layout::LayoutSize;
 use whisker_engine::whisker_protocol::{
-    Accessibility, BoxPaint, ElementRegistration, ElementSchema, ElementTypeId, ElementValueKind,
-    HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError, InputPoint, LayoutRect,
-    MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput, ResourceCommand, ResourceEvent,
-    ResourceId, ResourceMessageError, SurfaceId,
+    Accessibility, BoxPaint, CommandId, ElementRegistration, ElementSchema, ElementTypeId,
+    ElementValueKind, HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError,
+    InputPoint, LayoutRect, MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput,
+    PropertyId, ResourceCommand, ResourceEvent, ResourceId, ResourceMessageError, SurfaceId,
 };
 #[cfg(test)]
 use whisker_engine::whisker_style::ComputedTransformFunction;
@@ -469,6 +469,7 @@ impl SurfaceRuntime {
                 resource_events: FxHashMap::default(),
                 background_resources: BackgroundResourceManager::default(),
                 mutation_batch: None,
+                view_operations: Vec::new(),
                 list_layout_requested: false,
                 active_pointers: Vec::new(),
                 wheel_latch: None,
@@ -559,6 +560,18 @@ impl SurfaceRuntime {
 
     pub(crate) fn begin_mutation_batch(&self) {
         self.state.borrow_mut().begin_mutation_batch();
+    }
+
+    /// Puts the queued operations of Views after the props of this frame.
+    pub(crate) fn send_view_operations(&self) -> Result<(), RuntimeBindingError> {
+        let mut state = self.state.borrow_mut();
+        for (element, command, arguments) in std::mem::take(&mut state.view_operations) {
+            // The View may have left the screen since.
+            if let Some(node) = state.elements.get(&element).and_then(|entry| entry.node) {
+                state.surface.invoke_command(node, command, arguments)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn finish_mutation_batch(&self) -> Result<(), RuntimeBindingError> {
@@ -1433,6 +1446,7 @@ struct BindingState {
     resource_events: FxHashMap<(ResourceId, u64), ResourceEvent>,
     background_resources: BackgroundResourceManager,
     mutation_batch: Option<MutationBatch>,
+    view_operations: Vec<(Element, CommandId, WhiskerValue)>,
     list_layout_requested: bool,
     // Down order is what `touches` exposes, so a hash map would reshuffle
     // fingers between the events of one gesture.

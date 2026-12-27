@@ -19,14 +19,21 @@ pub(crate) fn render(
     out.push_str(
         "import rs.whisker.module.ModuleGlue\n\
          import rs.whisker.module.ModuleObject\n\
-         import rs.whisker.module.ModuleWriter\n",
+         import rs.whisker.module.ModuleReader\n\
+         import rs.whisker.module.ModuleView\n\
+         import rs.whisker.module.ModuleWriter\n\
+         import rs.whisker.module.ViewContext\n\
+         import rs.whisker.module.ViewGlue\n",
     );
     for data in &contract.data {
         data_class(&mut out, data)?;
     }
     for object in &contract.objects {
         base_class(&mut out, object)?;
-        glue(&mut out, &object.methods)?;
+        match &object.methods.constructor {
+            Some(constructor) => glue(&mut out, &object.methods, constructor)?,
+            None => view_glue(&mut out, &object.methods)?,
+        }
     }
     let directory = package.replace('`', "").replace('.', "/");
     Ok(vec![
@@ -105,8 +112,13 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
     let methods = &object.methods;
     writeln!(
         out,
-        "\npublic abstract class {} : ModuleObject() {{",
-        name(&methods.trait_name.unraw().to_string())
+        "\npublic abstract class {} : {}() {{",
+        name(&methods.trait_name.unraw().to_string()),
+        if object.is_view() {
+            "ModuleView"
+        } else {
+            "ModuleObject"
+        }
     )?;
     for (_, method) in methods.numbered() {
         let arguments: Vec<_> = method
@@ -165,12 +177,50 @@ fn packed_size(ty: &Type) -> usize {
     }
 }
 
-fn glue(out: &mut String, methods: &Methods) -> Result<()> {
+fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
+    let object = methods.object.unraw().to_string();
+    let class = name(&object);
+    writeln!(out, "\ninternal object {object}Glue : ViewGlue {{")?;
+    writeln!(
+        out,
+        "    override fun create(context: ViewContext): ModuleView = {class}(context)\n"
+    )?;
+    writeln!(
+        out,
+        "    override fun run(target: ModuleView, member: Int, arguments: ModuleReader) {{"
+    )?;
+    writeln!(out, "        target as {class}\n        when (member) {{")?;
+    for (number, method) in methods.numbered() {
+        // The reader moves with every argument, and Kotlin evaluates them from left to right.
+        let arguments: Vec<_> = method
+            .arguments
+            .iter()
+            .map(|(_, ty)| match ty {
+                Type::Bool => "arguments.bool()".to_owned(),
+                Type::I32 => "arguments.integer().toInt()".into(),
+                Type::I64 => "arguments.integer()".into(),
+                Type::F32 => "arguments.number().toFloat()".into(),
+                Type::F64 => "arguments.number()".into(),
+                Type::Data(data) => format!("{}[arguments.integer().toInt()]", case_list(data)),
+                _ => "arguments.text()".into(),
+            })
+            .collect();
+        writeln!(
+            out,
+            "            {number} -> target.{}({})",
+            member(&method.name),
+            arguments.join(", ")
+        )?;
+    }
+    writeln!(out, "        }}\n    }}\n}}")?;
+    Ok(())
+}
+
+fn glue(out: &mut String, methods: &Methods, constructor: &Method) -> Result<()> {
     let object = methods.object.unraw().to_string();
     let class = name(&object);
     writeln!(out, "\ninternal object {object}Glue {{")?;
 
-    let constructor = methods.constructor();
     writeln!(
         out,
         "    @JvmStatic\n    fun new{}({}) {{",
@@ -268,6 +318,14 @@ fn registration(
     for object in &contract.objects {
         let methods = &object.methods;
         let class = methods.object.unraw().to_string();
+        let Some(constructor) = &methods.constructor else {
+            writeln!(
+                out,
+                "        ModuleGlue.registerView(\"{crate_name}:{class}\", {:#018x}uL.toLong(), {package}.{class}Glue)",
+                object.check
+            )?;
+            continue;
+        };
         writeln!(out, "        ModuleGlue.register(")?;
         writeln!(out, "            \"{crate_name}:{class}\",")?;
         writeln!(out, "            {:#018x}uL.toLong(),", object.check)?;
@@ -276,7 +334,7 @@ fn registration(
             out,
             "            \"new{}\", \"{}\",",
             syntax::CREATE,
-            signature(methods.constructor())
+            signature(constructor)
         )?;
         writeln!(out, "            \"close{}\", \"(J)V\",", syntax::CLOSE)?;
         writeln!(out, "            \"cancel{}\", \"(JJ)V\",", syntax::CANCEL)?;
@@ -421,8 +479,30 @@ fn name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::notes;
+    use super::super::tests::{clip, notes};
     use super::*;
+
+    #[test]
+    fn a_view_reads_its_arguments_from_the_frame() {
+        let files = render(&clip(), "whisker-clip", "WhiskerClipBehaviors", "a.b").unwrap();
+        for expected in [
+            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n\n    protected fun ended(at: Double) {\n",
+            "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
+            "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",
+        ] {
+            assert!(
+                files[0].1.contains(expected),
+                "missing {expected:?} in\n{}",
+                files[0].1
+            );
+        }
+        let registration = &files[1].1;
+        assert!(
+            registration.contains("ModuleGlue.registerView(\"whisker-clip:Clip\", 0x"),
+            "{registration}"
+        );
+        assert!(registration.contains("uL.toLong(), a.b.ClipGlue)"));
+    }
 
     #[test]
     fn writes_the_classes_an_author_extends() {

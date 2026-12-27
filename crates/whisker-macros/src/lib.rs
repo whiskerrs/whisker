@@ -121,7 +121,45 @@ pub fn module(attribute: TokenStream, item: TokenStream) -> TokenStream {
     expanded(contract::module(parse_macro_input!(item)))
 }
 
-/// Declares the methods the Host class of a [`module`](macro@module) implements.
+/// Declares an object that can be placed on screen.
+///
+/// `render! { Video(…) }` creates it, and an `ElementRef::<Video>` reaches it. The trait marked
+/// with [`methods`](macro@methods) has its props and operations:
+///
+/// ```ignore
+/// #[whisker::view]
+/// pub struct Video {
+///     on_ended: EventCallback<f64>,
+///     pub position: RwSignal<f64>,
+/// }
+///
+/// #[whisker::methods(Video)]
+/// pub trait VideoSpec {
+///     #[prop]
+///     fn set_src(&self, src: &str);
+///     #[prop(default = false)]
+///     fn set_looping(&self, looping: bool);
+///     fn seek(&self, seconds: f64);
+/// }
+/// ```
+///
+/// - A `#[prop]` is a function of the builder: `Video(src: "a.mp4")`. It takes a value or a
+///   signal, and it is required unless it has a `default`.
+/// - Another method is an operation, `video.seek(1.0)`. It runs with the next frame, after the
+///   props that changed before it, and does nothing while the View is not on screen.
+/// - An `EventCallback` field is an event of the builder: `Video(on_ended: move |at| …)`.
+/// - Another field is an `RwSignal`. It has the default value of its type until a
+///   [`handler`](macro@handlers) sets it, and again when the reference moves to another element.
+///
+/// On a platform without an implementation, the View is an empty box.
+#[proc_macro_attribute]
+pub fn view(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::ViewArguments);
+    expanded(contract::view(parse_macro_input!(item)))
+}
+
+/// Declares the methods the Host class of a [`module`](macro@module) or a
+/// [`view`](macro@view) implements.
 ///
 /// Each method also becomes a method of the struct, with the visibility of the
 /// trait. `new` returns `Result<Self, ModuleError>`, and so does every method

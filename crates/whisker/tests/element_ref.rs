@@ -90,7 +90,7 @@ pub fn x_ref_target(value: Signal<String>) {}
 #[test]
 fn fresh_ref_is_unbound() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         assert!(!r.is_bound());
         assert_eq!(r.element(), None);
     });
@@ -99,7 +99,7 @@ fn fresh_ref_is_unbound() {
 #[test]
 fn passing_ref_at_call_site_binds_on_mount() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         assert!(!r.is_bound());
 
         let _h = render! {
@@ -121,7 +121,7 @@ fn disposing_owner_unbinds_ref() {
     let prev = install_renderer(Box::new(rec));
 
     let outer = Owner::new(None);
-    let r = outer.with(ElementRef::new);
+    let r = outer.with(ElementRef::<()>::new);
 
     let inner = Owner::new(None);
     inner.with(|| {
@@ -139,7 +139,7 @@ fn disposing_owner_unbinds_ref() {
 #[test]
 fn show_swap_keeps_shared_ref_on_the_new_branch() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         let big = RwSignal::new(true);
         let _h = render! {
             Show(
@@ -165,7 +165,7 @@ fn show_swap_keeps_shared_ref_on_the_new_branch() {
 #[test]
 fn show_without_fallback_unbinds_ref() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         let shown = RwSignal::new(true);
         let _h = render! {
             Show(when: move || shown.get()) {
@@ -187,7 +187,7 @@ fn show_without_fallback_unbinds_ref() {
 #[test]
 fn for_each_row_replacement_keeps_shared_ref_on_the_new_row() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         let rows = RwSignal::new(vec![1u32]);
         let _h = render! {
             ForEach(
@@ -218,7 +218,7 @@ fn for_each_row_replacement_keeps_shared_ref_on_the_new_row() {
 #[test]
 fn late_unmount_preserves_focus_of_the_rebound_element() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         let mount = || {
             let owner = Owner::new(None);
             owner.with(|| {
@@ -249,7 +249,7 @@ fn bound_signal_is_reactive() {
     let prev = install_renderer(Box::new(rec));
 
     let outer = Owner::new(None);
-    let r = outer.with(ElementRef::new);
+    let r = outer.with(ElementRef::<()>::new);
 
     let observed = Rc::new(RefCell::new(Vec::<bool>::new()));
     let observed_clone = observed.clone();
@@ -290,7 +290,7 @@ fn bound_signal_is_reactive() {
 fn command_on_unbound_ref_returns_not_bound() {
     use whisker::platform_module::WhiskerValue;
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         assert_eq!(
             r.command("play", WhiskerValue::Null),
             Err(RefError::NotBound)
@@ -339,7 +339,7 @@ fn try_from_whisker_value_primitives_roundtrip() {
 #[test]
 fn element_ref_is_copy() {
     with_test_env(|| {
-        let r = ElementRef::new();
+        let r = ElementRef::<()>::new();
         let r2 = r; // would be a use-of-moved-value error if not Copy
         assert_eq!(r.element(), r2.element());
     });
@@ -388,7 +388,7 @@ fn builtin_mounts() -> [(&'static str, Mount); 3] {
 fn unmounting_a_builtin_element_unbinds_its_ref() {
     for (name, mount) in builtin_mounts() {
         with_test_env(|| {
-            let r = ElementRef::new();
+            let r = ElementRef::<()>::new();
             let bound = r.bound();
             let shown = RwSignal::new(true);
             let _root = render! {
@@ -415,7 +415,7 @@ fn unmounting_a_builtin_element_unbinds_its_ref() {
 fn swapping_builtin_branches_keeps_the_shared_ref_on_the_new_branch() {
     for (name, mount) in builtin_mounts() {
         with_test_env(|| {
-            let r = ElementRef::new();
+            let r = ElementRef::<()>::new();
             let first = RwSignal::new(true);
             let mounted = Rc::new(RefCell::new(Vec::new()));
             let branch = {

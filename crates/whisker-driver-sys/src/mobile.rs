@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 33;
+pub const MOBILE_ABI_MINOR: u16 = 34;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -84,6 +84,13 @@ pub const OP_IMAGE_RENDERING: u32 = 25;
 pub const OP_CURSOR: u32 = 26;
 pub const OP_TEXT_STYLE: u32 = 27;
 pub const OP_ACCESSIBILITY: u32 = 28;
+/// Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
+/// each operation of a `#[whisker::view]`, in the order they apply.
+///
+/// A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
+/// the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
+/// a text four for its length plus its UTF-8 bytes. Everything is little-endian and packed.
+pub const OP_VIEWS: u32 = 29;
 
 pub const IMAGE_RENDERING_AUTO: i32 = 0;
 pub const IMAGE_RENDERING_PIXELATED: i32 = 1;
@@ -618,6 +625,8 @@ pub struct MobileModuleClass {
             *mut MobileModuleAnswer,
         ),
     >,
+    /// The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+    pub view: u32,
 }
 
 /// Finds the glue registered under a UTF-8 name.

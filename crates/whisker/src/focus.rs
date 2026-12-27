@@ -74,7 +74,7 @@ mod tests {
     use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
     fn bound_ref() -> ElementRef {
-        let element = ElementRef::new();
+        let element = ElementRef::<()>::new();
         element.__bind(whisker_runtime::view::Element::from_raw(42));
         element
     }

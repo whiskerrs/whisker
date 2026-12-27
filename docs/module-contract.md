@@ -2,12 +2,14 @@
 
 > **Status: agreed design, implemented in part.** Objects with methods, handlers,
 > `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in Rust on
-> every platform. `whisker-paths`, `whisker-secure-store`, `whisker-haptics`,
-> `whisker-local-store`, `whisker-web-browser`, `whisker-safe-area`,
-> `whisker-keyboard`, `whisker-audio`, and `whisker-router` use them. An
-> annotation or type that is not implemented yet is a compile error. `ModuleContext` has the
-> application context and the Activity on Android, and the window and view
-> controller on iOS and macOS. Every other module still uses the API
+> every platform. Views work on Android, iOS, macOS, and the Web, without
+> children, `async fn`, or measurement. `whisker-paths`, `whisker-secure-store`,
+> `whisker-haptics`, `whisker-local-store`, `whisker-web-browser`,
+> `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`, and
+> `whisker-video` use the contract. An annotation or type that is not implemented
+> yet is a compile error. `ModuleContext` and `ViewContext` have the application
+> context and the Activity on Android, and the window and view controller on iOS
+> and macOS. Every other module still uses the API
 > described in [`module-api-design.md`](module-api-design.md). The implementation
 > plan, the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
@@ -529,7 +531,8 @@ render! {
   screen. `render!` attaches the Host object to that `struct`, or creates a
   `struct` when no reference was passed. Either way there is only one.
 - Closures passed by the app are removed when the View leaves the screen, because
-  the signals they read can be disposed before the reference. When the reference
+  the signals they read can be disposed before the reference. A handler call that
+  has not run by then is dropped. When the reference
   is attached again, only what that `render!` passed applies.
 - **Attaching a reference to another element resets its signals to their starting
   values.** The Host object is new, so the state starts over. Otherwise a video
@@ -549,6 +552,9 @@ render! {
   pages are alive, so give each page its own reference.
 - There are no per-component types such as `VideoRef`. An untyped `ElementRef`
   can point at any element, and `ElementRef<Video>` converts to it.
+- `bound()` tells whether the element is on screen, as a signal. An untyped
+  reference also has `element`, `is_bound`, and `command`. A typed one leaves
+  those names to the View.
 - References are `Copy`.
 - **Operations return nothing.** Calling one while the View is not on screen does
   nothing. An operation whose effect matters is an `async fn` returning `Result`,
@@ -781,6 +787,11 @@ impl Drop for Player {
 | Web | `view: HTMLElement` |
 | Linux | `LinuxView::widget()` |
 
+Whisker sets the size and position. `propsApplied()` and `close()` are optional.
+
+On a platform without an implementation, a View is an empty box, and Whisker logs
+a warning once for each type. Its operations do nothing.
+
 A View that works on every frame uses `ViewContext.requestFrame`.
 
 ### `ModuleContext`
@@ -852,7 +863,9 @@ async fn shows_the_position() {
 - `set_host` is called inside the runtime and applies only to it, so nothing
   leaks into other tests.
 - `alive()` returns the fakes that have not been cleaned up, in creation order.
-- A fake View does not have to return a widget.
+- **`mount(element)`** puts an element on the test's screen. A fake View receives
+  its props and operations with the next frame, which `settled()` waits for. It
+  does not have to return a widget.
 - **If the `trait` is public, apps can write fakes too.** With a private `trait`,
   the module author provides one when it is needed.
 - `whisker::test` requires the `test-util` feature of `whisker`. Listed in

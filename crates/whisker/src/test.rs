@@ -23,24 +23,64 @@
 //!     assert_eq!(*fakes.alive()[0].reads.borrow(), ["first"]);
 //! }
 //! ```
+//!
+//! [`mount`] puts elements on a screen without a Host, where a View gets its fake:
+//!
+//! ```ignore
+//! let fakes = whisker::test::set_host::<Video, FakeVideo>();
+//! whisker::test::mount(render! { Video(src: "a.mp4") });
+//! whisker::test::settled().await;
+//! assert_eq!(*fakes.alive()[0].src.borrow(), "a.mp4");
+//! ```
 
 use std::cell::{Cell, RefCell};
+use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
-use whisker_engine::whisker_protocol::SurfaceId;
+use whisker_engine::whisker_protocol::{
+    ApplyResult, FrameMode, FramePacket, MeasuredSize, MeasurementMetrics, MeasurementRequest,
+    MeasurementResponse, RenderCapabilities, SurfaceId,
+};
 use whisker_engine::whisker_style::StyleEnvironment;
-use whisker_runtime::{ElementTag, RuntimeInstance, RuntimeWakeHandle, SurfaceRuntime, view};
+use whisker_engine::{FrameSink, LayoutOptions, MeasurementProvider};
+use whisker_runtime::module_object::RustViews;
+use whisker_runtime::view::{self, Element};
+use whisker_runtime::{ElementTag, RuntimeInstance, RuntimeWakeHandle, SurfaceRuntime};
 
 pub use whisker_runtime::module_object::{Fakes, set_host};
 
 thread_local! {
     static WAITING: RefCell<Vec<(Rc<Cell<bool>>, Waker)>> = const { RefCell::new(Vec::new()) };
+    static SCREEN: Cell<Option<Screen>> = const { Cell::new(None) };
 }
 
-/// Waits until effects and tasks that can make progress have finished.
+#[derive(Clone, Copy)]
+struct Screen {
+    root: Element,
+    is_used: bool,
+}
+
+/// Puts an element on the screen of the test, below those already there.
+///
+/// Views receive their props and operations with the next frame, which [`settled`] waits for.
+/// Text has no size, because no Host measures it.
+pub fn mount(element: Element) {
+    let screen = SCREEN
+        .get()
+        .expect("mount requires the body of `#[whisker::test]`");
+    view::append_child(screen.root, element);
+    SCREEN.set(Some(Screen {
+        is_used: true,
+        ..screen
+    }));
+    whisker_runtime::runtime_wake::wake_runtime();
+}
+
+/// Waits until effects, tasks and the next frame, as far as they can make progress, have finished.
 ///
 /// It does not wait for a [`sleep`](crate::time::sleep) or another thread.
 /// Await a [`JoinHandle`](crate::task::JoinHandle) for that.
@@ -72,11 +112,9 @@ struct Wake {
 pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
     let wake = Arc::new(Wake::default());
     let request = wake.clone();
+    let environment = StyleEnvironment::new(390.0, 844.0, 1.0, 14.0);
     let mut runtime = RuntimeInstance::new(
-        SurfaceRuntime::new(
-            SurfaceId::new(1).expect("a nonzero id"),
-            StyleEnvironment::new(390.0, 844.0, 1.0, 14.0),
-        ),
+        SurfaceRuntime::new(SurfaceId::new(1).expect("a nonzero id"), environment),
         RuntimeWakeHandle::new(move || {
             *request.requested.lock().unwrap() = true;
             request.changed.notify_one();
@@ -90,12 +128,33 @@ pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
                 let value = body.await;
                 *finished.borrow_mut() = Some(value);
             });
-            view::create_element(ElementTag::View)
+            let root = view::create_element(ElementTag::View);
+            SCREEN.set(Some(Screen {
+                root,
+                is_used: false,
+            }));
+            root
         })
         .expect("a new runtime mounts");
+    let start = Instant::now();
+    let mut views = Views::default();
     loop {
         *wake.requested.lock().unwrap() = false;
-        runtime.drive_background().expect("a mounted runtime runs");
+        let mut is_moving = false;
+        if SCREEN.get().is_some_and(|screen| screen.is_used) {
+            let drive = runtime.drive_frame(
+                start.elapsed().as_secs_f64() * 1000.0,
+                environment,
+                1,
+                1,
+                &mut NoSizes,
+                &mut views,
+                LayoutOptions::default(),
+            );
+            is_moving = drive.expect("a frame without a Host").needs_frame;
+        } else {
+            runtime.drive_background().expect("a mounted runtime runs");
+        }
         if let Some(value) = output.borrow_mut().take() {
             runtime.unmount().expect("a mounted runtime unmounts");
             return value;
@@ -106,6 +165,11 @@ pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
         }
         let waiting = WAITING.take();
         if waiting.is_empty() {
+            if is_moving {
+                let frame = Duration::from_millis(16);
+                drop(wake.changed.wait_timeout(requested, frame).unwrap());
+                continue;
+            }
             while !*requested {
                 requested = wake.changed.wait(requested).unwrap();
             }
@@ -116,5 +180,47 @@ pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
             done.set(true);
             waker.wake();
         }
+    }
+}
+
+struct NoSizes;
+
+impl MeasurementProvider for NoSizes {
+    type Error = Infallible;
+
+    fn measure_batch(
+        &mut self,
+        _: SurfaceId,
+        requests: &[MeasurementRequest],
+        responses: &mut Vec<MeasurementResponse>,
+    ) -> Result<(), Infallible> {
+        responses.extend(requests.iter().map(|request| MeasurementResponse::Ready {
+            key: request.key,
+            environment_epoch: request.environment_epoch,
+            metrics: MeasurementMetrics::from_size(MeasuredSize::new(0.0, 0.0)),
+        }));
+        Ok(())
+    }
+}
+
+/// Gives the frames to the fake Views and draws nothing.
+#[derive(Default)]
+struct Views(RustViews);
+
+impl FrameSink for Views {
+    type Error = Infallible;
+
+    fn capabilities(&self) -> RenderCapabilities {
+        RenderCapabilities::all_frame_native()
+    }
+
+    fn present(&mut self, packet: &FramePacket) -> Result<ApplyResult, Infallible> {
+        self.0.apply(
+            &packet.operations,
+            packet.header.mode == FrameMode::Snapshot,
+        );
+        Ok(ApplyResult::Accepted {
+            revision: packet.header.target_revision,
+        })
     }
 }

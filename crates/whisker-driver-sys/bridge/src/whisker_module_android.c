@@ -30,7 +30,7 @@ static JavaVM* g_vm;
 static jclass g_glue;
 static jmethodID g_resolve, g_describe;
 static jclass g_class, g_string;
-static jfieldID g_class_check, g_class_glue, g_class_methods;
+static jfieldID g_class_check, g_class_glue, g_class_methods, g_class_view;
 
 static JNIEnv* current_env(void) {
     JNIEnv* env = NULL;
@@ -176,10 +176,15 @@ static bool resolve_module(const uint8_t* name, size_t length, WhiskerMobileModu
     jobject found = (*env)->CallStaticObjectMethod(env, g_glue, g_resolve, string);
     (*env)->DeleteLocalRef(env, string);
     if (found == NULL) return false;
+    into->check = (uint64_t)(*env)->GetLongField(env, found, g_class_check);
+    into->view = (uint32_t)(*env)->GetIntField(env, found, g_class_view);
+    if (into->view != 0) {
+        (*env)->DeleteLocalRef(env, found);
+        return true;
+    }
     jclass glue = (*env)->GetObjectField(env, found, g_class_glue);
     jobjectArray methods = (*env)->GetObjectField(env, found, g_class_methods);
     into->data = load_class(env, glue, methods);
-    into->check = (uint64_t)(*env)->GetLongField(env, found, g_class_check);
     into->call = call_module;
     (*env)->DeleteLocalRef(env, methods);
     (*env)->DeleteLocalRef(env, glue);
@@ -242,7 +247,8 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");
     g_class_glue = (*env)->GetFieldID(env, g_class, "glue", "Ljava/lang/Class;");
     g_class_methods = (*env)->GetFieldID(env, g_class, "methods", "[Ljava/lang/String;");
-    if (g_resolve == NULL || g_describe == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL) return false;
+    g_class_view = (*env)->GetFieldID(env, g_class, "view", "I");
+    if (g_resolve == NULL || g_describe == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL || g_class_view == NULL) return false;
     whisker_module_set_resolver(resolve_module);
     return true;
 }

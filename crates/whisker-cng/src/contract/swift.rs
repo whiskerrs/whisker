@@ -20,7 +20,10 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
     }
     writeln!(out, "\npublic func _whiskerRegisterModules_{target}() {{")?;
     for object in &contract.objects {
-        glue(&mut out, object, crate_name)?;
+        match &object.methods.constructor {
+            Some(constructor) => glue(&mut out, object, constructor, crate_name)?,
+            None => view_glue(&mut out, object, crate_name)?,
+        }
     }
     writeln!(out, "}}")?;
     Ok(out)
@@ -80,14 +83,18 @@ fn write_value(value: &str, ty: &Type) -> String {
 fn base_class(out: &mut String, contract: &Object) -> Result<()> {
     let methods = &contract.methods;
     let object = methods.object.unraw().to_string();
-    writeln!(out, "\nprotocol {object}Methods: AnyObject {{")?;
-    let arguments: String = methods
-        .constructor()
-        .arguments
-        .iter()
-        .map(|(argument, ty)| format!(", {}: {}", member(argument), swift_type(ty)))
-        .collect();
-    writeln!(out, "    init(context: ModuleContext{arguments}) throws")?;
+    if let Some(constructor) = &methods.constructor {
+        writeln!(out, "\nprotocol {object}Methods: AnyObject {{")?;
+        let arguments: String = constructor
+            .arguments
+            .iter()
+            .map(|(argument, ty)| format!(", {}: {}", member(argument), swift_type(ty)))
+            .collect();
+        writeln!(out, "    init(context: ModuleContext{arguments}) throws")?;
+    } else {
+        writeln!(out, "\nprotocol {object}Methods: ModuleViewMethods {{")?;
+        writeln!(out, "    init(context: ViewContext)")?;
+    }
     for (_, method) in methods.numbered() {
         let arguments: Vec<_> = method
             .arguments
@@ -108,8 +115,18 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             }
         )?;
     }
-    writeln!(out, "    func close()\n}}")?;
-    writeln!(out, "\nclass {object}Base: ModuleObject {{")?;
+    if !contract.is_view() {
+        writeln!(out, "    func close()")?;
+    }
+    writeln!(
+        out,
+        "}}\n\nclass {object}Base: {} {{",
+        if contract.is_view() {
+            "ModuleView"
+        } else {
+            "ModuleObject"
+        }
+    )?;
     for (number, handler) in contract.handlers() {
         let arguments: Vec<_> = handler
             .arguments
@@ -147,7 +164,52 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
     Ok(())
 }
 
-fn glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+    let methods = &object.methods;
+    let class = methods.object.unraw().to_string();
+    let host = name(&class);
+    writeln!(
+        out,
+        "    ModuleGlue.registerView(\"{crate_name}:{class}\", check: {:#018x}) {{ context in",
+        object.check
+    )?;
+    writeln!(
+        out,
+        "        let host: {}.Type = {host}.self\n        return host.init(context: context)",
+        name(&methods.trait_name.unraw().to_string())
+    )?;
+    writeln!(
+        out,
+        "    }} run: {{ target, member, arguments in\n        let target = unsafeDowncast(target, to: {host}.self) as any {class}Methods\n        switch member {{"
+    )?;
+    for (number, method) in methods.numbered() {
+        // The reader moves with every argument, and Swift evaluates them from left to right.
+        let arguments: Vec<_> = method
+            .arguments
+            .iter()
+            .map(|(_, ty)| match ty {
+                Type::Bool => "arguments.bool()",
+                Type::I32 | Type::I64 => "arguments.integer()",
+                Type::F32 | Type::F64 => "arguments.number()",
+                Type::Data(_) => "arguments.position()",
+                _ => "arguments.text()",
+            })
+            .collect();
+        writeln!(
+            out,
+            "        case {number}: target.{}({})",
+            member(&method.name),
+            arguments.join(", ")
+        )?;
+    }
+    writeln!(
+        out,
+        "        default: fatalError(\"{crate_name}:{class} has no member \\(member)\")\n        }}\n    }}"
+    )?;
+    Ok(())
+}
+
+fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &str) -> Result<()> {
     let methods = &object.methods;
     let class = methods.object.unraw().to_string();
     let host = name(&class);
@@ -159,7 +221,6 @@ fn glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
         object.check
     )?;
     writeln!(out, "        switch method {{")?;
-    let constructor = methods.constructor();
     let arguments: String = passed(constructor)
         .zip(&constructor.arguments)
         .map(|(value, (argument, _))| format!(", {}: {value}", member(argument)))
@@ -339,8 +400,21 @@ fn name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::notes;
+    use super::super::tests::{clip, notes};
     use super::*;
+
+    #[test]
+    fn a_view_reads_its_arguments_from_the_frame() {
+        let glue = render(&clip(), "whisker-clip", "WhiskerClip").unwrap();
+        for expected in [
+            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
+            "    ModuleGlue.registerView(\"whisker-clip:Clip\", check: 0x",
+            "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { target, member, arguments in\n        let target = unsafeDowncast(target, to: Clip.self) as any ClipMethods\n",
+            "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
+        ] {
+            assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
+        }
+    }
 
     #[test]
     fn writes_the_types_an_author_implements() {

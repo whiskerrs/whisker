@@ -1,5 +1,9 @@
 package rs.whisker.module
 
+import android.content.ContextWrapper
+import android.view.View
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,8 +36,8 @@ class ModuleGlueTest {
             finished += "$call $failed $integer $shown"
         }
         ModuleGlue.send = ModuleGlue.Notify { id, handler, arguments, count ->
-            val line = java.nio.ByteBuffer.wrap(arguments, 0, count)
-            val shown = if (count == 0) "" else line.order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()
+            val line = ByteBuffer.wrap(arguments, 0, count)
+            val shown = if (count == 0) "" else line.order(ByteOrder.LITTLE_ENDIAN).getInt()
             sent += "$id $handler $shown"
         }
     }
@@ -174,7 +178,7 @@ class ModuleGlueTest {
         writer.i64(1L shl 40)
         writer.f32(1f)
         writer.f64(-2.0)
-        val expected = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val expected = java.nio.ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
         expected.putInt(-2).putLong(1L shl 40).putFloat(1f).putDouble(-2.0)
         assertArrayEquals(expected.array(), writer.finish())
 
@@ -198,5 +202,73 @@ class ModuleGlueTest {
             byteArrayOf(2) + "java.io.IOException: full".toByteArray(),
             ModuleGlue.describe(java.io.IOException("full")),
         )
+    }
+
+    private class Clip(private val calls: MutableList<String>) : ModuleView() {
+        override val view: View
+            get() = error("nothing shows it")
+
+        fun moved() = ModuleGlue.notify(this, 1, ModuleWriter().apply { i32(7) })
+
+        override fun propsApplied() {
+            calls += "applied"
+            moved()
+        }
+
+        override fun close() {
+            calls += "close"
+            moved()
+        }
+    }
+
+    @Test
+    fun viewsReceiveEveryPropBeforeTheOperations() {
+        val calls = mutableListOf<String>()
+        ModuleGlue.registerView("test:Clip", 1, object : ViewGlue {
+            override fun create(context: ViewContext) = Clip(calls).apply { moved() }
+
+            override fun run(target: ModuleView, member: Int, arguments: ModuleReader) {
+                calls += if (member == 1) "src ${arguments.text()}" else "seek ${arguments.number()}"
+            }
+        })
+        val number = ModuleGlue.resolve("test:Clip")!!.view.toLong()
+        val placed = mutableMapOf<Long, ModuleView>()
+        val nodes = object : ModuleGlue.ViewNodes {
+            override val context = ContextWrapper(null)
+
+            override fun find(node: Long) = placed[node]
+
+            override fun place(node: Long, created: ModuleView) {
+                placed[node] = created
+            }
+        }
+        val frame = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+        fun record(node: Long, member: Int, write: ByteBuffer.() -> Unit) {
+            frame.putLong(node).putInt(member).putInt(0)
+            val start = frame.position()
+            frame.write()
+            frame.putInt(start - 4, frame.position() - start)
+        }
+        fun apply() {
+            ModuleGlue.applyViews(frame.array().copyOf(frame.position()), nodes)
+            frame.clear()
+        }
+
+        val text = "é".encodeToByteArray()
+        record(9, 0) { putLong(id(60, 1)).putLong(number) }
+        record(9, 1) { putInt(text.size).put(text) }
+        record(9, 2 or Int.MIN_VALUE) { putDouble(1.5) }
+        // Its element is gone.
+        record(10, 1) { putInt(text.size).put(text) }
+        apply()
+        assertEquals(listOf("src é", "applied", "seek 1.5"), calls)
+        record(9, 2 or Int.MIN_VALUE) { putDouble(2.0) }
+        apply()
+        assertEquals("seek 2.0", calls.last())
+        assertEquals(List(2) { "${id(60, 1)} 1 7" }, sent)
+
+        ModuleGlue.closeView(placed.getValue(9))
+        assertEquals("close", calls.last())
+        assertEquals("a closed View is not heard", 2, sent.size)
     }
 }

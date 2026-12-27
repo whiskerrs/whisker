@@ -1,10 +1,13 @@
 //! Calls from Rust to the TypeScript classes of modules.
 
+use std::cell::Cell;
+
 use wasm_bindgen::prelude::*;
 use whisker::__module::{
     Answer, Argument, ModuleError, NativeClass, finish, notify_packed, set_host_spawner,
     set_native_resolver,
 };
+use whisker::WhiskerValue;
 
 #[wasm_bindgen]
 extern "C" {
@@ -31,6 +34,33 @@ extern "C" {
         method: u32,
         arguments: *const Words,
     ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, js_name = "isView")]
+    fn is_view(this: &Modules, class: i32) -> bool;
+
+    #[wasm_bindgen(method, catch, js_name = "createView")]
+    fn create_view(
+        this: &Modules,
+        class: i32,
+        low: u32,
+        high: u32,
+        parent: &web_sys::Element,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = "runView")]
+    fn run_view(
+        this: &Modules,
+        class: i32,
+        view: &JsValue,
+        member: u32,
+        arguments: *const Words,
+    ) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = "propsApplied")]
+    fn props_applied(this: &Modules, view: &JsValue) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = "closeView")]
+    fn close_view(this: &Modules, view: &JsValue) -> Result<(), JsValue>;
 
     #[wasm_bindgen(method)]
     fn describe(this: &Modules, error: &JsValue) -> String;
@@ -78,7 +108,82 @@ fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
 
 struct JsClass(i32);
 
+/// The object of one View on screen. Dropping it closes the object.
+pub(crate) struct JsView {
+    class: i32,
+    object: JsValue,
+    pub(crate) has_new_props: Cell<bool>,
+}
+
+impl JsView {
+    /// Creates the object from the value of the member `OBJECT` and puts its element into `parent`.
+    pub(crate) fn create(value: &WhiskerValue, parent: &web_sys::Element) -> Self {
+        let WhiskerValue::Array(values) = value else {
+            unreachable!("a View's object is its id and its class");
+        };
+        let [WhiskerValue::Int(id), WhiskerValue::Int(number)] = values[..] else {
+            unreachable!("a View's object is its id and its class");
+        };
+        let class = number as i32 - 1;
+        let [low, high] = words(id);
+        Self {
+            class,
+            object: or_stop(|modules| modules.create_view(class, low, high, parent)),
+            has_new_props: Cell::new(false),
+        }
+    }
+
+    pub(crate) fn run(&self, member: u32, value: &WhiskerValue) {
+        // `Call` reads the arguments from index 1.
+        let mut words = [[0; 2]; MAX_ARGUMENTS];
+        let arguments = match value {
+            WhiskerValue::Null => &[],
+            WhiskerValue::Array(values) => values.as_slice(),
+            value => std::slice::from_ref(value),
+        };
+        for (words, argument) in words[1..=arguments.len()].iter_mut().zip(arguments) {
+            *words = encode_value(argument);
+        }
+        or_stop(|modules| modules.run_view(self.class, &self.object, member, words.as_ptr()));
+    }
+
+    pub(crate) fn props_applied(&self) {
+        or_stop(|modules| modules.props_applied(&self.object));
+    }
+}
+
+impl Drop for JsView {
+    fn drop(&mut self) {
+        or_stop(|modules| modules.close_view(&self.object));
+    }
+}
+
+/// These calls cannot report an error, so one stops the app like it does on other platforms.
+fn or_stop<R>(run: impl FnOnce(&Modules) -> Result<R, JsValue>) -> R {
+    with_modules(|modules| {
+        run(modules).unwrap_or_else(|error| panic!("{}", modules.describe(&error)))
+    })
+    .expect("a View has a class, which the modules hold")
+}
+
+fn encode_value(value: &WhiskerValue) -> Words {
+    match value {
+        WhiskerValue::Bool(value) => [u32::from(*value), 0],
+        WhiskerValue::Int(value) => words(*value),
+        WhiskerValue::Float(value) => words(value.to_bits() as i64),
+        WhiskerValue::String(text) => [text.as_ptr() as u32, text.len() as u32],
+        _ => [0, 0],
+    }
+}
+
 impl NativeClass for JsClass {
+    fn view(&self) -> u32 {
+        match with_modules(|modules| modules.is_view(self.0)) {
+            Some(true) => self.0 as u32 + 1,
+            _ => 0,
+        }
+    }
+
     fn check(&self) -> u64 {
         with_modules(|modules| modules.check(self.0)).unwrap_or_default()
     }

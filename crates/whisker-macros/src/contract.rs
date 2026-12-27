@@ -1,10 +1,12 @@
-//! `#[whisker::module]`, `#[whisker::methods]`, `#[whisker::handlers]` and `#[whisker::data]`.
+//! `#[whisker::module]`, `#[whisker::view]`, `#[whisker::methods]`, `#[whisker::handlers]` and
+//! `#[whisker::data]`.
 
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
-use whisker_macro_syntax::contract::{self, DataKind, Method, Part, Type};
+use whisker_macro_syntax::contract::{self, DataKind, Method, Methods, Part, Type};
 
 pub(crate) struct NoArguments;
 
@@ -14,6 +16,24 @@ impl Parse for NoArguments {
             return Ok(Self);
         }
         Err(input.error("this attribute takes no arguments"))
+    }
+}
+
+pub(crate) struct ViewArguments;
+
+impl Parse for ViewArguments {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        if input.is_empty() {
+            return Ok(Self);
+        }
+        let setting: Ident = input.parse()?;
+        Err(syn::Error::new(
+            setting.span(),
+            match setting.to_string().as_str() {
+                "children" | "text_style" => format!("`{setting}` is not implemented yet"),
+                _ => format!("a View has no setting `{setting}`"),
+            },
+        ))
     }
 }
 
@@ -63,6 +83,145 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
             }
         };
     })
+}
+
+pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
+    let view = contract::parse_view(&item)?;
+    let name = &view.name;
+    let builder = builder_name(name);
+    let ItemStruct {
+        attrs, vis, fields, ..
+    } = &item;
+    let fields: Vec<_> = fields.iter().collect();
+    let names: Vec<_> = fields.iter().map(|field| &field.ident).collect();
+    let created = fields.iter().map(|field| {
+        let (name, ty) = (&field.ident, &field.ty);
+        quote!(#name: <#ty as __v::ViewField>::create())
+    });
+    let documentation = |event: &Ident| {
+        let field = fields
+            .iter()
+            .find(|field| field.ident.as_ref() == Some(event));
+        field.into_iter().flat_map(|field| &field.attrs)
+    };
+
+    let events: Vec<_> = view.events.iter().map(|(name, ..)| name).collect();
+    let closures: Vec<_> = view
+        .events
+        .iter()
+        .map(|(_, argument, answer)| {
+            quote!(::std::option::Option<::std::rc::Rc<dyn Fn(#argument) -> #answer>>)
+        })
+        .collect();
+    let setters = view.events.iter().map(|(name, argument, answer)| {
+        let documentation = documentation(name);
+        quote! {
+            #(#documentation)*
+            #vis fn #name(mut self, callback: impl Fn(#argument) -> #answer + 'static) -> Self {
+                self.#name = ::std::option::Option::Some(::std::rc::Rc::new(callback));
+                self
+            }
+        }
+    });
+
+    Ok(quote! {
+        #(#attrs)*
+        #[derive(Clone, Copy)]
+        #vis struct #name {
+            #(#fields,)*
+            __link: ::whisker::__view::Link,
+        }
+
+        #[doc(hidden)]
+        #vis struct #builder<__S> {
+            __placed: ::whisker::__view::Placed<#name>,
+            __props: <#name as ::whisker::__view::Declared>::Props,
+            __state: ::std::marker::PhantomData<__S>,
+            #(#events: #closures,)*
+        }
+
+        #[allow(dead_code)]
+        impl #name {
+            #[doc(hidden)]
+            #vis fn builder() -> #builder<<Self as ::whisker::__view::Declared>::Missing> {
+                #builder {
+                    __placed: ::whisker::__view::Placed::create(),
+                    __props: ::std::default::Default::default(),
+                    __state: ::std::marker::PhantomData,
+                    #(#events: ::std::option::Option::None,)*
+                }
+            }
+        }
+
+        #[allow(dead_code)]
+        impl<__S> #builder<__S> {
+            #(#setters)*
+
+            /// Points a reference at this element.
+            #vis fn element_ref(
+                mut self,
+                reference: impl ::whisker::__view::PointsAt<#name>,
+            ) -> Self {
+                self.__placed.point(reference);
+                self
+            }
+
+            fn __with_state<__N>(self) -> #builder<__N> {
+                #builder {
+                    __placed: self.__placed,
+                    __props: self.__props,
+                    __state: ::std::marker::PhantomData,
+                    #(#events: self.#events,)*
+                }
+            }
+
+            fn __attach(
+                mut self,
+            ) -> (
+                ::whisker::__view::Placed<#name>,
+                <#name as ::whisker::__view::Declared>::Props,
+            ) {
+                let view = self.__placed.attach();
+                #(view.#events.__set(self.#events);)*
+                (self.__placed, self.__props)
+            }
+        }
+
+        impl<__S> ::whisker::ElementBuilder for #builder<__S> {
+            fn __element(&self) -> ::whisker::Element {
+                self.__placed.element
+            }
+        }
+
+        const _: () = {
+            use ::whisker::__view as __v;
+
+            impl __v::View for #name {
+                fn create() -> Self {
+                    Self {
+                        #(#created,)*
+                        __link: __v::Link::create(),
+                    }
+                }
+
+                fn link(self) -> __v::Link {
+                    self.__link
+                }
+
+                fn reset(self) {
+                    #(__v::ViewField::reset(self.#names);)*
+                }
+
+                fn clear(self) {
+                    #(__v::ViewField::clear(self.#names);)*
+                }
+            }
+        };
+    })
+}
+
+fn builder_name(view: &Ident) -> Ident {
+    quote::format_ident!("{view}Builder")
 }
 
 pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
@@ -208,11 +367,13 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
 
 pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream> {
     let methods = contract::parse_methods(object, &item)?;
+    let Some(new) = &methods.constructor else {
+        return Ok(view_methods(&methods, item));
+    };
     let object = &methods.object;
-    let object_name = object.to_string();
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
-    let check = check_value(&methods.parts());
+    let identity = identity(&methods);
 
     let linked = linked_hosts()?.into_iter().map(|(condition, module)| {
         quote! {
@@ -226,19 +387,8 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     });
     let linked = quote!(#(#linked)*);
 
-    let documentation = |method: &Method| {
-        let source = item.items.iter().find_map(|item| match item {
-            TraitItem::Fn(function) if function.sig.ident == method.name => Some(function),
-            _ => None,
-        });
-        let attributes = source
-            .expect("the method came from this trait")
-            .attrs
-            .iter();
-        attributes.cloned().collect::<Vec<_>>()
-    };
+    let documentation = |method: &Method| documentation(&item, method);
 
-    let new = methods.constructor();
     let new_documentation = documentation(new);
     let new_arguments = parameters(new);
     let new_names: Vec<_> = new.arguments.iter().map(|(name, _)| name).collect();
@@ -390,15 +540,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             >;
 
             impl __m::Object for #object {
-                const NAME: &'static str = ::std::concat!(
-                    ::std::env!("CARGO_PKG_NAME"), ":", #object_name
-                );
-                const CHECK: u64 = __m::object_check(#check, &<Self as __m::Object>::HANDLERS);
-                const HANDLERS: ::std::option::Option<__m::HandlerTable<Self>> = {
-                    #[allow(unused_imports)]
-                    use __m::NotHandled as _;
-                    __m::Probe::<#object>::HANDLERS
-                };
+                #identity
 
                 #[allow(unreachable_code)]
                 fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
@@ -461,6 +603,280 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             }
         };
     })
+}
+
+/// The constants of `Object`.
+fn identity(methods: &Methods) -> TokenStream {
+    let object = &methods.object;
+    let object_name = object.to_string();
+    let check = check_value(&methods.parts());
+    quote! {
+        const NAME: &'static str = ::std::concat!(
+            ::std::env!("CARGO_PKG_NAME"), ":", #object_name
+        );
+        const CHECK: u64 = __m::object_check(#check, &<Self as __m::Object>::HANDLERS);
+        const HANDLERS: ::std::option::Option<__m::HandlerTable<Self>> = {
+            #[allow(unused_imports)]
+            use __m::NotHandled as _;
+            __m::Probe::<#object>::HANDLERS
+        };
+    }
+}
+
+fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
+    let source = item.items.iter().find_map(|item| match item {
+        TraitItem::Fn(function) if function.sig.ident == method.name => Some(function),
+        _ => None,
+    });
+    let attributes = source
+        .expect("the method came from this trait")
+        .attrs
+        .iter();
+    attributes
+        .filter(|attribute| !attribute.path().is_ident("prop"))
+        .cloned()
+        .collect()
+}
+
+/// A trait without `new`, which declares the props and operations of a View.
+fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
+    let object = &methods.object;
+    let builder = builder_name(object);
+    let trait_name = &methods.trait_name;
+    let visibility = item.vis.clone();
+    let identity = identity(methods);
+
+    let operations = methods
+        .numbered()
+        .filter(|(_, method)| method.prop.is_none());
+    let operations = operations.map(|(number, method)| {
+        let documentation = documentation(&item, method);
+        let name = &method.name;
+        let arguments = parameters(method);
+        let values: Vec<_> = method
+            .arguments
+            .iter()
+            .map(|(name, ty)| match ty {
+                Type::Str => to_value(ty, quote!(#name)),
+                _ => to_value(ty, quote!(&#name)),
+            })
+            .collect();
+        let value = match &values[..] {
+            [] => quote!(::whisker::WhiskerValue::Null),
+            [value] => value.clone(),
+            values => quote!(::whisker::WhiskerValue::Array(::std::vec![#(#values),*])),
+        };
+        quote! {
+            #(#documentation)*
+            #visibility fn #name(&self, #(#arguments),*) {
+                self.__link.run(#number, || #value);
+            }
+        }
+    });
+    let operations = quote!(#(#operations)*);
+
+    let props: Vec<_> = methods
+        .numbered()
+        .filter_map(|(number, method)| {
+            let prop = method.prop.as_ref()?;
+            let (_, ty) = &method.arguments[0];
+            let stored = match ty {
+                Type::Str => quote!(::std::string::String),
+                ty => rust_type(ty),
+            };
+            Some((number, method, prop, ty, stored))
+        })
+        .collect();
+    let names: Vec<_> = props.iter().map(|(_, _, prop, ..)| &prop.name).collect();
+    let stored: Vec<_> = props.iter().map(|(.., stored)| stored).collect();
+
+    let required: Vec<_> = props
+        .iter()
+        .filter(|(_, _, prop, ..)| prop.default.is_none())
+        .map(|(_, _, prop, ..)| &prop.name)
+        .collect();
+    let states: Vec<_> = (0..required.len())
+        .map(|index| quote::format_ident!("__S{index}"))
+        .collect();
+    let missing = required.iter().map(|_| quote!(__v::Missing));
+    let is_set: Vec<_> = (0..required.len())
+        .map(|index| quote::format_ident!("IsSet{index}"))
+        .collect();
+    let messages = required
+        .iter()
+        .map(|name| format!("`{object}` needs `{}`", name.unraw()));
+
+    let setters = props.iter().map(|(_, method, prop, _, stored)| {
+        let documentation = documentation(&item, method);
+        let name = &prop.name;
+        let position = required.iter().position(|required| *required == name);
+        let after = states.iter().enumerate().map(|(index, state)| {
+            if Some(index) == position {
+                quote!(__v::Present)
+            } else {
+                quote!(#state)
+            }
+        });
+        quote! {
+            #(#documentation)*
+            #visibility fn #name(
+                mut self,
+                value: impl ::std::convert::Into<::whisker::Signal<#stored>>,
+            ) -> #builder<(#(#after,)*)> {
+                self.__props.#name = ::std::option::Option::Some(value.into());
+                self.__with_state()
+            }
+        }
+    });
+    let setters = quote!(#(#setters)*);
+
+    let sent = props.iter().map(|(number, _, prop, ty, stored)| {
+        let name = &prop.name;
+        let value = match &prop.default {
+            Some(default) => quote! {
+                props.#name.unwrap_or_else(
+                    || ::std::convert::Into::<::whisker::Signal<#stored>>::into(#default)
+                )
+            },
+            None => quote!(props.#name.expect("the type of the builder has it")),
+        };
+        let to_value = to_value(ty, quote!(value));
+        quote!(placed.prop(#number, #value, |value| #to_value);)
+    });
+    let sent = quote!(#(#sent)*);
+
+    let received = methods.numbered().map(|(number, method)| {
+        let name = &method.name;
+        let arguments = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
+            let ty_name = rust_type(ty);
+            match ty {
+                Type::Bool => quote!(arguments.bool(#index)),
+                Type::I32 | Type::I64 => quote!(arguments.integer(#index) as #ty_name),
+                Type::F32 | Type::F64 => quote!(arguments.number(#index) as #ty_name),
+                Type::Str => quote!(arguments.text(#index)),
+                Type::Data(_) => quote!(arguments.case(#index)),
+                _ => unreachable!("the parser rejects other arguments"),
+            }
+        });
+        quote!(#number => <__H as #trait_name>::#name(&self.0, #(#arguments),*))
+    });
+    let received = quote!(#(#received,)*);
+
+    for trait_item in &mut item.items {
+        if let TraitItem::Fn(function) = trait_item {
+            function
+                .attrs
+                .retain(|attribute| !attribute.path().is_ident("prop"));
+        }
+    }
+    item.items.insert(
+        0,
+        parse_quote! {
+            /// Called when Whisker places the View. `context.handlers` calls its handlers.
+            fn new(context: ::whisker::ViewContext<#object>) -> Self
+            where
+                Self: ::std::marker::Sized;
+        },
+    );
+    item.items.push(parse_quote! {
+        /// Called after all props of one frame.
+        fn props_applied(&self) {}
+    });
+
+    quote! {
+        #item
+
+        const _: () = {
+            use ::whisker::__module as __m;
+            use ::whisker::__view as __v;
+
+            impl __m::Object for #object {
+                #identity
+
+                fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
+                    ::std::option::Option::None
+                }
+            }
+
+            #[derive(Default)]
+            pub struct Props {
+                #(#names: ::std::option::Option<::whisker::Signal<#stored>>,)*
+            }
+
+            #[allow(private_interfaces)]
+            impl __v::Declared for #object {
+                type Props = Props;
+                type Missing = (#(#missing,)*);
+            }
+
+            #(
+                #[diagnostic::on_unimplemented(
+                    message = #messages,
+                    label = "this prop is required"
+                )]
+                pub trait #is_set {}
+                impl #is_set for __v::Present {}
+            )*
+
+            #[allow(dead_code)]
+            impl<#(#states),*> #builder<(#(#states,)*)> {
+                #setters
+
+                #visibility fn build(self) -> ::whisker::Element
+                where
+                    #(#states: #is_set,)*
+                {
+                    #[allow(unused_variables)]
+                    let (placed, props) = self.__attach();
+                    #sent
+                    placed.finish()
+                }
+            }
+
+            struct Host<__H>(::std::rc::Rc<__H>);
+
+            impl<__H: #trait_name + 'static> __m::ViewHost for Host<__H> {
+                #[allow(unused_variables)]
+                fn run(&self, member: u32, arguments: &__m::Arguments<'_>) {
+                    match member {
+                        #received
+                        _ => {}
+                    }
+                }
+
+                fn props_applied(&self) {
+                    <__H as #trait_name>::props_applied(&self.0)
+                }
+            }
+
+            impl<__H: #trait_name + 'static> __m::Hosts<__H> for #object {
+                fn constructor(
+                    created: __m::Created<__H>,
+                ) -> ::std::rc::Rc<dyn ::std::any::Any> {
+                    __m::view_constructor(move |id| {
+                        let host = ::std::rc::Rc::new(
+                            <__H as #trait_name>::new(__m::view_context(id))
+                        );
+                        created(id, &host);
+                        ::std::rc::Rc::new(Host(host))
+                    })
+                }
+            }
+
+            #[allow(dead_code)]
+            impl #object {
+                #operations
+            }
+        };
+    }
+}
+
+/// The value a frame carries for an argument. `value` is a reference.
+fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
+    match ty {
+        Type::Data(_) => quote!(::whisker::__module::case_value(#value)),
+        _ => quote!(::whisker::__module::Passed::to_value(#value)),
+    }
 }
 
 pub(crate) fn test(mut function: ItemFn) -> Result<TokenStream> {

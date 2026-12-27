@@ -1,0 +1,13 @@
+error[E0277]: `Clip` needs `src`
+  --> tests/ui/missing_required_view_prop.rs:13:43
+   |
+13 |     let _ = Clip::builder().looping(true).build();
+   |                                           ^^^^^ this prop is required
+   |
+   = help: the trait `IsSet0` is not implemented for `whisker::__view::Missing`
+note: required by a bound in `_::<impl ClipBuilder<(__S0,)>>::build`
+  --> tests/ui/missing_required_view_prop.rs:4:1
+   |
+ 4 | #[whisker::methods(Clip)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `_::<impl ClipBuilder<(__S0,)>>::build`
+   = note: this error originates in the attribute macro `whisker::methods` (in Nightly builds, run with -Z macro-backtrace for more info)

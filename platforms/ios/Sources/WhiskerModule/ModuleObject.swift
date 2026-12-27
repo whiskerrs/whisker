@@ -38,18 +38,73 @@ public final class ModuleContext {
     #endif
 }
 
-/// The base of every class generated for a `#[whisker::module]`.
-open class ModuleObject: NSObject {
-    var running = 0
-    /// Set when the object has ended while its `async` methods still run.
-    var close: (() -> Void)?
+/// What a View's class receives when Whisker places it.
+public final class ViewContext {
+    init() {}
 
-    /// Guards the two values below, because handlers are called from any thread.
+    #if canImport(UIKit)
+    /// The window of the frontmost Whisker view. `nil` when there is none.
+    public var window: UIWindow? { ModuleGlue.context.window }
+
+    /// The view controller on top of `window`, over which another one can be presented.
+    public var viewController: UIViewController? { ModuleGlue.context.viewController }
+    #else
+    /// The window of the frontmost Whisker view. `nil` when there is none.
+    public var window: NSWindow? { ModuleGlue.context.window }
+
+    /// The content view controller of `window`. `nil` in a window that has none.
+    public var viewController: NSViewController? { ModuleGlue.context.viewController }
+    #endif
+}
+
+/// What Whisker keeps for each object a class of a module implements.
+open class ModuleInstance: NSObject {
+    /// Guards the values below, because handlers are called from any thread.
     let lock = NSLock()
     /// 0 until Rust knows the object.
     var id: Int64 = 0
     /// What the handlers were called with before that.
     var waiting: [(handler: UInt32, arguments: ModuleWriter)] = []
+    /// Handlers do nothing from then on.
+    var ended = false
+
+    func connect(_ id: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (handler, arguments) in waiting { arguments.send(to: id, handler) }
+        waiting = []
+        self.id = id
+    }
+}
+
+/// What the class of a View provides. The generated protocol adds its props and operations.
+public protocol ModuleViewMethods: AnyObject {
+    /// What appears on screen. Whisker sets its size and position.
+    var view: WhiskerPlatformView { get }
+
+    /// Runs after all props of one frame.
+    func propsApplied()
+
+    /// Releases what the object holds. Runs once, when the View leaves the screen.
+    func close()
+}
+
+extension ModuleViewMethods {
+    public func propsApplied() {}
+    public func close() {}
+}
+
+/// The base of every class generated for a `#[whisker::view]`.
+open class ModuleView: ModuleInstance {
+    var run: ModuleGlue.RunMember?
+    var hasNewProps = false
+}
+
+/// The base of every class generated for a `#[whisker::module]`.
+open class ModuleObject: ModuleInstance {
+    var running = 0
+    /// Set when the object has ended while its `async` methods still run.
+    var close: (() -> Void)?
 
     /// Ends the object, from any thread. Handlers called before this still run, later ones do
     /// not. Its running `async` methods are cancelled, and `close` runs after them.

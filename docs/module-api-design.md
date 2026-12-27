@@ -1,9 +1,8 @@
 # Module API Design Guide
 
-> New modules without a View use the [module contract](module-contract.md).
-> `whisker-paths`, `whisker-secure-store`, `whisker-haptics`, and
-> `whisker-local-store` already do. This guide covers the modules that have not
-> moved yet.
+> New modules use the [module contract](module-contract.md), except a View that
+> has children, measures its content, or needs an `async fn`. This guide covers
+> the modules that have not moved yet.
 
 How to choose the user-facing shape for a new Whisker module crate
 (`whisker-audio`, `whisker-image`, `whisker-notifications`, …) so it
@@ -40,7 +39,7 @@ your module to the shape that fits its semantics and stop:
 | Shape | Looks like | Example | When |
 |---|---|---|---|
 | 1. **Component** | `<Image src=… />` | `whisker-image`, `whisker-svg`, `whisker-icons` | Pure native UI widget with no imperative methods |
-| 2. **Component + ref-bound handle** | `<Video ref:=h.r() />` + `h.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
+| 2. **View with operations** | `Video(element_ref: video)` + `video.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
 | 3. **Module object** | `Player::new(url)?` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
 | 4. **Free fn returning a signal** | `safe_area_insets() -> ReadSignal<…>` | `whisker-safe-area` | Singleton environment observable (viewport, network, battery) |
 | 5. **Static methods / free fns** | `whisker_local_store::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
@@ -69,9 +68,9 @@ exists.
        ▼              ▼                          ▼             ▼
   ┌─────────┐    ┌─────────┐         ┌──────────────────┐  ┌────────────────┐
   │ Shape 2 │    │ Shape 1 │         │ Does it expose   │  │ Is it a single │
-  │  Comp + │    │  pure   │         │ observable state │  │ app-singleton  │
-  │  ref:   │    │ Component│        │ worth reacting   │  │ observable?    │
-  │ handle  │    └─────────┘         │ to?              │  └──┬──────────┬──┘
+  │ View +  │    │  pure   │         │ observable state │  │ app-singleton  │
+  │ element │    │ Component│        │ worth reacting   │  │ observable?    │
+  │ _ref    │    └─────────┘         │ to?              │  └──┬──────────┬──┘
   └─────────┘                        └──┬───────────┬───┘ yes │       no │
                                      yes │         no │         ▼          ▼
                                          ▼            ▼     ┌─────────┐  ┌──────────┐
@@ -85,7 +84,7 @@ exists.
 In words:
 
 1. **Render pixels?** → it's a component.
-   1a. With imperative methods? Shape 2 (handle attached via `ref:`).
+   1a. With imperative methods? Shape 2 (operations on its `ElementRef`).
    1b. Pure declarative? Shape 1.
 2. **Lifetime detached from UI?** → Shape 3 if observable, Shape 5
    if stateless.
@@ -95,11 +94,13 @@ In words:
 
 ## The Rust side, and the native side
 
-Every shape below uses one of three Rust-side declarations:
+Every shape below uses one of four Rust-side declarations:
 
 - `#[whisker::module_element(name = "package:Name", ...)]` — declares a
   **Host view** element and its portable schema for `render!`. The element
-  name is explicit, stable, and versionless. Shapes 1 and 2 use it.
+  name is explicit, stable, and versionless. Shape 1 uses it.
+- `#[whisker::view]` — declares a View that pairs with a class on each platform,
+  as [the contract](module-contract.md#views) describes. Shape 2 uses it.
 - `whisker::PlatformModule::named("package:Name")` — a **function module**
   handle you `.invoke(method, args)` / `.on_event(...)` on. Shapes 4 and 5
   build their typed wrappers over it.
@@ -189,36 +190,28 @@ there's nothing to observe.
 
 ---
 
-## Shape 2 — Component + ref-bound handle
+## Shape 2 — View with operations
 
 ```rust
-#[whisker::module_element(
-    name = "whisker-video:Video",
-    measurement = None,
-    commands = [("play", Null), ("pause", Null), ("seek", Float)],
-)]
-pub fn video(src: Signal<String>, style: whisker::Style) {}
+#[whisker::view]
+pub struct Video {}
 
-#[derive(Copy, Clone)]
-pub struct VideoHandle { r: ElementRef }
-
-impl VideoHandle {
-    pub fn new() -> Self;
-    pub fn r(&self) -> ElementRef;     // attach via `Video(element_ref: handle.r())`
-    pub fn play(&self) { let _ = self.r.command("play", WhiskerValue::Null); }
-    pub fn pause(&self) { let _ = self.r.command("pause", WhiskerValue::Null); }
-    pub fn seek(&self, secs: f64) {
-        let _ = self.r.command("seek", WhiskerValue::Float(secs));
-    }
+#[whisker::methods(Video)]
+pub trait VideoSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    fn play(&self);
+    fn pause(&self);
+    fn seek(&self, seconds: f64);
 }
 ```
 
 ```rust
 // Usage
-let video = VideoHandle::new();
+let video = ElementRef::<Video>::new();
 render! {
     View {
-        Video(element_ref: video.r(), src: "clip.mp4", style: css!(height: px(200)))
+        Video(element_ref: video, src: "clip.mp4", style: css!(height: px(200)))
         View(on_tap: move |_| video.play()) { Text(value: "play") }
     }
 }
@@ -229,22 +222,14 @@ methods (`play`, `pause`, `seek`, `focus`, `scrollTo`, …). These are
 actions the user triggers in response to a tap or other event — not
 declarative state that a re-render can capture.
 
-**Why a separate handle:** the methods need to dispatch through the
-mounted element. Whisker exposes `ElementRef` for exactly this
-shape — the handle is `Copy` (just a slotmap key) so it copies freely
-into `on_tap` closures.
+**Lifetime:** creating the reference before the element is on screen is fine.
+Its operations do nothing until then. The native player exists while the element
+does. References are `Copy`, so they go into `on_tap` closures as they are.
 
-**Lifetime:** the *handle* is just a key; constructing one before the
-element mounts is fine (methods no-op until `element_ref:` binds). The
-*native player* tracks the mounted element and is released when the
-element is unmounted by its owner.
+**Reactive:** a signal field of the `struct` is readable through the reference.
+[The contract](module-contract.md#views) has the details.
 
-**Reactive:** *optional* — a Shape-2 module can expose a `status()`
-reactive signal if it has observable state worth binding (see
-[#128](https://github.com/whiskerrs/whisker/issues/128) for
-`whisker-video`'s pending decision on this).
-
-**Examples:** `whisker-video::Video` / `VideoHandle`.
+**Examples:** `whisker-video::Video`.
 
 ---
 
@@ -391,7 +376,7 @@ nodes. Whisker bridges to native widgets *plus* native resources
 
 - The `Player` lifetime is now tied to where in the tree it's mounted
   — moving the mount point unmounts + remounts (re-fetch, lost state).
-- The handle has to be passed back out via `ref:` (Shape 2), which is
+- The handle has to be passed back out via `element_ref:` (Shape 2), which is
   exactly Shape 3 plus an irrelevant element.
 - Sharing one player between two tabs becomes a context-provider
   ceremony.

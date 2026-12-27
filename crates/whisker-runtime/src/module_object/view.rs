@@ -1,0 +1,290 @@
+//! The runtime half of `#[whisker::view]`. A frame creates the Host object of a View and
+//! carries its props and operations, so this module only tracks which object an element has.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use whisker_engine::whisker_protocol::{NodeId, Operation, WhiskerValue};
+
+use super::{
+    Case, Field, Handled, Handlers, Id, Implementation, Live, OBJECTS, Object, Objects, Reader,
+    Receiver, Receiving, Route, Target, implementation, routes,
+};
+use crate::reactive::{Owner, on_cleanup};
+
+/// What a Rust implementation of a View receives when Whisker creates it.
+#[non_exhaustive]
+pub struct ViewContext<T> {
+    /// Calls the View's `#[whisker::handlers]`.
+    pub handlers: Handlers<T>,
+}
+
+impl<T: Handled> ViewContext<T> {
+    #[doc(hidden)]
+    pub fn id(&self) -> Id {
+        self.handlers.id
+    }
+}
+
+/// The member that gives an element its object: its [`Id`] and the number of its class.
+#[doc(hidden)]
+pub const OBJECT: u32 = 0;
+
+/// An argument of a prop or an operation, as the value a frame carries.
+#[doc(hidden)]
+pub trait Passed {
+    fn to_value(&self) -> WhiskerValue;
+}
+
+macro_rules! passed {
+    ($($ty:ty => |$value:ident| $made:expr;)*) => {$(
+        impl Passed for $ty {
+            fn to_value(&self) -> WhiskerValue {
+                let $value = self;
+                $made
+            }
+        }
+    )*};
+}
+
+passed! {
+    bool => |value| WhiskerValue::Bool(*value);
+    i32 => |value| WhiskerValue::Int(i64::from(*value));
+    i64 => |value| WhiskerValue::Int(*value);
+    f32 => |value| WhiskerValue::Float(f64::from(*value));
+    f64 => |value| WhiskerValue::Float(*value);
+    str => |value| WhiskerValue::String(value.to_owned());
+    String => |value| WhiskerValue::String(value.clone());
+}
+
+#[doc(hidden)]
+pub fn case_value(case: &impl Case) -> WhiskerValue {
+    WhiskerValue::Int(i64::from(case.position()))
+}
+
+/// The arguments of one prop or operation as a Rust implementation reads them.
+#[doc(hidden)]
+pub struct Arguments<'a>(&'a [WhiskerValue]);
+
+impl<'a> Arguments<'a> {
+    /// One argument stands for itself, and an operation with more has an array.
+    pub fn of(value: &'a WhiskerValue) -> Self {
+        Self(match value {
+            WhiskerValue::Null => &[],
+            WhiskerValue::Array(values) => values,
+            value => std::slice::from_ref(value),
+        })
+    }
+
+    pub fn bool(&self, index: usize) -> bool {
+        matches!(self.0[index], WhiskerValue::Bool(true))
+    }
+
+    pub fn integer(&self, index: usize) -> i64 {
+        match self.0[index] {
+            WhiskerValue::Int(value) => value,
+            _ => 0,
+        }
+    }
+
+    pub fn number(&self, index: usize) -> f64 {
+        match self.0[index] {
+            WhiskerValue::Float(value) => value,
+            _ => 0.0,
+        }
+    }
+
+    pub fn text(&self, index: usize) -> &'a str {
+        match &self.0[index] {
+            WhiskerValue::String(value) => value,
+            _ => "",
+        }
+    }
+
+    pub fn case<T: Field>(&self, index: usize) -> T {
+        T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
+    }
+}
+
+/// A Rust implementation of a View.
+#[doc(hidden)]
+pub trait ViewHost {
+    fn run(&self, member: u32, arguments: &Arguments<'_>);
+    fn props_applied(&self);
+}
+
+#[doc(hidden)]
+pub type ViewConstructor = Rc<dyn Fn(Id) -> Rc<dyn ViewHost>>;
+
+/// The Host side a new View of one type gets.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ViewClass(Target);
+
+/// `None` when this platform has no implementation.
+#[doc(hidden)]
+pub fn view_class<T: Object>() -> Option<ViewClass> {
+    Some(ViewClass(match implementation::<T>()? {
+        Implementation::Native(class) => Target::Native(class),
+        Implementation::Rust(constructor) => Target::Rust(constructor),
+    }))
+}
+
+/// Creates the Rust half of a View's object, which ends with the current Owner. The value is
+/// what the element's member [`OBJECT`] has to be.
+#[doc(hidden)]
+pub fn attach_view<T: Object>(view: T, class: ViewClass) -> (Id, WhiskerValue) {
+    let dispatcher =
+        crate::runtime_dispatcher().expect("a View is only built inside Whisker's runtime");
+    let owner = Owner::current().unwrap_or_else(|| Owner::new(None));
+    let id = OBJECTS.with_borrow_mut(Objects::reserve);
+    let number = match &class.0 {
+        Target::Native(class) => class.view(),
+        Target::Rust(_) => 0,
+    };
+    let receiver = T::HANDLERS.map(|handlers| -> Rc<dyn Receiver> {
+        Rc::new(Receiving {
+            object: view,
+            receive: handlers.receive,
+        })
+    });
+    if receiver.is_some() {
+        routes().insert(id, Route::Connected(dispatcher));
+    }
+    OBJECTS.with_borrow_mut(|objects| {
+        objects.slots[id.slot()].live = Some(Live {
+            target: class.0,
+            owner,
+            receiver,
+            fields: None,
+        });
+    });
+    owner.with(|| on_cleanup(move || detach_view(id)));
+    let object = WhiskerValue::Array(vec![
+        WhiskerValue::Int(id.number()),
+        WhiskerValue::Int(i64::from(number)),
+    ]);
+    (id, object)
+}
+
+/// Notifications that have not arrived are dropped, because by then the struct can belong to
+/// another element. The Host object goes with its node.
+fn detach_view(id: Id) {
+    OBJECTS.with_borrow_mut(|objects| objects.release(id));
+    routes().remove(&id);
+}
+
+/// The Host objects of the Views in one scene whose implementation is written in Rust.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct RustViews(HashMap<NodeId, RustView>);
+
+struct RustView {
+    id: Id,
+    host: Rc<dyn ViewHost>,
+    has_new_props: bool,
+}
+
+impl RustViews {
+    /// Applies the members of Views in one frame: props, then `props_applied`, then operations.
+    pub fn apply(&mut self, operations: &[Operation], snapshot: bool) {
+        if snapshot {
+            self.0.clear();
+        }
+        self.0
+            .retain(|_, view| OBJECTS.with_borrow(|objects| objects.get(view.id).is_some()));
+        let mut changed = Vec::new();
+        for operation in operations {
+            let Operation::SetProperty {
+                node,
+                property,
+                value,
+            } = operation
+            else {
+                continue;
+            };
+            match property.as_view_member() {
+                Some(OBJECT) => self.create(*node, &Arguments::of(value)),
+                Some(member) => self.run(*node, member, value),
+                None => continue,
+            }
+            if let Some(view) = self.0.get_mut(node)
+                && !std::mem::replace(&mut view.has_new_props, true)
+            {
+                changed.push(*node);
+            }
+        }
+        for node in changed {
+            if let Some(view) = self.0.get_mut(&node) {
+                view.has_new_props = false;
+                view.host.props_applied();
+            }
+        }
+        for operation in operations {
+            if let Operation::InvokeCommand {
+                node,
+                command,
+                arguments,
+            } = operation
+                && let Some(member) = command.as_view_member()
+            {
+                self.run(*node, member, arguments);
+            }
+        }
+    }
+
+    fn create(&mut self, node: NodeId, object: &Arguments<'_>) {
+        let id = Id(object.integer(0));
+        let constructor = OBJECTS.with_borrow(|objects| match &objects.get(id)?.target {
+            Target::Rust(constructor) => constructor.downcast_ref::<ViewConstructor>().cloned(),
+            Target::Native(_) => None,
+        });
+        if let Some(constructor) = constructor {
+            let view = RustView {
+                id,
+                host: constructor(id),
+                has_new_props: false,
+            };
+            self.0.insert(node, view);
+        }
+    }
+
+    fn run(&self, node: NodeId, member: u32, value: &WhiskerValue) {
+        if let Some(view) = self.0.get(&node) {
+            view.host.run(member, &Arguments::of(value));
+        }
+    }
+}
+
+/// What `#[whisker::methods]` returns as the constructor of an implementation of a View.
+#[doc(hidden)]
+pub fn view_constructor(create: impl Fn(Id) -> Rc<dyn ViewHost> + 'static) -> Rc<dyn Any> {
+    let constructor: ViewConstructor = Rc::new(create);
+    Rc::new(constructor)
+}
+
+#[doc(hidden)]
+pub fn view_context<T>(id: Id) -> ViewContext<T> {
+    ViewContext {
+        handlers: Handlers::of(id),
+    }
+}
+
+thread_local!(static MISSING: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) });
+
+/// Says once per type that this platform has no implementation.
+#[doc(hidden)]
+pub fn warn_missing_view(name: &'static str) {
+    let is_new = MISSING.with_borrow_mut(|names| {
+        let is_new = !names.contains(&name);
+        if is_new {
+            names.push(name);
+        }
+        is_new
+    });
+    if is_new {
+        eprintln!("[whisker] {name} has no implementation on this platform and stays an empty box");
+    }
+}

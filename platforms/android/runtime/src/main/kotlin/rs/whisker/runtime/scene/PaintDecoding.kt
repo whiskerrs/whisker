@@ -426,6 +426,7 @@ internal const val OP_CAPTURE = MobileAbi.OP_CAPTURE
 internal const val OP_RELEASE_CAPTURE = MobileAbi.OP_RELEASE_CAPTURE
 internal const val OP_TEXT_STYLE = MobileAbi.OP_TEXT_STYLE
 internal const val OP_ACCESSIBILITY = MobileAbi.OP_ACCESSIBILITY
+internal const val OP_VIEWS = MobileAbi.OP_VIEWS
 internal const val BACKGROUND_GEOMETRY_PACKED_SIZE = 15
 internal const val BOX_SHADOW_PACKED_SIZE = 10
 internal const val CLIP_PATH_INSET_PACKED_SIZE = 26

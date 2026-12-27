@@ -293,6 +293,7 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
     jobjectArray name_batches = (*env)->NewObjectArray(env, operation_count, g_string_array_class, NULL);
     jobjectArray values = (*env)->NewObjectArray(env, operation_count, g_value_class, NULL);
     jlongArray result = (*env)->NewLongArray(env, 2);
+    jbyteArray views = NULL;
     jlong* metadata_values = malloc(
         (metadata_count > 0 ? (size_t)metadata_count : 1) * sizeof(jlong));
     bool ok = true;
@@ -604,6 +605,13 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
             case WHISKER_OP_PROPERTY: case WHISKER_OP_COMMAND:
             case WHISKER_OP_ACCESSIBILITY:
                 value = raw_to_value(env, op->payload); break;
+            case WHISKER_OP_VIEWS: {
+                if (views != NULL || op->payload == NULL || op->payload_count > INT32_MAX) { ok = false; break; }
+                views = (*env)->NewByteArray(env, (jsize)op->payload_count);
+                if (views == NULL) { ok = false; break; }
+                (*env)->SetByteArrayRegion(env, views, 0, (jsize)op->payload_count, op->payload);
+                break;
+            }
         }
         if (!ok) break;
         const size_t offset = i * WHISKER_ANDROID_OPERATION_STRIDE;
@@ -635,7 +643,7 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
     if (ok) ok = (*env)->CallBooleanMethod(env, view, g_present_frame,
         (jint)frame->mode, (jint)frame->scene_epoch,
         (jlong)frame->base_revision, (jlong)frame->target_revision,
-        metadata, number_batches, texts, name_batches, values, result) == JNI_TRUE &&
+        metadata, number_batches, texts, name_batches, values, views, result) == JNI_TRUE &&
         !clear_exception(env);
     if (ok) {
         jlong result_values[2];
@@ -658,6 +666,7 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
     }
     free(metadata_values);
     if (result) (*env)->DeleteLocalRef(env, result);
+    if (views) (*env)->DeleteLocalRef(env, views);
     if (values) (*env)->DeleteLocalRef(env, values);
     if (name_batches) (*env)->DeleteLocalRef(env, name_batches);
     if (texts) (*env)->DeleteLocalRef(env, texts);
@@ -1246,7 +1255,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_begin_bootstrap,"beginBootstrapFromNative","()V")
     METHOD(g_register_element,"registerElementFromNative","(ILjava/lang/String;III[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;)V")
     METHOD(g_finish_bootstrap,"finishBootstrapFromNative","()Z")
-    METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[J)Z")
+    METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[B[J)Z")
     METHOD(g_current_revision,"currentRevisionFromNative","()J")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")

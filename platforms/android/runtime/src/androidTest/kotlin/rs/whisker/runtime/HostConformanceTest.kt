@@ -806,6 +806,7 @@ class HostConformanceTest {
                         texts = arrayOfNulls(3),
                         names = arrayOfNulls(3),
                         values = arrayOfNulls(3),
+                        views = null,
                         response = response,
                     ),
                 )
@@ -826,6 +827,7 @@ class HostConformanceTest {
                         texts = emptyArray(),
                         names = emptyArray(),
                         values = emptyArray(),
+                        views = null,
                         response = snapshotResponse,
                     ),
                 )
@@ -848,6 +850,7 @@ class HostConformanceTest {
                         texts = arrayOfNulls(1),
                         names = arrayOfNulls(1),
                         values = arrayOfNulls(1),
+                        views = null,
                         response = rejectedResponse,
                     ),
                 )

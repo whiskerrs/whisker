@@ -1,37 +1,13 @@
-//! `ElementRef` — Rust-side handle for invoking methods on a mounted
-//! Whisker platform component, plus the typed `XxxHandle` family that
-//! wraps it for end-user code.
-//!
-//! ## Design
-//!
-//! - **Non-generic** — `ElementRef` carries no marker type. End-users
-//!   never see `ElementRef` in component signatures; they hold typed
-//!   `XxxHandle` structs and let the wrapping `#[whisker::component]`
-//!   own the internal `ElementRef` that bridges native invocations.
-//! - **`RwSignal`-backed binding** — the inner `Option<Element>` lives
-//!   in the reactive runtime so [`ElementRef::bound`] returns a
-//!   `Signal<bool>` that `effect(...)` / `computed(...)` /
-//!   `Text(value: ...)` can observe. The hot-path
-//!   [`ElementRef::command`] reads via `get_untracked()` so imperative
-//!   dispatch never accidentally subscribes its caller.
-//! - **One command shape** — `command(name, parameters: WhiskerValue) ->
-//!   Result<(), RefError>`. Element commands are ordered, one-way frame
-//!   operations. Result-bearing element calls are not part of module v1;
-//!   service modules provide `invoke` / `invoke_async` when a value is needed.
-//!
-//! ## Where `ElementRef` appears
-//!
-//! Only in the signatures of `#[whisker::module_element]`-declared
-//! functions, as a hidden `__ref` prop the macro emits, and inside
-//! module-author-written `#[whisker::component]` wrappers that bridge
-//! a Handle struct to native via `effect(...)` blocks. End-user app
-//! code sees [`ElementHandle`], [`ScrollViewHandle`], [`TextHandle`],
-//! and similar typed handles — never `ElementRef` directly.
+//! [`ElementRef`], which points at an element, and the handles built on it.
+
+use std::ops::Deref;
 
 use whisker_runtime::reactive::{RwSignal, Signal, computed};
 use whisker_runtime::view::Element;
 
 use whisker_runtime::value::WhiskerValue;
+
+use crate::__view::{Referent, View};
 
 /// Errors that can surface from imperative element-method dispatch.
 ///
@@ -69,35 +45,84 @@ impl std::fmt::Display for RefError {
 
 impl std::error::Error for RefError {}
 
-/// Framework-internal handle to a mounted platform element. Lives in
-/// `#[module_element]`-emitted prop tables and the wrapping
-/// `#[component]`s that drive a Handle. Not part of an app-author's
-/// surface — Handles wrap this.
+/// Points at an element that `render!` places, before and while it is on screen.
 ///
-/// `Clone` produces a shared handle (same backing `RwSignal` arena
-/// slot), so any number of bridge `effect`s can hold their own
-/// `ElementRef` clone and observe the same mount / unmount events.
-#[derive(Copy, Clone, PartialEq, Eq)]
-pub struct ElementRef {
-    /// Single source of truth: holds the currently-bound `Element`
-    /// (or `None` while unmounted), and is the `Signal` that
-    /// [`bound()`] derives from.
+/// Without a type it can point at any element. `ElementRef::<Video>::new()` points at a
+/// [`#[whisker::view]`](macro@crate::view) and gives access to its signals and operations. It
+/// converts to an untyped one with `into()`.
+///
+/// ```ignore
+/// let video = ElementRef::<Video>::new();
+/// render! {
+///     Video(element_ref: video, src: "a.mp4")
+///     View(on_tap: move |_| video.seek(0.0)) { Text(value: "Restart") }
+/// }
+/// ```
+///
+/// One reference cannot be on two elements at once. When it moves to another element, the
+/// signals of the View start over.
+pub struct ElementRef<T: 'static = ()> {
     inner: RwSignal<Option<Element>>,
+    value: T,
 }
 
-impl ElementRef {
-    /// Allocate a fresh, unbound ref.
-    ///
-    /// Used by `#[module_element]` macro emission and by Handle
-    /// bridge wrappers (`fn video(handle: VideoHandle, ...) -> Element`).
-    /// Allocates in the current reactive owner — see
-    /// `whisker_runtime::reactive::signal()`.
+impl<T: Copy> Copy for ElementRef<T> {}
+
+impl<T: Copy> Clone for ElementRef<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for ElementRef<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl<T> Eq for ElementRef<T> {}
+
+impl<T: View> Deref for ElementRef<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: View> From<ElementRef<T>> for ElementRef {
+    fn from(reference: ElementRef<T>) -> Self {
+        Self {
+            inner: reference.inner,
+            value: (),
+        }
+    }
+}
+
+impl<T: Referent> ElementRef<T> {
+    /// A reference that points at nothing yet. It belongs to the current Owner.
     pub fn new() -> Self {
         Self {
             inner: RwSignal::new(None),
+            value: T::create(),
         }
     }
+}
 
+impl<T> ElementRef<T> {
+    /// Whether the element is placed. Tracked, unlike [`ElementRef::is_bound`].
+    pub fn bound(&self) -> Signal<bool> {
+        let inner = self.inner;
+        Signal::Dynamic(computed(move || inner.with(|element| element.is_some())))
+    }
+
+    #[doc(hidden)]
+    pub fn __value(self) -> T {
+        self.value
+    }
+}
+
+impl ElementRef {
     /// Currently-bound `Element` handle, or `None` if the ref hasn't
     /// seen a mount yet, has unmounted, or its owner is disposed. Non-reactive
     /// (uses `get_untracked()`), so calling from inside an
@@ -110,25 +135,6 @@ impl ElementRef {
     /// For reactive observation, use [`bound`](Self::bound).
     pub fn is_bound(&self) -> bool {
         self.element().is_some()
-    }
-
-    /// Reactive read of "is the underlying element mounted right now?"
-    ///
-    /// Subscribe inside `effect(...)` / `computed(...)` / a tag's
-    /// `value: move || ...` to react to mount / unmount events.
-    ///
-    /// ```ignore
-    /// let sys = ElementRef::new();
-    /// effect({
-    ///     let sys = sys.clone();
-    ///     move || if sys.bound().get() {
-    ///         // Component just mounted — kick off initial state.
-    ///     }
-    /// });
-    /// ```
-    pub fn bound(&self) -> Signal<bool> {
-        let inner = self.inner;
-        Signal::Dynamic(computed(move || inner.with(|opt| opt.is_some())))
     }
 
     /// Queues a one-way command on the bound element.
@@ -208,54 +214,17 @@ fn invoke_element_command(
     }
 }
 
-impl Default for ElementRef {
+impl<T: Referent> Default for ElementRef<T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl std::fmt::Debug for ElementRef {
+impl<T> std::fmt::Debug for ElementRef<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ElementRef")
-            .field("element", &self.element())
+            .field("element", &self.inner.try_get_untracked().flatten())
             .finish()
-    }
-}
-
-/// Imperative handle to any mounted element. Allocate with
-/// [`ElementHandle::new`], bind via `View(element_ref: handle.r())` (or `Text`,
-/// `ScrollView`, …) in `render!`.
-///
-/// `Copy` (the inner `ElementRef` is an arena handle), so it can be
-/// captured by value into multiple event closures.
-///
-/// ```ignore
-/// let card = ElementHandle::new();
-/// render! { View(element_ref: card.r()) { /* … */ } }
-/// ```
-#[derive(Copy, Clone)]
-pub struct ElementHandle {
-    r: ElementRef,
-}
-
-impl ElementHandle {
-    /// Allocate a fresh, unbound element handle.
-    pub fn new() -> Self {
-        Self {
-            r: ElementRef::new(),
-        }
-    }
-
-    /// The underlying [`ElementRef`] — pass to a `element_ref:` prop to bind it
-    /// on mount (`View(element_ref: handle.r())`).
-    pub fn r(&self) -> ElementRef {
-        self.r
-    }
-}
-
-impl Default for ElementHandle {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

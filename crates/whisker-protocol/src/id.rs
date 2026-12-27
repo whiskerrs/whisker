@@ -81,6 +81,32 @@ define_id!(
     "Identifies an image or effect resource negotiated with the Host"
 );
 
+/// Set in the numbers of the props and operations of a `#[whisker::view]`, which
+/// come from its contract instead of an element schema.
+const VIEW_MEMBER: u32 = 1 << 31;
+
+macro_rules! view_members {
+    ($($name:ident),*) => {$(
+        impl $name {
+            /// The identifier of a member of a `#[whisker::view]`, below 2³¹.
+            pub const fn view_member(member: u32) -> Self {
+                Self(VIEW_MEMBER | member)
+            }
+
+            /// The member's number when this identifies one of a `#[whisker::view]`.
+            pub const fn as_view_member(self) -> Option<u32> {
+                if self.0 & VIEW_MEMBER == 0 {
+                    None
+                } else {
+                    Some(self.0 & !VIEW_MEMBER)
+                }
+            }
+        }
+    )*};
+}
+
+view_members!(PropertyId, CommandId);
+
 #[cfg(test)]
 mod tests {
     use super::*;

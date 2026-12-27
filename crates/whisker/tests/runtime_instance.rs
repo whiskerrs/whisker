@@ -2884,3 +2884,118 @@ fn posted_work_wakes_the_host_once_until_it_has_run() {
     post(&dispatcher);
     assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
 }
+
+#[whisker::view]
+struct Clip {}
+
+#[whisker::methods(Clip)]
+trait ClipSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    fn play(&self);
+}
+
+#[derive(Default)]
+struct FakeClip(RefCell<Vec<String>>);
+
+impl ClipSpec for FakeClip {
+    fn new(_: whisker::ViewContext<Clip>) -> Self {
+        Self::default()
+    }
+
+    fn set_src(&self, src: &str) {
+        self.0.borrow_mut().push(src.into());
+    }
+
+    fn play(&self) {
+        self.0.borrow_mut().push("play".into());
+    }
+}
+
+/// Refuses the second frame without applying it.
+#[derive(Default)]
+struct ForgetfulViews {
+    frames: usize,
+    views: whisker_runtime::module_object::RustViews,
+}
+
+impl FrameSink for ForgetfulViews {
+    type Error = Infallible;
+
+    fn capabilities(&self) -> RenderCapabilities {
+        RenderCapabilities::all_frame_native()
+    }
+
+    fn present(&mut self, packet: &FramePacket) -> Result<ApplyResult, Self::Error> {
+        self.frames += 1;
+        if self.frames == 2 {
+            return Ok(ApplyResult::NeedSnapshot {
+                receiver_revision: packet.header.base_revision,
+            });
+        }
+        let is_snapshot = packet.header.mode == FrameMode::Snapshot;
+        self.views.apply(&packet.operations, is_snapshot);
+        Ok(ApplyResult::Accepted {
+            revision: packet.header.target_revision,
+        })
+    }
+}
+
+#[test]
+fn a_snapshot_creates_views_again_and_keeps_the_operations_of_the_refused_frame() {
+    let surface = surface(97);
+    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let (fakes, clip) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(None)));
+    let (set_fakes, set_clip) = (fakes.clone(), clip.clone());
+    runtime
+        .mount(move || {
+            *set_fakes.borrow_mut() = Some(whisker::test::set_host::<Clip, FakeClip>());
+            let clip = ElementRef::<Clip>::new();
+            set_clip.set(Some(clip));
+            let src = signal(String::from("a"));
+            render! {
+                View(
+                    style: css!(width: px(100), height: px(100)),
+                    on_tap: move |_| {
+                        src.set("b".into());
+                        clip.play();
+                    },
+                ) {
+                    Clip(element_ref: clip, src: src)
+                }
+            }
+        })
+        .unwrap();
+    let mut views = ForgetfulViews::default();
+    let mut drive = |runtime: &mut RuntimeInstance, time: f64| {
+        runtime
+            .drive_frame(
+                time,
+                StyleEnvironment::new(200.0, 100.0, 1.0, 14.0),
+                1,
+                1,
+                &mut NoMeasurement,
+                &mut views,
+                LayoutOptions::default(),
+            )
+            .unwrap()
+            .frame
+            .presentation
+    };
+    let calls = || {
+        let alive = fakes.borrow().as_ref().unwrap().alive();
+        assert_eq!(alive.len(), 1);
+        alive[0].0.take()
+    };
+    drive(&mut runtime, 1.0);
+    assert_eq!(calls(), ["a"]);
+
+    dispatch_control_tap(&runtime, &surface, 1.5);
+    assert!(matches!(
+        drive(&mut runtime, 2.0),
+        Some(ApplyResult::NeedSnapshot { .. })
+    ));
+    assert!(calls().is_empty());
+    drive(&mut runtime, 3.0);
+    assert_eq!(calls(), ["b", "play"]);
+}
