@@ -475,7 +475,6 @@ impl SurfaceRuntime {
                 resource_events: FxHashMap::default(),
                 background_resources: BackgroundResourceManager::default(),
                 mutation_batch: None,
-                view_operations: Vec::new(),
                 list_layout_requested: false,
                 active_pointers: Vec::new(),
                 wheel_latch: None,
@@ -571,7 +570,7 @@ impl SurfaceRuntime {
     /// Puts the queued operations of Views after the props of this frame.
     pub(crate) fn send_view_operations(&self) -> Result<(), RuntimeBindingError> {
         let mut state = self.state.borrow_mut();
-        for (element, member, arguments) in std::mem::take(&mut state.view_operations) {
+        for (element, member, arguments) in crate::view::renderer::take_view_operations() {
             // The View may have left the screen since.
             let entry = state.elements.get(&element);
             let target = entry.and_then(|it| Some((it.node?, it.kind.view_command(member))));
@@ -1509,7 +1508,6 @@ struct BindingState {
     resource_events: FxHashMap<(ResourceId, u64), ResourceEvent>,
     background_resources: BackgroundResourceManager,
     mutation_batch: Option<MutationBatch>,
-    view_operations: Vec<(Element, u32, WhiskerValue)>,
     list_layout_requested: bool,
     // Down order is what `touches` exposes, so a hash map would reshuffle
     // fingers between the events of one gesture.

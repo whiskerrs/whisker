@@ -10,6 +10,7 @@ const encoder = new TextEncoder();
 let memory;
 let finish;
 let sendToRust;
+let askRust;
 // Handlers called while a method borrows bytes. Running Rust can grow its memory, which detaches
 // every array into it.
 let delayed;
@@ -61,6 +62,15 @@ class ModuleInstance {
     else object.#waiting?.push([handler, bytes]);
   }
 
+  static ask(object, handler, bytes) {
+    if (object.#waiting) throw new Error("a constructor cannot call a handler with an answer");
+    if (!object.#id) return undefined;
+    if (delayed) {
+      throw new Error("a method that borrows bytes cannot call a handler with an answer");
+    }
+    return askRust(...object.#id, handler, bytes);
+  }
+
   /** Handlers do nothing from then on. */
   static detach(object) {
     if (#id in object) object.#id = undefined;
@@ -86,6 +96,16 @@ export function notify(object, handler, write) {
   const writer = new Writer();
   write(writer);
   ModuleInstance.notify(object, handler, writer.finish());
+}
+
+/** Calls a handler with an answer. `undefined` when the Rust object is gone. */
+export function ask(object, handler, write, read) {
+  const writer = new Writer();
+  write(writer);
+  const answer = ModuleInstance.ask(object, handler, writer.finish());
+  if (answer === undefined) return undefined;
+  refreshView();
+  return read(new Reader(answer));
 }
 
 /** `run(method, call)` runs one method by its number and returns its answer. */
@@ -352,10 +372,11 @@ export function crash(error) {
 
 // A Web Worker of a module runs the same WebAssembly without this object, so it has no classes.
 globalThis.__whisker_modules = {
-  connect(from, finishCall, notifyCall) {
+  connect(from, finishCall, notifyCall, askCall) {
     memory = from;
     finish = finishCall;
     sendToRust = notifyCall;
+    askRust = askCall;
   },
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,

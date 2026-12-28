@@ -202,6 +202,70 @@ public object ModuleGlue {
     @JvmStatic
     private external fun nativeNotify(id: Long, handler: Int, arguments: ByteArray, count: Int)
 
+    // Calls with an answer only happen on the UI thread, so they share this memory.
+    private val asking = ModuleWriter()
+    private var answer = ByteArray(256)
+    private var answered = ModuleReader(answer)
+
+    /** Calls a handler with an answer by its number. `null` when the Rust object is gone. */
+    public inline fun <T : Any> ask(
+        from: ModuleInstance,
+        handler: Int,
+        write: ModuleWriter.() -> Unit,
+        read: ModuleReader.() -> T,
+    ): T? {
+        arguments().write()
+        return answer(from, handler)?.read()
+    }
+
+    /** Where the arguments for [answer] go. */
+    @PublishedApi
+    internal fun arguments(): ModuleWriter = asking.apply { restart() }
+
+    @PublishedApi
+    internal fun answer(from: ModuleInstance, handler: Int): ModuleReader? {
+        if (from.ended) return null
+        check(from.id != 0L) { "a constructor cannot call a handler with an answer" }
+        val into = answer
+        val length = asking.ask(from.id, handler, into)
+        if (length < 0) return null
+        if (length > answer.size) {
+            answer = ByteArray(length)
+            answered = ModuleReader(answer)
+        }
+        // Rust can call the Host, which can ask again and replace the array.
+        if (into !== answer) ask.copy(answer)
+        return answered.apply { offset = 0 }
+    }
+
+    internal interface Ask {
+        /** Returns the length of the answer, which is only in [answer] when it fits, or -1. */
+        fun ask(id: Long, handler: Int, arguments: ByteArray, count: Int, answer: ByteArray): Int
+
+        /** Copies the last answer to the start of [into]. */
+        fun copy(into: ByteArray)
+    }
+
+    /** Replaced in tests. */
+    internal var ask: Ask = object : Ask {
+        override fun ask(id: Long, handler: Int, arguments: ByteArray, count: Int, answer: ByteArray): Int =
+            nativeAsk(id, handler, arguments, count, answer)
+
+        override fun copy(into: ByteArray) = nativeAnswer(into)
+    }
+
+    @JvmStatic
+    private external fun nativeAsk(
+        id: Long,
+        handler: Int,
+        arguments: ByteArray,
+        count: Int,
+        answer: ByteArray,
+    ): Int
+
+    @JvmStatic
+    private external fun nativeAnswer(into: ByteArray)
+
     @JvmStatic
     public fun get(id: Long): ModuleObject {
         val slot = id.toInt()
@@ -412,6 +476,13 @@ public class ModuleWriter(capacity: Int = 256) {
     }
 
     public fun finish(): ByteArray = bytes.copyOf(length)
+
+    internal fun restart() {
+        length = 0
+    }
+
+    internal fun ask(id: Long, handler: Int, answer: ByteArray): Int =
+        ModuleGlue.ask.ask(id, handler, bytes, length, answer)
 
     internal fun send(id: Long, handler: Int): Unit = ModuleGlue.send.send(id, handler, bytes, length)
 

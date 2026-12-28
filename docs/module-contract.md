@@ -2,8 +2,9 @@
 
 > **Status: agreed design, implemented in part.** Objects with methods,
 > handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
-> Rust on every platform. Views work on every platform, without children. An
-> annotation or type that is not implemented yet is a compile error.
+> Rust on every platform. Views work on every platform, without children. Handlers
+> with an answer do not work in C++ on Windows yet. An annotation or type that is
+> not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
 > `whisker-asset`, `whisker-firebase`, `whisker-status-bar`, and
@@ -176,8 +177,8 @@ reference.
   cannot be passed again and throws on the Host.
 - **Notifications sent from the constructor are applied before `new` returns.**
   A constructor that sends the current state therefore gives the first render
-  correct values. Handlers that return an answer cannot be called at this point
-  and throw on the Host.
+  correct values. Handlers with an answer cannot be called at this point, and
+  doing so is a programming error that throws on the Host.
 - The same holds for objects passed as handler arguments or `async fn` results:
   notifications sent before delivery are applied **before the receiving code
   runs**.
@@ -407,8 +408,15 @@ The return type alone decides who waits.
   take effect in the next frame.
 - A handler with an answer can overtake notifications sent earlier. Use one kind
   where order matters.
-- If the Rust object is gone, a notification is dropped and a handler with an
-  answer throws on the Host.
+- **If the Rust object is gone, no handler runs.** A notification and a `-> Done`
+  handler do nothing. A handler that returns a value gives `null` in Kotlin, `nil`
+  in Swift, `undefined` in TypeScript, and `None` in Rust, so its type on the Host
+  is optional: `fn frame(&self) -> bool` becomes `frame(): Boolean?`. This happens
+  in ordinary use. When Rust removes a View, the platform can still ask it
+  something on the way out.
+- In a TypeScript method that takes `&[u8]`, copy the bytes before calling a
+  handler with an answer. While they are borrowed from Rust's memory, such a call
+  throws.
 
 ### Frequent notifications
 
@@ -448,13 +456,12 @@ listener, or a download that reports progress.
 - An error type is a `sealed class` that extends `Exception` in Kotlin and an
   `enum` that conforms to `Error` in Swift. A Kotlin case without values is a
   class too, so it is written `throw AudioError.Interrupted()`.
-- A handler with an answer throws `ModuleError.Detached` once its object has
-  ended.
 - **An exception from a method that does not return `Result` stops the app** with
   the original stack trace.
 - A panic in a handler reaches the error boundary around the component that created
   the object. Without a boundary it stops the app. In Android and iOS release
-  builds every panic stops the app, whether or not there is a boundary.
+  builds every panic stops the app, whether or not there is a boundary. A handler
+  with an answer that panics gives the Host the same as one whose object is gone.
 - A handler can also return `Result`. `Err` is thrown as a typed error in Kotlin
   and Swift. A notification cannot return `Result`.
 
@@ -851,7 +858,8 @@ impl Drop for Player {
 | | Kotlin, Swift, TypeScript | Rust |
 |---|---|---|
 | Call a handler | `onStatus(…)` on the base class | `handlers.on_status(…)` |
-| Handler with an answer | Returns the value. Throws when the object is gone | Returns `Result<Answer, ModuleError>`, nested if the answer is itself a `Result` |
+| Handler with an answer | Returns the value, or `null`, `nil`, or `undefined` when the object is gone | Returns `Option<Answer>`. `None` when the object is gone |
+| `-> Done` handler | Returns when Rust has finished. Does nothing when the object is gone | The same |
 | End from the Host | `end()` | `handlers.end()` |
 | Clean up | `close`, required except on Views | `Drop`. Nothing reports a missing one |
 

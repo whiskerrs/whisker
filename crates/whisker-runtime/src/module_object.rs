@@ -2,7 +2,7 @@
 //! their Host implementation. `docs/module-contract.md` is the specification.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::{Future, poll_fn};
@@ -19,11 +19,11 @@ use futures_util::FutureExt;
 use futures_util::future::{AbortHandle, AbortRegistration, Abortable};
 
 use crate::RuntimeDispatcher;
-use crate::lifetime::Execution;
+use crate::lifetime::{Execution, NestedExecution};
 use crate::reactive::error::{ErrorPhase, catch};
 use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
-use crate::runtime_context;
+use crate::runtime_context::{self, WeakRuntimeContext, current_runtime_context};
 use crate::view::{Element, run_view_member};
 use whisker_value::WhiskerValue;
 
@@ -72,6 +72,10 @@ pub struct ModuleContext<T> {
 /// It has a method for each handler, which returns at once and works from any
 /// thread. The handler runs later on the UI thread, in the order of the calls.
 /// Nothing happens once the object has ended.
+///
+/// A handler with an answer runs inside the call instead, which is only possible
+/// on the UI thread and after the constructor. The answer is `None` once the
+/// object has ended.
 pub struct Handlers<T> {
     id: Id,
     object: PhantomData<fn() -> T>,
@@ -104,6 +108,13 @@ impl<T: Module> Handlers<T> {
 
 impl<T: Handled> Handlers<T> {
     #[doc(hidden)]
+    pub fn __ask<R>(&self, handler: impl FnOnce(T) -> Option<R>) -> Option<R> {
+        ask(self.id, |receiver| {
+            handler(*receiver.object().downcast_ref().expect("its type"))
+        })
+    }
+
+    #[doc(hidden)]
     pub fn __notify(&self, handler: impl FnOnce(T) + Send + 'static) {
         notify(
             self.id,
@@ -121,6 +132,20 @@ impl<T: Handled> Deref for Handlers<T> {
         T::calls(self)
     }
 }
+
+/// What a handler returns when it has no answer but the Host waits until it has finished.
+///
+/// ```ignore
+/// #[whisker::handlers]
+/// impl Canvas {
+///     fn destroyed(&self) -> Done {
+///         self.release_surface();
+///         Done
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Done;
 
 /// Identifies one object. Never reused within a process.
 #[doc(hidden)]
@@ -187,7 +212,8 @@ pub trait Handled: Copy + 'static {
     type Calls: ?Sized;
 
     fn calls(handlers: &Handlers<Self>) -> &Self::Calls;
-    fn receive(self, handler: u32, reader: &mut Reader<'_>);
+    /// Writes the answer, if the handler has one. Returns whether the handler ran to its end.
+    fn receive(self, handler: u32, reader: &mut Reader<'_>, answer: &mut Vec<u8>) -> bool;
 
     /// What a View written in C++ can call. Empty without C++ sources.
     const EVENTS: &'static [ViewEvent<Self>] = &[];
@@ -205,9 +231,11 @@ pub struct ViewEvent<T: 'static> {
 #[doc(hidden)]
 pub struct HandlerTable<T: 'static> {
     check: u64,
-    receive: fn(T, u32, &mut Reader<'_>),
+    receive: Receive<T>,
     pub events: &'static [ViewEvent<T>],
 }
+
+type Receive<T> = fn(T, u32, &mut Reader<'_>, &mut Vec<u8>) -> bool;
 
 /// `Probe::<T>::HANDLERS` is the table when `T` is [`Handled`], and `None` from [`NotHandled`]
 /// otherwise, because the compiler prefers the inherent constant.
@@ -360,6 +388,8 @@ struct Live {
     receiver: Option<Rc<dyn Receiver>>,
     /// The Owner of the fields, which outlive the object.
     fields: Option<Owner>,
+    /// Where handlers with an answer run, because the Host calls them from outside.
+    context: WeakRuntimeContext,
 }
 
 /// An object that has ended while notifications sent before that wait.
@@ -553,6 +583,7 @@ pub fn create<T: Object + Module>(
             owner,
             receiver,
             fields: Owner::current(),
+            context: current_runtime_context().expect("`runtime_dispatcher` was there"),
         });
     });
     pending.committed = true;
@@ -561,20 +592,20 @@ pub fn create<T: Object + Module>(
     Ok(object)
 }
 
-/// The Rust object that notifications of one Host object reach.
+/// The Rust object that the handlers of one Host object reach.
 trait Receiver {
-    fn receive(&self, handler: u32, reader: &mut Reader<'_>);
+    fn receive(&self, handler: u32, reader: &mut Reader<'_>, answer: &mut Vec<u8>) -> bool;
     fn object(&self) -> &dyn Any;
 }
 
 struct Receiving<T> {
     object: T,
-    receive: fn(T, u32, &mut Reader<'_>),
+    receive: Receive<T>,
 }
 
 impl<T: Copy + 'static> Receiver for Receiving<T> {
-    fn receive(&self, handler: u32, reader: &mut Reader<'_>) {
-        (self.receive)(self.object, handler, reader);
+    fn receive(&self, handler: u32, reader: &mut Reader<'_>, answer: &mut Vec<u8>) -> bool {
+        (self.receive)(self.object, handler, reader, answer)
     }
 
     fn object(&self) -> &dyn Any {
@@ -598,7 +629,7 @@ impl Notification {
     fn apply(self, receiver: &dyn Receiver) {
         match self {
             Self::Packed { handler, arguments } => {
-                receiver.receive(handler, &mut Reader(&arguments));
+                receiver.receive(handler, &mut Reader(&arguments), &mut Vec::new());
             }
             Self::Rust(call) => call(receiver),
             Self::End => {}
@@ -730,6 +761,60 @@ fn deliver(id: Id, notification: Notification) {
             None => run(),
         }
     });
+}
+
+thread_local! {
+    /// The answer of the last call of [`ask_packed`], which keeps the memory for the next one.
+    static ANSWER: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Runs a handler with an answer and gives `read` the packed answer. `None` once the object has
+/// ended.
+#[doc(hidden)]
+pub fn ask_packed<R>(
+    id: i64,
+    handler: u32,
+    arguments: &[u8],
+    read: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
+    // The handler can call the Host, which can ask again.
+    let mut answer = ANSWER.take();
+    answer.clear();
+    let answered = ask(Id(id), |receiver| {
+        receiver
+            .receive(handler, &mut Reader(arguments), &mut answer)
+            .then_some(())
+    });
+    let read = answered.map(|()| read(&answer));
+    ANSWER.set(answer);
+    read
+}
+
+/// Runs a handler with an answer, also while Rust waits for the Host.
+fn ask<R>(id: Id, handler: impl FnOnce(&dyn Receiver) -> Option<R>) -> Option<R> {
+    if matches!(
+        routes().get(&id)?,
+        Route::Ending(_) | Route::Connecting { ended: true, .. }
+    ) {
+        return None;
+    }
+    let live = OBJECTS.with_borrow(|objects| {
+        let live = objects.get(id)?;
+        Some((live.receiver.clone()?, live.owner, live.context.clone()))
+    });
+    let (receiver, owner, context) = live.expect(
+        "a handler with an answer is only called on the UI thread and after the constructor",
+    );
+    let run = || {
+        if !owner.is_alive() {
+            return None;
+        }
+        let _execution = NestedExecution::enter();
+        catch(Some(owner), ErrorPhase::Callback, || {
+            owner.with(|| untrack(|| handler(&*receiver)))
+        })?
+    };
+    context.enter(run)?
 }
 
 fn forget(id: Id) {

@@ -172,12 +172,36 @@ impl Execution {
 }
 impl Drop for Execution {
     fn drop(&mut self) {
-        let ready = with_runtime(|rt| {
-            rt.execution_depth -= 1;
-            rt.execution_depth == 0
-        });
-        if ready {
+        if leave_execution() {
             Owner::drain_disposals();
+        }
+    }
+}
+
+/// Returns whether it was the outermost one.
+fn leave_execution() -> bool {
+    with_runtime(|rt| {
+        rt.execution_depth -= 1;
+        rt.execution_depth == 0
+    })
+}
+
+/// An [`Execution`] that can start while the scene is being presented. It leaves the disposals to
+/// the next frame, because they change the scene.
+pub(crate) struct NestedExecution;
+
+impl NestedExecution {
+    pub(crate) fn enter() -> Self {
+        std::mem::forget(Execution::enter());
+        Self
+    }
+}
+
+impl Drop for NestedExecution {
+    fn drop(&mut self) {
+        let has_disposals = leave_execution() && with_runtime(|rt| !rt.disposing.is_empty());
+        if has_disposals && let Some(dispatcher) = crate::runtime_dispatcher() {
+            dispatcher.post(Owner::drain_disposals);
         }
     }
 }

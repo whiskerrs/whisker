@@ -19,13 +19,15 @@ private final class Clip: ModuleView, ModuleViewMethods {
 
     func moved() { ModuleGlue.notify(self, 1) { $0.i32(7) } }
 
+    func frame() -> Bool? { ModuleGlue.ask(self, 2) { _ in } read: { $0.bool() } }
+
     func propsApplied() {
         Self.calls.append("applied")
         moved()
     }
 
     func close() {
-        Self.calls.append("close")
+        Self.calls.append("close \(String(describing: frame()))")
         moved()
     }
 }
@@ -36,6 +38,7 @@ final class ModuleGlueTests: XCTestCase {
     private static let lock = NSLock()
     private static var sent: [String] = []
     private static var created: Counted?
+    private static var answer: [UInt8] = []
     private var found = WhiskerMobileModuleClass()
 
     override func setUp() {
@@ -107,6 +110,18 @@ final class ModuleGlueTests: XCTestCase {
                 let line = bytes.isEmpty ? "" : "\(bytes.loadUnaligned(as: Int32.self))"
                 Self.sent.append("\(id) \(handler) \(line)")
             }
+        }, ask: { _, handler, data, count, answered in
+            let given = UnsafeRawBufferPointer(start: data, count: count)
+            let end = 4 + Int(given.loadUnaligned(as: Int32.self))
+            let times = Int(given.loadUnaligned(fromByteOffset: end, as: Int32.self))
+            let text = String(decoding: given[4..<end], as: UTF8.self)
+            // Rust calls the Host, which asks again.
+            if times == 3 { XCTAssertEqual(Self.repeated("é", 2), "éé") }
+            if handler == 1 { return nil }
+            let answer = Array(String(repeating: text, count: times).utf8)
+            Self.answer = withUnsafeBytes(of: Int32(answer.count)) { Array($0) } + answer
+            answered?.pointee = Self.answer.count
+            return Self.answer.withUnsafeBufferPointer(\.baseAddress)
         })
         Self.lock.withLock { Self.sent = [] }
         Self.created = nil
@@ -159,6 +174,23 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(Counted.closes, 0, "Rust closes it")
         _ = call(1, id)
         XCTAssertEqual(Counted.closes, 1)
+    }
+
+    private static func repeated(_ text: String, _ times: Int32, handler: UInt32 = 0) -> String? {
+        ModuleGlue.ask(created!, handler) {
+            $0.text(text)
+            $0.i32(times)
+        } read: { $0.text() }
+    }
+
+    func testAnAnswerIsReadWhenTheCallReturns() {
+        let id = Int64(1) << 32 | 14
+        _ = call(0, id)
+        XCTAssertEqual(Self.repeated("a", 3), "aaa")
+        XCTAssertEqual(Self.repeated("é", 500), String(repeating: "é", count: 500))
+        XCTAssertEqual(Self.repeated("a", 0), "")
+        XCTAssertNil(Self.repeated("a", 1, handler: 1))
+        _ = call(1, id)
     }
 
     func testNumbersUseTheLayoutRustReads() {
@@ -242,7 +274,7 @@ final class ModuleGlueTests: XCTestCase {
             Array("test:Label".utf8).withUnsafeBufferPointer {
                 XCTAssertTrue(resolve($0.baseAddress, $0.count, &found))
             }
-        }, finish: { _, _, _, _, _, _ in }, notify: { _, _, _, _ in })
+        }, finish: { _, _, _, _, _, _ in }, notify: { _, _, _, _ in }, ask: { _, _, _, _, _ in nil })
         func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
         var payload = bytes(Int32(found.view)) + bytes(2.0) + bytes(UInt32(2)) + Data("é".utf8)
         payload += bytes(Int64(0x80ff_0102)) + bytes(Int32(700)) + [1] + bytes(1.5)
@@ -307,6 +339,9 @@ final class ModuleGlueTests: XCTestCase {
             let bytes = UnsafeRawBufferPointer(start: data, count: count)
             let line = "\(id) \(handler) \(bytes.loadUnaligned(as: Int32.self))"
             Self.lock.withLock { Self.sent.append(line) }
+        }, ask: { _, _, _, _, _ in
+            XCTFail("a closed View asks nothing")
+            return nil
         })
 
         var placed: [UInt64: ModuleView & ModuleViewMethods] = [:]
@@ -362,9 +397,9 @@ final class ModuleGlueTests: XCTestCase {
         Self.finished = []
         ModuleGlue.closeView(placed[9]!)
         XCTAssertEqual(Self.finished, ["3 true [1]"])
-        XCTAssertFalse(Clip.calls.contains("close"))
-        await waitFor(1, "close")
-        XCTAssertEqual(Clip.calls.suffix(2), ["stopped", "close"])
+        XCTAssertFalse(Clip.calls.contains("close nil"))
+        await waitFor(1, "close nil")
+        XCTAssertEqual(Clip.calls.suffix(2), ["stopped", "close nil"])
         XCTAssertEqual(heard(id).count, 2, "a closed View is not heard")
     }
 }

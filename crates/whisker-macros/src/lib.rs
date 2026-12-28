@@ -570,6 +570,22 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
 
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask(
+            object: i64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            answered: *mut usize,
+        ) -> *const u8 {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module(
+                    object, handler, arguments, count, answered,
+                )
+            }
+        }
+
         // Anchor symbol the vendored subsecond fork uses to compute
         // the ASLR slide between this dylib's static layout and its
         // runtime load address. Both the host dylib and every patch

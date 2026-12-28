@@ -8,6 +8,7 @@ use whisker_runtime::ElementTag;
 use whisker_runtime::event::BindType;
 use whisker_runtime::module::{ModuleSubscription, PlatformModule};
 use whisker_runtime::module_object::{self, Argument, Id, Object};
+use whisker_runtime::reactive::{Owner, RwSignal, effect};
 use whisker_runtime::task::spawn_local;
 use whisker_runtime::view::{append_child, create_element, set_attribute, set_event_listener};
 
@@ -167,9 +168,21 @@ impl module_object::Handled for Slow {
         &()
     }
 
-    fn receive(self, handler: u32, reader: &mut module_object::Reader<'_>) {
+    fn receive(
+        self,
+        handler: u32,
+        reader: &mut module_object::Reader<'_>,
+        answer: &mut Vec<u8>,
+    ) -> bool {
         use module_object::Field;
         log(format!("handler {handler} {}", i32::read(reader)));
+        if handler == 1 {
+            // Removes an element from the tree that the running frame came from.
+            SECTION.with(|section| section.get().unwrap().dispose());
+            CHANGED.with(|changed| changed.get().unwrap().set(true));
+            "yes".to_owned().write(answer);
+        }
+        true
     }
 }
 
@@ -188,7 +201,29 @@ const LOAD: u32 = 3;
 
 thread_local!(static SLOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) });
 
-/// Calls the only handler of the `Slow` object that was created last.
+thread_local! {
+    static SECTION: Cell<Option<Owner>> = const { Cell::new(None) };
+    static CHANGED: Cell<Option<RwSignal<bool>>> = const { Cell::new(None) };
+}
+
+/// Calls the handler with an answer of the `Slow` object that was created last.
+fn ask(line: i32) -> Option<Vec<u8>> {
+    let arguments = line.to_le_bytes();
+    let mut length = 0;
+    // SAFETY: the arguments outlive the call, and the answer is valid until the next one.
+    unsafe {
+        let answer = crate::ffi_object::ask_module(
+            SLOW.get(),
+            1,
+            arguments.as_ptr(),
+            arguments.len(),
+            &mut length,
+        );
+        (!answer.is_null()).then(|| std::slice::from_raw_parts(answer, length).to_vec())
+    }
+}
+
+/// Calls the notification handler of the `Slow` object that was created last.
 fn notify(line: i32) {
     let arguments = line.to_le_bytes();
     // SAFETY: the arguments outlive the call.
@@ -273,6 +308,21 @@ fn application() -> Element {
     set_attribute(raw, "text", "hello");
     append_child(text, raw);
     append_child(root, text);
+    let section = Owner::new(Owner::current());
+    let element = section.with(|| {
+        let element = create_element(ElementTag::View);
+        whisker_runtime::reactive::on_cleanup(|| log("section cleanup"));
+        element
+    });
+    append_child(root, element);
+    SECTION.set(Some(section));
+    let changed = RwSignal::new(false);
+    CHANGED.set(Some(changed));
+    effect(move || {
+        if changed.get() {
+            log("effect");
+        }
+    });
     let subscription = PlatformModule::named("demo").on_event("event", |_| log("module event"));
     DEMO.set(Some(subscription));
     whisker_runtime::reactive::on_cleanup(|| log("cleanup"));
@@ -632,7 +682,8 @@ fn async_calls_can_finish_after_the_end() {
             // SAFETY: the handle is live until the nested call.
             unsafe { tick(handle, 17.0, 60.0, 100.0, 1.0) };
         }
-        let log = take_log();
+        let mut log = take_log();
+        log.retain(|line| line != "section cleanup");
         let expected: &[&str] = match point {
             During::Method => &["destroyed", "returned to Rust", "handler done", "cleanup"],
             _ => &["destroyed", "returned to Rust", "cleanup"],
@@ -666,4 +717,32 @@ fn a_blocked_frame_names_the_method_once_per_call() {
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert!(messages[0].contains("`demo.block`"), "{messages:?}");
     finish(handle);
+}
+
+#[test]
+fn a_handler_with_an_answer_runs_at_once_during_every_callback() {
+    for point in POINTS {
+        let handle = mount();
+        start_loading(handle);
+        during(point, |_| {
+            assert_eq!(ask(5).as_deref(), Some(&b"\x03\0\0\0yes"[..]));
+        });
+        if point == During::Method {
+            send(handle, "call");
+        } else {
+            // SAFETY: the handle is live.
+            unsafe { tick(handle, 17.0, 60.0, 100.0, 1.0) };
+        }
+        let requested = LOG.with_borrow(|log| log.contains(&"request frame".to_owned()));
+        assert!(requested, "{point:?}");
+        draw(handle);
+        let log = take_log();
+        let at = |line: &str| log.iter().position(|logged| logged == line);
+        let returned = at("returned to Rust");
+        assert!(at("handler 1 5") < returned, "{point:?}: {log:?}");
+        assert!(at("section cleanup").is_some(), "{point:?}: {log:?}");
+        assert!(at("effect") > returned, "{point:?}: {log:?}");
+        finish(handle);
+        assert_eq!(ask(6), None);
+    }
 }

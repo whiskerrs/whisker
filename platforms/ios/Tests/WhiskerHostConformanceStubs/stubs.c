@@ -167,3 +167,13 @@ void whisker_module_notify(int64_t object, uint32_t handler, const uint8_t *argu
   (void)arguments;
   (void)count;
 }
+
+const uint8_t *whisker_module_ask(int64_t object, uint32_t handler, const uint8_t *arguments,
+                                  size_t count, size_t *answered) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  *answered = 0;
+  return NULL;
+}

@@ -16,6 +16,7 @@ use super::{
     Returned, Route, RustMeasure, Target, detach_calls, implementation, routes, run_body, target,
 };
 use crate::reactive::{Owner, on_cleanup};
+use crate::runtime_context::current_runtime_context;
 use crate::view::{Element, run_view_member};
 
 /// What a Rust implementation of a View receives when Whisker creates it.
@@ -265,6 +266,7 @@ pub fn attach_view<T: Object>(view: T, class: ViewClass) -> (Id, WhiskerValue) {
             owner,
             receiver,
             fields: None,
+            context: current_runtime_context().expect("a View is only built inside a runtime"),
         });
     });
     owner.with(|| on_cleanup(move || detach_view(id)));

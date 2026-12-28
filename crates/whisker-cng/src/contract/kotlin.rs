@@ -204,12 +204,34 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
             .iter()
             .map(|(argument, ty)| format!("{}: {}", member(argument), kotlin_type(ty)))
             .collect();
-        writeln!(
-            out,
-            "\n    protected fun {}({}) {{",
-            member(&handler.name),
-            arguments.join(", ")
-        )?;
+        let parameters = arguments.join(", ");
+        let handler_name = member(&handler.name);
+        if handler.answer != Answer::Notification {
+            let writes: Vec<_> = handler
+                .arguments
+                .iter()
+                .map(|(argument, ty)| write_value(&member(argument), ty))
+                .collect();
+            let writes = match &writes[..] {
+                [] => "{}".to_owned(),
+                writes => format!("{{ {} }}", writes.join("; ")),
+            };
+            let ask = format!("ModuleGlue.ask(this, {number}, {writes})");
+            match &handler.answer {
+                Answer::Value(ty) => writeln!(
+                    out,
+                    "\n    /** `null` when the Rust object is gone. */\n    protected fun {handler_name}({parameters}): {}? =\n        {ask} {{ {} }}",
+                    kotlin_type(ty),
+                    read_value("", ty)
+                )?,
+                _ => writeln!(
+                    out,
+                    "\n    /** Returns when Rust has finished. */\n    protected fun {handler_name}({parameters}) {{\n        {ask} {{}}\n    }}"
+                )?,
+            }
+            continue;
+        }
+        writeln!(out, "\n    protected fun {handler_name}({parameters}) {{")?;
         let capacity: usize = handler
             .arguments
             .iter()
@@ -604,6 +626,10 @@ mod tests {
             "\n/** The `companion object` needs `fun measure(content: Mark, color: Int, fontWeight: Int, fontStyle: FontStyle, lineHeight: Double?, space: MeasureSpace): Size`. */\npublic abstract class ClipSpec",
             "    override fun measure(arguments: ModuleReader, space: MeasureSpace): Size =\n        Clip.measure(arguments.readMark(), arguments.integer().toInt(), arguments.position(), arguments.readFontStyle(), arguments.optional { it.number() }, space)\n",
             "public enum class TextAlign { Left, Right, Center, Start, End }\n",
+            "    protected fun frame(time: Double): Boolean? =\n        ModuleGlue.ask(this, 1, { f64(time) }) { bool() }\n",
+            "    protected fun placed(by: Fit?): Rect? =\n        ModuleGlue.ask(this, 2, { optional(by) { put(it) } }) { readRect() }\n",
+            "    protected fun destroyed() {\n        ModuleGlue.ask(this, 3, {}) {}\n    }\n",
+            "private fun ModuleReader.readRect(): Rect = Rect(\n    f32(),\n    position(),\n)\n",
             "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",
         ] {

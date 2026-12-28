@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, DataKind, Handler, Handlers, Measure, Method, Methods, Type, camel_case,
-    case_name,
+    self as syntax, Answer, Data, DataKind, Handler, Handlers, Measure, Method, Methods, Type,
+    camel_case, case_name,
 };
 
 mod kotlin;
@@ -57,7 +57,7 @@ impl Contract {
         self.objects.iter().any(|it| it.methods.measure.is_some())
     }
 
-    /// The data inside packed arguments, which the Host has to read.
+    /// The data inside packed arguments and answers, which the Host has to read.
     fn read_data(&self) -> impl Iterator<Item = &Data> {
         let methods = self.objects.iter().map(|object| &object.methods);
         let methods =
@@ -72,6 +72,11 @@ impl Contract {
             .iter()
             .filter_map(|it| it.methods.measure.as_ref());
         waiting.extend(measures.flat_map(measured).map(|(_, ty)| ty));
+        let handlers = self.objects.iter().flat_map(Object::handlers);
+        waiting.extend(handlers.filter_map(|(_, handler)| match &handler.answer {
+            Answer::Value(ty) => Some(ty),
+            _ => None,
+        }));
         let mut names = std::collections::BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             match ty {
@@ -526,7 +531,13 @@ mod tests {
                     space: MeasureSpace,
                 ) -> Size;
             }
-            #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
+            #[whisker::handlers] impl Clip {
+                fn ended(&self, at: f64) {}
+                fn frame(&self, time: f64) -> bool { true }
+                fn placed(&self, by: Option<Fit>) -> Rect { todo!() }
+                fn destroyed(&self) -> Done { Done }
+            }
+            #[whisker::data] struct Rect { left: f32, layer: i32 }
             #[whisker::data] enum Fit { Cover, Contain }
             #[whisker::data] struct Mark { at: i32, sub_title: Option<String>, fit: Fit }
         ";

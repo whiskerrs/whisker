@@ -975,6 +975,17 @@ extern void whisker_module_notify(int64_t object,
                                   const uint8_t *arguments,
                                   size_t count);
 
+/**
+ * Calls a handler with an answer and returns after it, on the UI thread. The result is the
+ * packed answer, whose length goes to `answered`, or null when the object is gone. It is
+ * valid until the next call. `arguments` holds `count` packed bytes and is borrowed.
+ */
+extern const uint8_t *whisker_module_ask(int64_t object,
+                                         uint32_t handler,
+                                         const uint8_t *arguments,
+                                         size_t count,
+                                         size_t *answered);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

@@ -235,6 +235,34 @@ static void JNICALL notify(JNIEnv* env, jclass glue, jlong object, jint handler,
     if (bytes != stack) free(bytes);
 }
 
+// The last answer, which `nativeAnswer` copies when it did not fit. Only used on the UI thread.
+static const uint8_t* g_answer;
+static size_t g_answer_length;
+
+static jint JNICALL ask(JNIEnv* env, jclass glue, jlong object, jint handler, jbyteArray arguments,
+                        jint count, jbyteArray answer) {
+    (void)glue;
+    uint8_t stack[STACK_UNITS];
+    uint8_t* bytes = count <= STACK_UNITS ? stack : malloc((size_t)count);
+    if (bytes == NULL) abort();
+    (*env)->GetByteArrayRegion(env, arguments, 0, count, (jbyte*)bytes);
+    size_t length = 0;
+    const uint8_t* answered = whisker_module_ask(object, (uint32_t)handler, bytes, (size_t)count, &length);
+    if (bytes != stack) free(bytes);
+    if (answered == NULL) return -1;
+    g_answer = answered;
+    g_answer_length = length;
+    if ((jsize)length <= (*env)->GetArrayLength(env, answer)) {
+        (*env)->SetByteArrayRegion(env, answer, 0, (jsize)length, (const jbyte*)answered);
+    }
+    return (jint)length;
+}
+
+static void JNICALL copy_answer(JNIEnv* env, jclass glue, jbyteArray into) {
+    (void)glue;
+    (*env)->SetByteArrayRegion(env, into, 0, (jsize)g_answer_length, (const jbyte*)g_answer);
+}
+
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     g_vm = vm;
     jclass glue = (*env)->FindClass(env, "rs/whisker/module/ModuleGlue");
@@ -252,8 +280,10 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     static const JNINativeMethod natives[] = {
         {"nativeFinish", "(JZJLjava/lang/Object;)V", (void*)finish},
         {"nativeNotify", "(JI[BI)V", (void*)notify},
+        {"nativeAsk", "(JI[BI[B)I", (void*)ask},
+        {"nativeAnswer", "([B)V", (void*)copy_answer},
     };
-    if ((*env)->RegisterNatives(env, g_glue, natives, 2) != JNI_OK) return false;
+    if ((*env)->RegisterNatives(env, g_glue, natives, sizeof natives / sizeof *natives) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
     g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");
