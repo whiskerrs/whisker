@@ -525,7 +525,7 @@ impl DynRenderer for SurfaceRuntime {
 
     fn run_view_member(&self, handle: Element, member: u32, value: WhiskerValue) -> bool {
         let waiting = &mut self.state.borrow_mut().view_operations;
-        waiting.push((handle, CommandId::view_member(member), value));
+        waiting.push((handle, member, value));
         waiting.len() == 1
     }
 

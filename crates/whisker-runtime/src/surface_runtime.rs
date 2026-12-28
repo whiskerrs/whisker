@@ -54,6 +54,8 @@ mod frame_applied_tests;
 
 #[cfg(test)]
 mod leaf_style_tests;
+#[cfg(test)]
+mod view_operation_tests;
 
 const MAX_LIST_LAYOUT_PASSES: usize = 4;
 
@@ -569,9 +571,11 @@ impl SurfaceRuntime {
     /// Puts the queued operations of Views after the props of this frame.
     pub(crate) fn send_view_operations(&self) -> Result<(), RuntimeBindingError> {
         let mut state = self.state.borrow_mut();
-        for (element, command, arguments) in std::mem::take(&mut state.view_operations) {
+        for (element, member, arguments) in std::mem::take(&mut state.view_operations) {
             // The View may have left the screen since.
-            if let Some(node) = state.elements.get(&element).and_then(|entry| entry.node) {
+            let entry = state.elements.get(&element);
+            let target = entry.and_then(|it| Some((it.node?, it.kind.view_command(member))));
+            if let Some((node, command)) = target {
                 state.surface.invoke_command(node, command, arguments)?;
             }
         }
@@ -1388,6 +1392,14 @@ impl BoundElementKind {
             declared.is_some(),
         )
     }
+
+    /// The command that carries an operation of a View.
+    fn view_command(&self, member: u32) -> CommandId {
+        let registration = self.registration();
+        CommandId::new(member)
+            .filter(|id| registration.is_some_and(|it| it.command(*id).is_some()))
+            .unwrap_or(CommandId::view_member(member))
+    }
 }
 
 impl BoundElement {
@@ -1497,7 +1509,7 @@ struct BindingState {
     resource_events: FxHashMap<(ResourceId, u64), ResourceEvent>,
     background_resources: BackgroundResourceManager,
     mutation_batch: Option<MutationBatch>,
-    view_operations: Vec<(Element, CommandId, WhiskerValue)>,
+    view_operations: Vec<(Element, u32, WhiskerValue)>,
     list_layout_requested: bool,
     // Down order is what `touches` exposes, so a hash map would reshuffle
     // fingers between the events of one gesture.

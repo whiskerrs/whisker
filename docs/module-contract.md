@@ -532,6 +532,68 @@ render! {
 - The Host cannot tell whether anyone listens to an event. For a frequent event,
   use a prop that says whether it is needed.
 
+### Styles the View applies itself
+
+A View that draws text needs the text style that the app wrote or a parent
+passes on. `#[prop(style)]` receives one item of it:
+
+```rust
+#[prop(style)]
+fn set_color(&self, color: Color);
+#[prop(style)]
+fn set_font_size(&self, size: f64);
+```
+
+- The name after `set_` is the one the app writes in `style:`. Another name is a
+  compile error.
+- The value is the computed one, so lengths are in logical pixels. It arrives
+  before the first `props_applied` and whenever it changes.
+- An app passes it in `style:`, not as a prop of `render!`.
+
+| Item | Type |
+|---|---|
+| `color` | `Color` |
+| `font_family` | `Option<&str>`. `None` is the platform's font |
+| `font_size`, `letter_spacing` | `f64` |
+| `font_weight` | `i32`, such as 400 |
+| `font_style` | `FontStyle` |
+| `line_height` | `Option<f64>`. `None` is the font's own height |
+| `text_align` | `TextAlign` |
+| `direction` | `Direction` |
+
+Items that decide size and position stay with Whisker's layout and cannot be
+received.
+
+### Measurement
+
+Layout asks a View with `#[measure]` for the size of its content when the app
+does not fix it.
+
+```rust
+#[whisker::data]
+#[derive(Clone)]
+pub struct Badge { text: String, icon: bool }
+
+#[measure]
+fn measure(
+    content: Badge,
+    #[prop(style)] font_size: f64,
+    space: MeasureSpace,
+) -> Size;
+```
+
+- **It takes no `&self`,** because layout needs the size before the View exists.
+  It is `static` in Swift and TypeScript and in the `companion object` in Kotlin.
+- The first argument is what the size depends on. The app passes it to `render!`
+  under that name, like a required prop, and it accepts a signal. It can be left
+  out. The View itself does not receive it.
+- Styles are the same as for `#[prop(style)]`.
+- `MeasureSpace` has `max_width`, which is `None` without a limit and `0` when
+  layout asks for the narrowest width, and `scale_factor`.
+- Whisker applies a width or height that is already known and limits the answer
+  to the space there is. The function only answers what the content needs.
+- It runs again only when an argument, the style, or the space changes.
+
 ### References
 
 - **Only `render!` (that is, `build()`) creates the Host object.**
@@ -563,6 +625,8 @@ render! {
   pages are alive, so give each page its own reference.
 - There are no per-component types such as `VideoRef`. An untyped `ElementRef`
   can point at any element, and `ElementRef<Video>` converts to it.
+- A reference can also point at a component. See
+  [Components with operations](#components-with-operations).
 - `bound()` tells whether the element is on screen, as a signal. An untyped
   reference also has `element`, `is_bound`, and `command`. A typed one leaves
   those names to the View.
@@ -595,6 +659,29 @@ Video::builder().src("a.mp4").looping(true).on_ended(f).build()
 - `element_ref` can appear in any order, because events are connected in
   `build()`.
 - A prop or event whose name matches a common one is a build error.
+
+### Components with operations
+
+A component can have operations of its own. Its author writes the struct, which
+holds the references inside the component, and the component takes an
+`element_ref` of that type:
+
+```rust
+#[derive(Clone, Copy, Default)]
+pub struct Field { view: ElementRef<FieldView> }
+
+impl Field {
+    pub fn focus(&self) { self.view.focus(); }
+}
+
+#[component]
+pub fn field(#[prop(default = ElementRef::new())] element_ref: ElementRef<Field>) -> Element {
+    render! { FieldView(element_ref: element_ref.view) }
+}
+```
+
+An app uses `ElementRef::<Field>::new()` in the same way as for a View, and only
+sees what the `impl` makes public.
 
 ### `async fn` on a View
 
@@ -801,6 +888,13 @@ impl Drop for Player {
 
 Whisker sets the size and position. `propsApplied()` and `close()` are optional.
 
+On Windows a View is a C++ class. It receives props and operations by name through
+`ViewBuilder::Prop` and `ViewBuilder::Command`, where `set_font_size` is
+`"font-size"` and `seek_to` is `"seek-to"`. An operation with several arguments gets
+an array. `ViewBuilder::Measurement` answers `#[measure]` and gets a map with
+`"scale-factor"`, the content, and the styles. Such a crate cannot have an `async`
+operation on a View.
+
 On a platform without an implementation, a View is an empty box, and Whisker logs
 a warning once for each type. Its operations do nothing.
 
@@ -900,6 +994,8 @@ async fn shows_the_position() {
 | `enum` without values, `Mode::Short` | `enum class`, `Mode.Short` | `enum`, `.short` | Union of strings, `"short"` |
 | `enum` with values | `sealed interface` | `enum` with associated values | Union discriminated by `type` |
 | Object (`Player`) | The author's class | Same | Same |
+| `Color` (`#[prop(style)]`) | `Int`, ARGB | `UIColor` / `NSColor` | `string`, `#rrggbbaa` |
+| `MeasureSpace`, `Size` (`#[measure]`) | Same names, `Double` | `MeasureSpace`, `CGSize` | Same names, `number` |
 | `WhiskerValue` | Same name | Same name | Same name |
 
 - **`i64` is `bigint` in TypeScript,** because `number` is not exact beyond 2⁵³.
@@ -1557,22 +1653,6 @@ These are build errors:
 | A method outside a View that takes `ElementRef` and is not `async` | It has to wait for the screen update |
 | An `async fn` that takes `ElementRef` without returning `Result` | The target may not be on screen |
 | A prop of type `ElementRef` without `Option` | The Host could not learn that the target is gone |
-
-## Measurement and text style
-
-| Annotation | Meaning |
-|---|---|
-| `#[whisker::view(text_style)]` | The View receives the inherited text style through `set_text_style` |
-| `#[measure(with = function)]` | The Host answers with a size that depends on the content. The data it receives is a typed `struct` |
-
-```rust
-#[measure(with = input_measure)]
-fn measure(content: InputMeasure, space: MeasureSpace) -> Size;
-```
-
-Measurement can happen before the View exists, so it takes no `&self`. When the
-content's size changes on the Host, `ViewContext.invalidateSize()` requests a new
-measurement.
 
 ## `NativeSurface`
 

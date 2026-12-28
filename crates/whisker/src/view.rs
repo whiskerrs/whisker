@@ -18,8 +18,8 @@ use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_N
 
 use crate::css::{Color, Direction, FontStyle, TextAlign};
 use crate::{
-    ChildPolicy, ElementEventSchema, ElementMeasurement, ElementPropertySchema, ElementRef,
-    ElementSchema, ElementValueKind, EventId, PropertyId,
+    ChildPolicy, CommandId, ElementCommandSchema, ElementEventSchema, ElementMeasurement,
+    ElementPropertySchema, ElementRef, ElementSchema, ElementValueKind, EventId, PropertyId,
 };
 
 /// Implemented by `#[whisker::view]`.
@@ -48,16 +48,23 @@ pub trait Declared: View + Object {
     const STYLES: ViewStyles;
     /// `None` when the size of the content does not matter to layout.
     const MEASURED: Option<Measured>;
-    /// The props of an implementation in C++, which only Windows can have.
-    const CPP_PROPS: Option<&'static [CppProp]> = None;
+    /// For an implementation in C++, which only Windows can have.
+    const CPP: Option<CppMembers> = None;
 }
 
-/// The number, the name, and the type of a prop.
-pub type CppProp = (u32, &'static str, ElementValueKind);
+/// What a View in C++ registers handlers for.
+#[derive(Clone, Copy, Default)]
+pub struct CppMembers {
+    pub props: &'static [CppMember],
+    pub operations: &'static [CppMember],
+}
+
+/// The number, the name, and the type of what it receives.
+pub type CppMember = (u32, &'static str, ElementValueKind);
 
 /// The element that the Windows Host creates for `T`.
 pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
-    let props = T::CPP_PROPS.unwrap_or_default().iter();
+    let members = T::CPP.unwrap_or_default();
     ElementProviderMetadata::named(ElementSchema {
         name: T::NAME.to_owned(),
         child_policy: ChildPolicy::None,
@@ -66,9 +73,11 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
             None => ElementMeasurement::None,
         },
         text_style: false,
-        properties: props
+        properties: members
+            .props
+            .iter()
             .map(|&(member, name, value)| ElementPropertySchema {
-                property: PropertyId::new(member).expect("props are numbered from FIRST_METHOD"),
+                property: PropertyId::new(member).expect("members are numbered from FIRST_METHOD"),
                 name: name.to_owned(),
                 value,
             })
@@ -82,7 +91,15 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
                 detail: None,
             })
             .collect(),
-        commands: Vec::new(),
+        commands: members
+            .operations
+            .iter()
+            .map(|&(member, name, arguments)| ElementCommandSchema {
+                command: CommandId::new(member).expect("members are numbered from FIRST_METHOD"),
+                name: name.to_owned(),
+                arguments,
+            })
+            .collect(),
     })
 }
 
@@ -239,9 +256,18 @@ pub struct Link(StoredValue<Rc<RefCell<Uses>>>);
 
 #[derive(Default)]
 struct Uses {
-    /// The last one is current. It has no [`Id`] without a Host object.
-    elements: Vec<(Element, Option<Id>)>,
+    /// The last one is current.
+    elements: Vec<(Element, Target)>,
     was_attached: bool,
+}
+
+/// What receives the operations of a View.
+#[derive(Clone, Copy)]
+enum Target {
+    Object(Id),
+    Cpp,
+    /// This platform has no implementation.
+    Missing,
 }
 
 impl Link {
@@ -249,14 +275,15 @@ impl Link {
         Self(StoredValue::new(Rc::default()))
     }
 
-    fn current(self) -> Option<(Element, Option<Id>)> {
+    fn current(self) -> Option<(Element, Target)> {
         self.0.try_get()?.borrow().elements.last().copied()
     }
 
     /// Queues an operation. Does nothing while the View is not on screen.
     pub fn run(self, member: u32, arguments: impl FnOnce() -> WhiskerValue) {
-        if let Some((element, Some(_))) = self.current() {
-            run_view_member(element, member, arguments());
+        match self.current() {
+            None | Some((_, Target::Missing)) => {}
+            Some((element, _)) => run_view_member(element, member, arguments()),
         }
     }
 
@@ -266,9 +293,10 @@ impl Link {
         member: u32,
         arguments: impl FnOnce(i64) -> WhiskerValue,
     ) -> Result<R, ModuleError> {
-        let (element, id) = self.current().ok_or(ModuleError::Detached)?;
-        let id = id.ok_or(ModuleError::Unavailable)?;
-        wait_view(id, element, member, arguments).await
+        match self.current().ok_or(ModuleError::Detached)? {
+            (element, Target::Object(id)) => wait_view(id, element, member, arguments).await,
+            _ => Err(ModuleError::Unavailable),
+        }
     }
 }
 
@@ -285,7 +313,7 @@ pub struct Placed<T> {
 impl<T: Declared> Placed<T> {
     pub fn create() -> Self {
         let class = view_class::<T>();
-        let is_cpp = class.is_none() && T::CPP_PROPS.is_some();
+        let is_cpp = class.is_none() && T::CPP.is_some();
         let element = if class.is_some() {
             create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
         } else if is_cpp {
@@ -318,17 +346,21 @@ impl<T: Declared> Placed<T> {
         if let Some(measured) = T::MEASURED.filter(|_| self.has_host) {
             bind_view_measure(element, ViewMeasure::of::<T>(self.class.as_ref(), measured));
         }
-        let id = self.class.take().map(|class| {
-            let (id, object) = attach_view(view, class);
-            set_view_member(element, OBJECT, object);
-            id
-        });
+        let target = match self.class.take() {
+            Some(class) => {
+                let (id, object) = attach_view(view, class);
+                set_view_member(element, OBJECT, object);
+                Target::Object(id)
+            }
+            None if self.is_cpp => Target::Cpp,
+            None => Target::Missing,
+        };
         if self.has_host && !T::STYLES.is_empty() {
             bind_view_styles(element, T::STYLES);
         }
         let was_attached = link.0.try_get().is_some_and(|uses| {
             let mut uses = uses.borrow_mut();
-            uses.elements.push((element, id));
+            uses.elements.push((element, target));
             std::mem::replace(&mut uses.was_attached, true)
         });
         if was_attached {
