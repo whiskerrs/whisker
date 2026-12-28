@@ -220,7 +220,7 @@ pub(crate) fn discover_from_metadata(
         let manifest_dir = pkg
             .manifest_path
             .parent()
-            .map(|p| PathBuf::from(p.as_str()))
+            .map(|p| crate::without_verbatim_prefix(p.as_std_path()))
             .ok_or_else(|| {
                 anyhow!(
                     "dep `{}` manifest_path has no parent: {}",
@@ -281,7 +281,7 @@ pub(crate) fn discover_from_metadata(
                         resolved_path.display(),
                     )
                 })?;
-                ios_swift.push(canonical);
+                ios_swift.push(crate::without_verbatim_prefix(&canonical));
             }
         }
         let mut android_kotlin: Vec<PathBuf> = Vec::new();
@@ -297,7 +297,7 @@ pub(crate) fn discover_from_metadata(
                         resolved_path.display(),
                     )
                 })?;
-                android_kotlin.push(canonical);
+                android_kotlin.push(crate::without_verbatim_prefix(&canonical));
             }
             for raw_path in android.jni_sources {
                 let resolved_path = manifest_dir.join(&raw_path);
@@ -309,7 +309,7 @@ pub(crate) fn discover_from_metadata(
                         resolved_path.display(),
                     )
                 })?;
-                android_jni.push(canonical);
+                android_jni.push(crate::without_verbatim_prefix(&canonical));
             }
         }
         resolved.push(ResolvedModule {

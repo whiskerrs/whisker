@@ -17,16 +17,16 @@ pub(crate) fn generate_config(
         selection.target.is_none() || targets.len() == 1,
         "--cargo-target requires exactly one generation platform"
     );
+    let manifest = crate::without_verbatim_prefix(&manifest.canonicalize()?);
     let metadata = cargo_metadata::MetadataCommand::new()
-        .manifest_path(manifest)
+        .manifest_path(&manifest)
         .no_deps()
         .exec()
         .context("resolve application workspace")?;
-    let manifest = manifest.canonicalize()?;
     let package = crate::project::package_at(&metadata, &manifest)
         .context("--manifest-path must identify an application package, not a virtual workspace")?;
     let crate_dir = manifest.parent().context("manifest has no parent")?;
-    let workspace_root = metadata.workspace_root.as_std_path();
+    let workspace_root = &crate::without_verbatim_prefix(metadata.workspace_root.as_std_path());
     let targets = if targets.is_empty() {
         &Target::ALL[..]
     } else {

@@ -301,7 +301,8 @@ cc = "1.2"
         .windows_sources
         .iter()
         .map(|path| {
-            path.to_str()
+            crate::without_verbatim_prefix(path)
+                .to_str()
                 .map(|path| format!("{path:?}"))
                 .context("non-UTF-8 Windows module path")
         })

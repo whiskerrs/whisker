@@ -44,12 +44,13 @@ pub fn linux_executable(target_dir: &Path, profile: Profile, generated_package: 
 /// Compile selected Cargo binaries, copy prebuilt helpers, and return the
 /// distribution root. Cross compilation requires the target toolchain/sysroot.
 pub fn build_app(inputs: &DesktopBuild<'_>) -> Result<PathBuf> {
-    let project = inputs.project_dir.canonicalize()?;
+    let project = whisker_cng::without_verbatim_prefix(&inputs.project_dir.canonicalize()?);
     let target = if inputs.target_dir.is_absolute() {
         inputs.target_dir.to_path_buf()
     } else {
         std::env::current_dir()?.join(inputs.target_dir)
     };
+    let target = whisker_cng::without_verbatim_prefix(&target);
     let plan = load_build_plan(&project)?;
     let files = distribution_files(&project, &plan)?;
     let mut executables = BTreeMap::new();

@@ -64,6 +64,8 @@ mod render;
 #[cfg(feature = "generate")]
 mod target_dir;
 #[cfg(feature = "generate")]
+mod verbatim;
+#[cfg(feature = "generate")]
 pub mod web;
 
 #[cfg(feature = "generate")]
@@ -88,6 +90,9 @@ pub use modules::{
 pub use project_compose::{ProjectComposition, ProjectEngine, ProjectStep};
 #[cfg(feature = "generate")]
 pub use target_dir::cargo_target_dir;
+#[cfg(feature = "generate")]
+#[doc(hidden)]
+pub use verbatim::without_verbatim_prefix;
 #[cfg(feature = "generate")]
 pub use web::{WebInputs, sync as sync_web};
 pub use whisker_config::*;

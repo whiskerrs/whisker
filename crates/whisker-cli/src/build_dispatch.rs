@@ -134,7 +134,9 @@ pub struct ModulesArgs {
 /// same package into two identities and breaks the SwiftPM build-tool
 /// plugin dependency chain.
 fn canonicalize_workspace(p: &PathBuf) -> Result<PathBuf> {
-    std::fs::canonicalize(p).with_context(|| format!("canonicalize workspace {}", p.display()))
+    let workspace = std::fs::canonicalize(p)
+        .with_context(|| format!("canonicalize workspace {}", p.display()))?;
+    Ok(whisker_cng::without_verbatim_prefix(&workspace))
 }
 
 pub fn run_modules(args: ModulesArgs) -> Result<()> {

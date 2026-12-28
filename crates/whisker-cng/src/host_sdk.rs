@@ -26,7 +26,11 @@ pub(crate) fn source_root(metadata: &cargo_metadata::Metadata) -> Option<PathBuf
         .iter()
         .filter(|package| package.name == "whisker")
         .filter(|package| selected.nodes.iter().any(|node| node.id == package.id))
-        .find_map(|package| find_from_crate(package.manifest_path.parent()?.as_std_path()))
+        .find_map(|package| {
+            find_from_crate(&crate::without_verbatim_prefix(
+                package.manifest_path.parent()?.as_std_path(),
+            ))
+        })
 }
 
 /// Walk from the `whisker` crate directory up to the repository root.
