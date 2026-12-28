@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, DataKind, Handler, Handlers, Method, Methods, Type,
+    self as syntax, Data, DataKind, Handler, Handlers, Method, Methods, Type, camel_case, case_name,
 };
 
 mod kotlin;
@@ -355,36 +355,6 @@ fn explicit_path(attributes: &[Attribute]) -> Option<PathBuf> {
             _ => None,
         }
     })
-}
-
-/// `set_excluded_from_backup` → `setExcludedFromBackup`
-fn camel_case(name: &Ident) -> String {
-    let name = name.unraw().to_string();
-    let mut out = String::with_capacity(name.len());
-    let mut upper = false;
-    for character in name.chars() {
-        if character == '_' && !out.is_empty() {
-            upper = true;
-        } else if upper {
-            out.extend(character.to_uppercase());
-            upper = false;
-        } else {
-            out.push(character);
-        }
-    }
-    out
-}
-
-/// `Light` → `light`
-fn case_name(name: &Ident) -> String {
-    let name = name.unraw().to_string();
-    let mut characters = name.chars();
-    characters
-        .next()
-        .into_iter()
-        .flat_map(char::to_lowercase)
-        .chain(characters)
-        .collect()
 }
 
 /// Two names that differ in Rust but not on the Host.

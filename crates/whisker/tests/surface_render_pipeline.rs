@@ -4171,6 +4171,10 @@ fn text_accepts_logical_inline_views_before_frame_generation() {
             let text = whisker_runtime::view::create_element(whisker::ElementTag::Text);
             let view = whisker_runtime::view::create_element(whisker::ElementTag::View);
             whisker_runtime::view::append_child(text, view);
+            let module = whisker_runtime::view::create_element_by_name(
+                whisker_runtime::MODULE_VIEW_ELEMENT_NAME,
+            );
+            whisker_runtime::view::append_child(text, module);
         });
     });
 

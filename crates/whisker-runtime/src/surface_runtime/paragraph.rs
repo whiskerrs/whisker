@@ -1,4 +1,5 @@
 use super::*;
+use crate::MODULE_VIEW_ELEMENT_NAME;
 use whisker_engine::{
     InlineAttachmentInput, ResolvedTextRun,
     whisker_protocol::{TextByteRange, TextSpanId},
@@ -359,10 +360,11 @@ impl BindingState {
                 self.collect_paragraph(*child, &child_style, environment, styled, result)?;
                 result.resolved.push((*child, child_style));
             } else if entry.kind.registration().is_some_and(|registration| {
+                // A View written in C++ has a name of its own.
                 matches!(
                     registration.name.as_str(),
-                    "whisker.ui/View" | "whisker-image:Image"
-                )
+                    "whisker.ui/View" | MODULE_VIEW_ELEMENT_NAME
+                ) || !registration.name.starts_with("whisker.ui/")
             }) {
                 let child_style = self.resolve_node_style(
                     *child,
@@ -436,7 +438,7 @@ impl BindingState {
             } else {
                 return Err(RuntimeBindingError::InvalidParagraph {
                     element: *child,
-                    message: "Text accepts Text, Image, and View; wrap other elements in View",
+                    message: "Text accepts Text, View, and the Views of modules; wrap other elements in View",
                 });
             }
         }
