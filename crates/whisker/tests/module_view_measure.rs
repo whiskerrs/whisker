@@ -44,12 +44,15 @@ pub trait FieldSpec {
     ) -> Size;
 }
 
+/// The text, the font size, the largest width, and the scale.
+type Asked = (String, f64, Option<f64>, f64);
+type LaidOut = Rc<Cell<(f32, f32)>>;
+
 thread_local! {
-    /// The text, the font size, the limit and the scale of every measurement.
-    static MEASURED: RefCell<Vec<(String, f64, Option<f64>, f64)>> = RefCell::default();
+    static MEASURED: RefCell<Vec<Asked>> = RefCell::default();
 }
 
-fn measured() -> Vec<(String, f64, Option<f64>, f64)> {
+fn measured() -> Vec<Asked> {
     MEASURED.take()
 }
 
@@ -114,7 +117,7 @@ fn content(text: &str) -> FieldContent {
 }
 
 /// The size of `element` in the last frame.
-fn sizes(element: Element) -> Rc<Cell<(f32, f32)>> {
+fn sizes(element: Element) -> LaidOut {
     let size = Rc::new(Cell::new((-1.0, -1.0)));
     let seen = size.clone();
     observe_layout(
@@ -197,7 +200,7 @@ async fn it_is_measured_again_only_when_an_argument_changes() {
 
 #[whisker::test]
 async fn a_view_that_comes_later_is_measured_too() {
-    fn build(seen: RwSignal<Option<Rc<Cell<(f32, f32)>>>>) -> Element {
+    fn build(seen: RwSignal<Option<LaidOut>>) -> Element {
         let field = render! { Field(content: content("ab"), text: "") };
         seen.set(Some(sizes(field)));
         field
@@ -298,6 +301,20 @@ async fn views_of_two_types_do_not_share_a_size() {
 }
 
 /// Measures only text.
+#[whisker::view]
+pub struct Plain {}
+
+#[whisker::methods(Plain)]
+pub trait PlainSpec {}
+
+struct FakePlain;
+
+impl PlainSpec for FakePlain {
+    fn new(_: ViewContext<Plain>) -> Self {
+        Self
+    }
+}
+
 #[derive(Default)]
 struct TextHost(usize);
 
@@ -351,13 +368,15 @@ fn a_batch_with_text_goes_to_the_host_without_the_views_and_the_scale_measures_a
     runtime
         .mount(move || {
             std::mem::forget(set_host::<Tag, FakeTag>());
+            std::mem::forget(set_host::<Plain, FakePlain>());
             let (first, second) = (render! { Tag() }, render! { Tag() });
             let text = render! { Text { "a" } };
+            let plain = render! { Plain() };
             observed
                 .borrow_mut()
                 .extend([first, text, second].map(sizes));
             render! {
-                View(style: css!(align_items: AlignItems::FlexStart)) { {first} {text} {second} }
+                View(style: css!(align_items: AlignItems::FlexStart)) { {first} {text} {second} {plain} }
             }
         })
         .unwrap();
