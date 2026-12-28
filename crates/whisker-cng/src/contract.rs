@@ -53,6 +53,10 @@ fn measured(measure: &Measure) -> impl Iterator<Item = &(Ident, Type)> {
 }
 
 impl Contract {
+    fn is_measured(&self) -> bool {
+        self.objects.iter().any(|it| it.methods.measure.is_some())
+    }
+
     /// The data inside packed arguments, which the Host has to read.
     fn read_data(&self) -> impl Iterator<Item = &Data> {
         let methods = self.objects.iter().map(|object| &object.methods);
@@ -393,7 +397,13 @@ fn ensure_distinct<'a>(
 
 impl Contract {
     fn ensure_host_names(&self) -> Result<()> {
+        let is_measured = self.is_measured();
         for data in &self.data {
+            ensure!(
+                !is_measured || !["MeasureSpace", "Size"].iter().any(|it| data.name == it),
+                "`{}` has the name of a type that `#[measure]` gives the Host",
+                data.name
+            );
             let what = format!("`{}`", data.name);
             match &data.kind {
                 DataKind::Struct(fields) => {
@@ -525,6 +535,23 @@ mod tests {
 
     pub(super) fn notes() -> Contract {
         read(&[("lib.rs", NOTES)]).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_measured_view_keeps_the_names_of_its_types() {
+        let read = |member: &str| {
+            let source = format!(
+                "#[whisker::view] struct Clip {{}}
+                 #[whisker::methods(Clip)] trait ClipSpec {{ {member} }}
+                 #[whisker::data] struct Size {{ width: f64 }}"
+            );
+            read(&[("lib.rs", &source)]).unwrap().unwrap()
+        };
+        assert!(read("").ensure_host_names().is_ok());
+        let error = read("#[measure] fn measure(space: MeasureSpace) -> Size;")
+            .ensure_host_names()
+            .unwrap_err();
+        assert!(error.to_string().contains("`Size` has the name"), "{error}");
     }
 
     #[test]

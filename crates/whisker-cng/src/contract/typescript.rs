@@ -59,11 +59,7 @@ fn declarations(contract: &Contract) -> Result<String> {
             "\n/** What a View's class receives when Whisker places it. */\nexport interface ViewContext {{}}"
         )?;
     }
-    if contract
-        .objects
-        .iter()
-        .any(|it| it.methods.measure.is_some())
-    {
+    if contract.is_measured() {
         writeln!(
             out,
             "\n/** The space that layout has for the content of a View. */\nexport interface MeasureSpace {{\n  /** Missing without a limit. 0 asks for the narrowest width the content can have. */\n  readonly maxWidth: number | undefined;\n  readonly scaleFactor: number;\n}}\n\nexport interface Size {{\n  width: number;\n  height: number;\n}}"

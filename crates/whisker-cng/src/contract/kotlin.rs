@@ -25,11 +25,7 @@ pub(crate) fn render(
          import rs.whisker.module.ViewContext\n\
          import rs.whisker.module.ViewGlue\n",
     );
-    if contract
-        .objects
-        .iter()
-        .any(|it| it.methods.measure.is_some())
-    {
+    if contract.is_measured() {
         out.push_str("import rs.whisker.module.MeasureSpace\nimport rs.whisker.module.Size\n");
     }
     for data in &contract.data {
