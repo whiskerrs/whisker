@@ -64,8 +64,8 @@ pub use renderer::{
 #[doc(hidden)]
 pub use renderer::{
     DynRenderer, EventDispatchPlan, LayoutObservation, PHANTOM_BASE, accepts_element_children,
-    current_renderer_id, install_renderer, run_view_member, set_view_member, specified_style,
-    try_invoke_element_command, uninstall_renderer, with_installed_renderer,
+    bind_view_styles, current_renderer_id, install_renderer, run_view_member, set_view_member,
+    specified_style, try_invoke_element_command, uninstall_renderer, with_installed_renderer,
 };
 
 #[doc(hidden)]

@@ -492,14 +492,24 @@ impl DynRenderer for SurfaceRuntime {
         let result = (|| {
             let entry = state.element(handle)?;
             if let Some(node) = entry.node {
-                let registration = entry.kind.registration();
-                let property = PropertyId::new(member)
-                    .filter(|id| registration.is_some_and(|it| it.property(*id).is_some()))
-                    .unwrap_or(PropertyId::view_member(member));
+                let (property, _) = entry.kind.view_property(member);
                 state.surface.set_property(node, property, value)?;
             }
             Ok(())
         })();
+        state.record(result);
+    }
+
+    fn bind_view_styles(&self, handle: Element, styles: ViewStyles) {
+        let mut state = self.state.borrow_mut();
+        let result = state
+            .element_mut(handle)
+            .map(|entry| {
+                entry.view_styles = styles;
+                // An unchanged style is not sent, and this one never was.
+                entry.resolved = None;
+            })
+            .and_then(|()| state.apply_subtree(handle));
         state.record(result);
     }
 

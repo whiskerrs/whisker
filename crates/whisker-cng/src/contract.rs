@@ -204,9 +204,15 @@ impl Reader {
         Ok(())
     }
 
-    fn finish(self) -> Result<Option<Contract>> {
+    fn finish(mut self) -> Result<Option<Contract>> {
         if self.modules.is_empty() && self.views.is_empty() && self.methods.is_empty() {
             return Ok(None);
+        }
+        let types: Vec<_> = self.methods.iter().flat_map(Methods::style_types).collect();
+        for data in syntax::style_data() {
+            if types.contains(&&Type::Data(data.name.clone())) {
+                self.data.push(data);
+            }
         }
         let declared: Vec<Ident> = self.modules.iter().chain(&self.views).cloned().collect();
         let mut names = std::collections::BTreeSet::new();
@@ -489,6 +495,10 @@ mod tests {
                 fn mark(&self, marks: Vec<Mark>, sizes: Vec<Option<f32>>);
                 #[prop] fn set_poster(&self, poster: &[u8]);
                 #[prop(default = BTreeMap::new())] fn set_fits(&self, fits: BTreeMap<String, Option<Fit>>);
+                #[prop(style)] fn set_color(&self, color: Color);
+                #[prop(style)] fn set_font_family(&self, family: Option<&str>);
+                #[prop(style)] fn set_line_height(&self, height: Option<f64>);
+                #[prop(style)] fn set_text_align(&self, align: TextAlign);
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }

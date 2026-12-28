@@ -5,17 +5,18 @@ use std::rc::Rc;
 
 use whisker_runtime::event::BindType;
 use whisker_runtime::module_object::{
-    Arguments, Id, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent, attach_view,
-    view_class, wait_view, warn_missing_view,
+    Arguments, Id, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent, ViewStyles,
+    attach_view, view_class, wait_view, warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
-    Element, create_element, create_element_by_name, run_view_member, set_event_listener,
-    set_view_member,
+    Element, bind_view_styles, create_element, create_element_by_name, run_view_member,
+    set_event_listener, set_view_member,
 };
 use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
 
+use crate::css::{Color, Direction, FontStyle, TextAlign};
 use crate::{
     ChildPolicy, ElementEventSchema, ElementMeasurement, ElementPropertySchema, ElementRef,
     ElementSchema, ElementValueKind, EventId, PropertyId,
@@ -43,6 +44,8 @@ pub trait Declared: View + Object {
     type Props: Default;
     /// One [`Missing`] for each required prop.
     type Missing;
+    /// The styles that the View applies itself.
+    const STYLES: ViewStyles;
     /// The props of an implementation in C++, which only Windows can have.
     const CPP_PROPS: Option<&'static [CppProp]> = None;
 }
@@ -312,6 +315,9 @@ impl<T: Declared> Placed<T> {
             set_view_member(element, OBJECT, object);
             id
         });
+        if self.has_host && !T::STYLES.is_empty() {
+            bind_view_styles(element, T::STYLES);
+        }
         let was_attached = link.0.try_get().is_some_and(|uses| {
             let mut uses = uses.borrow_mut();
             uses.elements.push((element, id));
@@ -400,4 +406,38 @@ fn receive<T: Object>(view: T, event: &ViewEvent<T>, body: &WhiskerValue) {
             event.name
         );
     }
+}
+
+/// `0xAARRGGBB`
+pub fn color(argb: i64) -> Color {
+    let [alpha, red, green, blue] = (argb as u32).to_be_bytes();
+    Color::Rgba(red, green, blue, f32::from(alpha) / 255.0)
+}
+
+/// An enum of `whisker::css` by the position of its case.
+pub fn style_case<T: StyleCase>(position: i64) -> T {
+    T::CASES[position as usize]
+}
+
+/// Has the cases in the order in which `whisker_macro_syntax` declares them for the Hosts.
+pub trait StyleCase: Copy + 'static {
+    const CASES: &'static [Self];
+}
+
+impl StyleCase for FontStyle {
+    const CASES: &'static [Self] = &[Self::Normal, Self::Italic, Self::Oblique];
+}
+
+impl StyleCase for TextAlign {
+    const CASES: &'static [Self] = &[
+        Self::Left,
+        Self::Right,
+        Self::Center,
+        Self::Start,
+        Self::End,
+    ];
+}
+
+impl StyleCase for Direction {
+    const CASES: &'static [Self] = &[Self::Ltr, Self::Rtl];
 }

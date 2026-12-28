@@ -129,7 +129,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("it.", inner)),
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("it.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
-        Type::Bytes => unreachable!("packed values own their bytes"),
+        Type::Bytes | Type::Color => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -148,7 +148,9 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
-        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+            unreachable!("only an argument contains it")
+        }
         Type::Unit => String::new(),
     }
 }
@@ -219,7 +221,9 @@ fn packed_size(ty: &Type) -> usize {
         Type::I64 | Type::F64 => 8,
         Type::Str | Type::String | Type::Data(_) => 64,
         Type::Option(inner) => 1 + packed_size(inner),
-        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+            unreachable!("only an argument contains it")
+        }
     }
 }
 
@@ -248,7 +252,10 @@ fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
                 Type::F32 => "arguments.number().toFloat()".into(),
                 Type::F64 => "arguments.number()".into(),
                 Type::Data(data) => format!("{}[arguments.integer().toInt()]", case_list(data)),
-                Type::List(_) | Type::Map(_) => read_value("arguments.packed().", ty),
+                Type::Color => "arguments.integer().toInt()".into(),
+                Type::Option(_) | Type::List(_) | Type::Map(_) => {
+                    read_value("arguments.packed().", ty)
+                }
                 Type::Bytes => "arguments.bytes()".into(),
                 _ => "arguments.text()".into(),
             })
@@ -504,6 +511,7 @@ fn kotlin_type(ty: &Type) -> String {
         Type::Option(inner) => format!("{}?", kotlin_type(inner)),
         Type::List(inner) => format!("List<{}>", kotlin_type(inner)),
         Type::Map(inner) => format!("Map<String, {}>", kotlin_type(inner)),
+        Type::Color => "Int".into(),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -562,10 +570,11 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let files = render(&clip(), "whisker-clip", "WhiskerClipBehaviors", "a.b").unwrap();
         for expected in [
-            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n    public abstract fun setFits(fits: Map<String, Fit?>)\n\n    protected fun ended(at: Double) {\n",
+            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n    public abstract fun setFits(fits: Map<String, Fit?>)\n    public abstract fun setColor(color: Int)\n    public abstract fun setFontFamily(family: String?)\n    public abstract fun setLineHeight(height: Double?)\n    public abstract fun setTextAlign(align: TextAlign)\n\n    protected fun ended(at: Double) {\n",
             "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
             "                val a1 = arguments.text()\n                ModuleGlue.start(target, arguments.integer()) { ModuleWriter().apply { optional(target.capture(a0, a1)) { put(it) } }.finish() }\n",
-            "            8 -> target.mark(arguments.packed().list { it.readMark() }, arguments.packed().list { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n            10 -> target.setFits(arguments.packed().map { it.optional { it.readFit() } })\n",
+            "            8 -> target.mark(arguments.packed().list { it.readMark() }, arguments.packed().list { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n            10 -> target.setFits(arguments.packed().map { it.optional { it.readFit() } })\n            11 -> target.setColor(arguments.integer().toInt())\n            12 -> target.setFontFamily(arguments.packed().optional { it.text() })\n            13 -> target.setLineHeight(arguments.packed().optional { it.number() })\n            14 -> target.setTextAlign(casesOfTextAlign[arguments.integer().toInt()])\n",
+            "public enum class TextAlign { Left, Right, Center, Start, End }\n",
             "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",
         ] {

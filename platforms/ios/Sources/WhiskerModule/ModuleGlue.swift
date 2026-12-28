@@ -371,6 +371,14 @@ public struct ModuleReader {
         T(rawValue: integer())!
     }
 
+    /// `0xAARRGGBB`
+    public mutating func color() -> WhiskerPlatformColor {
+        let value = UInt32(truncatingIfNeeded: read() as Int64)
+        let channel = { (shift: UInt32) in CGFloat(value >> shift & 0xff) / 255 }
+        return WhiskerPlatformColor(
+            red: channel(16), green: channel(8), blue: channel(0), alpha: channel(24))
+    }
+
     public mutating func text() -> String {
         let length = Int(read() as UInt32)
         defer { offset += length }

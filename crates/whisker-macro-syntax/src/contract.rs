@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 5;
+pub const GLUE_VERSION: u32 = 6;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -95,7 +95,68 @@ pub enum Type {
     List(Box<Type>),
     /// `BTreeMap<String, T>`, only as an argument.
     Map(Box<Type>),
+    /// `whisker::css::Color`, only as a style.
+    Color,
     Data(Ident),
+}
+
+/// The styles a View can receive, named as in `style:`, with the type each has.
+pub const STYLES: [&str; 9] = [
+    "color",
+    "font_family",
+    "font_size",
+    "font_weight",
+    "font_style",
+    "line_height",
+    "letter_spacing",
+    "text_align",
+    "direction",
+];
+
+/// The type of one of [`STYLES`], and how an author writes it.
+fn style_type(name: &str) -> Option<(Type, &'static str)> {
+    let data = |name: &str| Type::Data(Ident::new(name, proc_macro2::Span::call_site()));
+    let optional = |ty| Type::Option(Box::new(ty));
+    Some(match name {
+        "color" => (Type::Color, "Color"),
+        "font_family" => (optional(Type::Str), "Option<&str>"),
+        "font_size" | "letter_spacing" => (Type::F64, "f64"),
+        "font_weight" => (Type::I32, "i32"),
+        "font_style" => (data("FontStyle"), "FontStyle"),
+        "line_height" => (optional(Type::F64), "Option<f64>"),
+        "text_align" => (data("TextAlign"), "TextAlign"),
+        "direction" => (data("Direction"), "Direction"),
+        _ => return None,
+    })
+}
+
+/// The enums of `whisker::css` among the types of [`STYLES`], which no crate declares.
+pub fn style_data() -> Vec<Data> {
+    let data = |item| parse_enum(&item).expect("a plain enum");
+    vec![
+        data(syn::parse_quote!(
+            enum FontStyle {
+                Normal,
+                Italic,
+                Oblique,
+            }
+        )),
+        data(syn::parse_quote!(
+            enum TextAlign {
+                Left,
+                Right,
+                Center,
+                Start,
+                End,
+            }
+        )),
+        data(syn::parse_quote!(
+            enum Direction {
+                Ltr,
+                Rtl,
+            }
+        )),
+    ]
 }
 
 impl Type {
@@ -158,6 +219,8 @@ pub struct Prop {
     pub name: Ident,
     /// A prop without one is required.
     pub default: Option<syn::Expr>,
+    /// `#[prop(style)]`: Whisker passes the style of this name instead of the app.
+    pub is_style: bool,
 }
 
 impl std::fmt::Debug for Prop {
@@ -198,6 +261,15 @@ impl Methods {
     /// The methods with their numbers, which are also those of a View's props and operations.
     pub fn numbered(&self) -> impl Iterator<Item = (u32, &Method)> {
         (FIRST_METHOD..).zip(&self.methods)
+    }
+
+    /// The types of the styles it receives.
+    pub fn style_types(&self) -> impl Iterator<Item = &Type> {
+        let methods = self.methods.iter();
+        methods
+            .filter(|method| method.prop.as_ref().is_some_and(|prop| prop.is_style))
+            .flat_map(|method| &method.arguments)
+            .map(|(_, ty)| ty)
     }
 }
 
@@ -377,14 +449,24 @@ fn parse_prop(function: &syn::TraitItemFn) -> Result<Option<Prop>> {
         return Ok(None);
     };
     let mut default = None;
+    let mut is_style = false;
     if !matches!(attribute.meta, syn::Meta::Path(_)) {
         attribute.parse_nested_meta(|meta| {
-            if !meta.path.is_ident("default") {
-                return Err(meta.error("the only setting of a prop is `default`"));
+            if meta.path.is_ident("style") {
+                is_style = true;
+            } else if meta.path.is_ident("default") {
+                default = Some(meta.value()?.parse()?);
+            } else {
+                return Err(meta.error("the settings of a prop are `default` and `style`"));
             }
-            default = Some(meta.value()?.parse()?);
             Ok(())
         })?;
+    }
+    if is_style && default.is_some() {
+        return Err(Error::new(
+            attribute.span(),
+            "a style always has a value, so it needs no `default`",
+        ));
     }
     let method = &function.sig.ident;
     let text = method.unraw().to_string();
@@ -397,7 +479,11 @@ fn parse_prop(function: &syn::TraitItemFn) -> Result<Option<Prop>> {
     let mut name = syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, method.span()));
     name.set_span(method.span());
     not_common(&name)?;
-    Ok(Some(Prop { name, default }))
+    Ok(Some(Prop {
+        name,
+        default,
+        is_style,
+    }))
 }
 
 fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
@@ -422,6 +508,23 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         inputs.next();
     } else if !is_new {
         return Err(Error::new(name.span(), "a method needs `&self`"));
+    }
+    let prop = parse_prop(function)?;
+    if let Some(prop) = &prop
+        && prop.is_style
+    {
+        let arguments = inputs
+            .map(|argument| parse_style(&prop.name, argument))
+            .collect::<Result<_>>()?;
+        let (output, fallible) = parse_output(name, &signature.output)?;
+        return Ok(Method {
+            name: name.clone(),
+            arguments,
+            output,
+            fallible,
+            is_async: signature.asyncness.is_some(),
+            prop: Some(prop.clone()),
+        });
     }
     let arguments = inputs
         .map(|argument| {
@@ -460,8 +563,34 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         output,
         fallible,
         is_async: signature.asyncness.is_some(),
-        prop: parse_prop(function)?,
+        prop,
     })
+}
+
+/// The argument that receives the style `name`.
+fn parse_style(name: &Ident, argument: &FnArg) -> Result<(Ident, Type)> {
+    let Some((ty, written)) = style_type(&name.unraw().to_string()) else {
+        return Err(Error::new(
+            name.span(),
+            format!(
+                "`{name}` is not a style that a View can receive. Those are `{}`",
+                STYLES.join("`, `")
+            ),
+        ));
+    };
+    let (argument_name, argument) = named_argument(argument)?;
+    let matches = match &ty {
+        Type::Color => last_segment(argument).is_some_and(|segment| segment == "Color"),
+        Type::Data(data) => last_segment(argument) == Some(data),
+        ty => parse_type(argument).is_ok_and(|argument| argument == *ty),
+    };
+    if !matches {
+        return Err(Error::new(
+            argument.span(),
+            format!("the style `{name}` is a `{written}`"),
+        ));
+    }
+    Ok((argument_name, ty))
 }
 
 fn plain_signature(signature: &Signature) -> Result<()> {
@@ -480,13 +609,18 @@ fn plain_signature(signature: &Signature) -> Result<()> {
 }
 
 fn parse_argument(argument: &FnArg) -> Result<(Ident, Type)> {
+    let (name, ty) = named_argument(argument)?;
+    Ok((name, parse_type(ty)?))
+}
+
+fn named_argument(argument: &FnArg) -> Result<(Ident, &syn::Type)> {
     let FnArg::Typed(argument) = argument else {
         unreachable!("a receiver is always first");
     };
     let Pat::Ident(pattern) = &*argument.pat else {
         return Err(Error::new(argument.pat.span(), "an argument needs a name"));
     };
-    Ok((pattern.ident.clone(), parse_type(&argument.ty)?))
+    Ok((pattern.ident.clone(), &argument.ty))
 }
 
 pub fn parse_handlers(item: &ItemImpl) -> Result<Handlers> {
@@ -824,6 +958,12 @@ pub fn camel_case(name: &Ident) -> String {
     out
 }
 
+/// `font_size` → `FontSize`
+pub fn pascal_case(name: &Ident) -> String {
+    let name = camel_case(name);
+    name[..1].to_uppercase() + &name[1..]
+}
+
 /// `Light` → `light`
 pub fn case_name(name: &Ident) -> String {
     let name = name.unraw().to_string();
@@ -913,6 +1053,13 @@ impl Methods {
             self.object.unraw()
         ))];
         for method in self.constructor.iter().chain(&self.methods) {
+            if let Some(prop) = &method.prop
+                && prop.is_style
+            {
+                // The name decides the type, which the compiler checks.
+                parts.push(Part::Text(format!("style {}", prop.name.unraw())));
+                continue;
+            }
             let kind = match (&method.prop, method.is_async) {
                 (Some(_), _) => "prop",
                 (None, true) => "async fn",
@@ -980,6 +1127,7 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
         Type::Str => hash_text(HASH_START, "str"),
         Type::String => hash_text(HASH_START, "String"),
         Type::Bytes => hash_text(HASH_START, "bytes"),
+        Type::Color => unreachable!("only a style has it, which has no part"),
         Type::Option(inner) => {
             hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
         }
@@ -1175,7 +1323,27 @@ mod tests {
                 "#[prop] fn set_style(&self, to: &str);",
                 "every element has",
             ),
-            ("#[prop(optional)] fn set_a(&self, a: i32);", "is `default`"),
+            (
+                "#[prop(optional)] fn set_a(&self, a: i32);",
+                "are `default`",
+            ),
+            (
+                "#[prop(style)] fn set_width(&self, to: f64);",
+                "Those are `color`, `font_family`",
+            ),
+            (
+                "#[prop(style)] fn set_color(&self, to: &str);",
+                "the style `color` is a `Color`",
+            ),
+            (
+                "#[prop(style)] fn set_line_height(&self, to: f64);",
+                "is a `Option<f64>`",
+            ),
+            (
+                "#[prop(style, default = 1.0)] fn set_font_size(&self, to: f64);",
+                "always has a value",
+            ),
+            ("#[prop(style)] fn set_font_size(&self);", "one value"),
             ("fn bound(&self);", "reserved for every View"),
             (
                 "fn at(&self) -> Result<f64, ModuleError>;",
@@ -1194,6 +1362,37 @@ mod tests {
             let message = message(&format!("trait S {{ {source} }}"));
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn a_style_has_the_type_of_its_name() {
+        let types = [
+            ("color", "whisker::css::Color"),
+            ("font_family", "Option<&str>"),
+            ("font_size", "f64"),
+            ("font_weight", "i32"),
+            ("font_style", "FontStyle"),
+            ("line_height", "Option<f64>"),
+            ("letter_spacing", "f64"),
+            ("text_align", "TextAlign"),
+            ("direction", "css::Direction"),
+        ];
+        assert_eq!(types.map(|(name, _)| name), STYLES);
+        for (name, ty) in types {
+            let source = format!("trait S {{ #[prop(style)] fn set_{name}(&self, to: {ty}); }}");
+            let methods = methods(&source).unwrap();
+            let method = &methods.methods[0];
+            assert!(method.prop.as_ref().unwrap().is_style);
+            if let Type::Data(name) = &method.arguments[0].1 {
+                assert!(style_data().iter().any(|data| data.name == *name));
+            }
+        }
+        let value =
+            |source: &str| object_check(&methods(source).unwrap(), None, &BTreeMap::new()).unwrap();
+        assert_ne!(
+            value("trait S { #[prop(style)] fn set_font_size(&self, to: f64); }"),
+            value("trait S { #[prop(default = 1.0)] fn set_font_size(&self, to: f64); }")
+        );
     }
 
     #[test]

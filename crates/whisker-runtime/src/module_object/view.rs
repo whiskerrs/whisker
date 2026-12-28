@@ -129,6 +129,14 @@ impl<'a> Arguments<'a> {
         T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
     }
 
+    /// A style that can be absent.
+    pub fn optional<T: Field>(&self, index: usize) -> Option<T> {
+        match &self.0[index] {
+            WhiskerValue::Bytes(bytes) => Option::read(&mut Reader(bytes)),
+            _ => None,
+        }
+    }
+
     pub fn collection<T: Collection + Default>(&self, index: usize) -> T {
         match &self.0[index] {
             WhiskerValue::Bytes(bytes) => T::unpack(bytes),

@@ -80,6 +80,10 @@ name = "component_ref"
 required-features = ["test-util"]
 
 [[test]]
+name = "module_view_style"
+required-features = ["test-util"]
+
+[[test]]
 name = "module_view"
 required-features = ["test-util"]
 

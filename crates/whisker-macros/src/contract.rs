@@ -30,7 +30,7 @@ impl Parse for ViewArguments {
         Err(syn::Error::new(
             setting.span(),
             match setting.to_string().as_str() {
-                "children" | "text_style" => format!("`{setting}` is not implemented yet"),
+                "children" => "`children` is not implemented yet".to_owned(),
                 _ => format!("a View has no setting `{setting}`"),
             },
         ))
@@ -755,7 +755,7 @@ fn view_methods(
     let props: Vec<_> = methods
         .numbered()
         .filter_map(|(number, method)| {
-            let prop = method.prop.as_ref()?;
+            let prop = method.prop.as_ref().filter(|prop| !prop.is_style)?;
             let (_, ty) = &method.arguments[0];
             let stored = match ty {
                 Type::Str => quote!(::std::string::String),
@@ -833,27 +833,53 @@ fn view_methods(
 
     let (cpp_props, cpp_element) = has_cpp_view
         .then(|| {
-            let props = props.iter().map(|(number, _, prop, ty, _)| {
+            let props = methods.numbered().filter_map(|(number, method)| {
+                let prop = method.prop.as_ref()?;
                 let name = member_name(&prop.name);
+                let ty = match &method.arguments[0].1 {
+                    Type::Option(inner) => inner,
+                    ty => ty,
+                };
                 let kind = match ty {
                     Type::Bool => "Bool",
-                    Type::I32 | Type::I64 => "Int",
+                    Type::I32 | Type::I64 | Type::Color => "Int",
                     Type::F32 | Type::F64 => "Float",
                     Type::Str | Type::Data(_) => "String",
                     Type::List(_) => "Array",
                     Type::Map(_) => "Map",
                     Type::Bytes => "Bytes",
-                    _ => return quote!(compile_error!("a View in C++ cannot have this prop yet")),
+                    _ => unreachable!("the parser rejects other arguments"),
                 };
                 let kind = quote::format_ident!("{kind}");
-                quote!((#number, #name, ::whisker::ElementValueKind::#kind))
+                Some(quote!((#number, #name, ::whisker::ElementValueKind::#kind)))
             });
             cpp_view(object, props)
         })
         .unzip();
 
+    let styles = methods.numbered().filter_map(|(number, method)| {
+        let prop = method.prop.as_ref().filter(|prop| prop.is_style)?;
+        let style = contract::pascal_case(&prop.name);
+        let style = Ident::new(&style, prop.name.span());
+        Some(quote!((__m::ViewStyle::#style, #number)))
+    });
+    let styles = quote!(&[#(#styles),*]);
+
     let received = methods.numbered().map(|(number, method)| {
         let name = &method.name;
+        if method.prop.as_ref().is_some_and(|prop| prop.is_style) {
+            let read = match &method.arguments[0].1 {
+                Type::Color => quote!(__v::color(arguments.integer(0))),
+                Type::F64 => quote!(arguments.number(0)),
+                Type::I32 => quote!(arguments.integer(0) as i32),
+                Type::Data(_) => quote!(__v::style_case(arguments.integer(0))),
+                Type::Option(inner) if **inner == Type::Str => {
+                    quote!(arguments.optional::<::std::string::String>(0).as_deref())
+                }
+                _ => quote!(arguments.optional(0)),
+            };
+            return quote!(#number => <__H as #trait_name>::#name(&self.0, #read));
+        }
         let read = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
             let ty_name = rust_type(ty);
             match ty {
@@ -952,6 +978,7 @@ fn view_methods(
             impl __v::Declared for #object {
                 type Props = Props;
                 type Missing = (#(#missing,)*);
+                const STYLES: __m::ViewStyles = #styles;
                 #cpp_props
             }
 
@@ -1236,6 +1263,7 @@ fn rust_type(ty: &Type) -> TokenStream {
             let inner = rust_type(inner);
             quote!(::std::collections::BTreeMap<::std::string::String, #inner>)
         }
+        Type::Color => quote!(::whisker::css::Color),
         Type::Data(name) => quote!(#name),
     }
 }

@@ -136,6 +136,14 @@ class Call {
     return decoder.decode(this.#slice(index));
   }
 
+  /** `0xAARRGGBB` as a CSS color. */
+  color(index) {
+    const [red, green, blue, alpha] = [16, 8, 0, 24].map((shift) =>
+      ((this.position(index) >>> shift) & 0xff).toString(16).padStart(2, "0"),
+    );
+    return `#${red}${green}${blue}${alpha}`;
+  }
+
   /** Rust's own memory, which is only valid during the call. */
   bytes(index) {
     delayed ??= [];

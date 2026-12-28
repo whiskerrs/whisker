@@ -15,6 +15,7 @@ use crate::background_resources::{
 };
 use crate::element::ElementTag;
 use crate::event::Dataset;
+use crate::module_object::{ViewStyle, ViewStyles};
 use crate::transform_interpolation::interpolate_transform_style;
 #[cfg(test)]
 use crate::transform_interpolation::{identity_transform_function, interpolate_transform_function};
@@ -31,7 +32,7 @@ use whisker_engine::whisker_protocol::{
 use whisker_engine::whisker_style::ComputedTransformFunction;
 use whisker_engine::whisker_style::{
     AnimationValue, ComputedFlexBasis, ComputedLayoutStyle, ComputedLengthPercentage,
-    ComputedLengthPercentageAuto, ComputedSizeValue, ComputedTransformStyle,
+    ComputedLengthPercentageAuto, ComputedSizeValue, ComputedStyle, ComputedTransformStyle,
     ComputedTransitionProperty, InheritedStyle, MotionDirection, MotionEasing, MotionFillMode,
     MotionIterationCount, MotionPlayState, ResolvedNodeStyle, SpecifiedStyle, StyleEnvironment,
     StyleNumber, StyleProperty, StyleResolutionError, resolve_style,
@@ -70,6 +71,7 @@ struct NodeUpdate {
     node: NodeId,
     style: PreparedStyle,
     text_style: Option<whisker_protocol::TextStyleSnapshot>,
+    view_styles: Vec<(PropertyId, WhiskerValue)>,
     background: Option<PreparedBackgroundLayers>,
     text: Option<TextUpdate>,
 }
@@ -1288,6 +1290,7 @@ struct BoundElement {
     layout_observers: Option<Box<LayoutObservers>>,
     layout_batch_end_observers: Vec<Rc<dyn Fn() + 'static>>,
     style_initialized: bool,
+    view_styles: ViewStyles,
     opacity_transition: Option<Box<ActiveTransition<f32>>>,
     color_transitions: Option<Box<ActiveColorTransitions>>,
     text_color_transition: Option<Box<ActiveTransition<RgbaColor>>>,
@@ -1358,11 +1361,42 @@ impl BoundElementKind {
             Self::Registered { registration } => Some(registration),
         }
     }
+
+    /// The property that carries a member of a View, and whether the View is written in C++,
+    /// where each has its own registration.
+    fn view_property(&self, member: u32) -> (PropertyId, bool) {
+        let registration = self.registration();
+        let declared = PropertyId::new(member)
+            .filter(|id| registration.is_some_and(|it| it.property(*id).is_some()));
+        (
+            declared.unwrap_or(PropertyId::view_member(member)),
+            declared.is_some(),
+        )
+    }
 }
 
 impl BoundElement {
     fn effective_specified(&self) -> SpecifiedStyle {
         self.base_specified.clone().merge(self.specified.clone())
+    }
+
+    fn view_style_values(&self, style: &ComputedStyle) -> Vec<(PropertyId, WhiskerValue)> {
+        let styles = self.view_styles.iter();
+        styles
+            .map(|&(view_style, member)| {
+                let (property, is_cpp) = self.kind.view_property(member);
+                let color = |color: &_| {
+                    RgbaColor::from_paint(&lower_color(color)).map_or(0xff00_0000, RgbaColor::argb)
+                };
+                (property, view_style.value(style, is_cpp, color))
+            })
+            .collect()
+    }
+
+    fn color_property(&self) -> Option<PropertyId> {
+        let mut styles = self.view_styles.iter();
+        let (_, member) = styles.find(|(style, _)| *style == ViewStyle::Color)?;
+        Some(self.kind.view_property(*member).0)
     }
 }
 
@@ -1793,6 +1827,10 @@ impl BindingState {
             if self.element(update.element)?.kind.receives_text_style() {
                 surface.set_text_style(node, update.resolved.computed())?;
             }
+            let entry = self.element(update.element)?;
+            for (property, value) in entry.view_style_values(update.resolved.computed()) {
+                surface.set_property(node, property, value)?;
+            }
             let background = background_resources.reconcile_node(
                 node,
                 &update.resolved.computed().paint().background_images,
@@ -1971,6 +2009,7 @@ impl BindingState {
                 layout_observers: None,
                 layout_batch_end_observers: Vec::new(),
                 style_initialized: false,
+                view_styles: &[],
                 opacity_transition: None,
                 color_transitions: None,
                 text_color_transition: None,
@@ -2400,6 +2439,7 @@ impl BindingState {
                 node,
                 style,
                 text_style,
+                view_styles: entry.view_style_values(computed),
                 background,
                 text,
             });
@@ -2431,6 +2471,9 @@ impl BindingState {
         surface.apply_computed_style(update.style);
         if let Some(style) = update.text_style {
             surface.set_text_style_snapshot(node, style)?;
+        }
+        for (property, value) in update.view_styles {
+            surface.set_property(node, property, value)?;
         }
         if let Some(background) = update.background {
             surface.apply_background_layers(background);

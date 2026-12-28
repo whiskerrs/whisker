@@ -104,7 +104,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("$0.", inner)),
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("$0.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
-        Type::Bytes => unreachable!("packed values own their bytes"),
+        Type::Bytes | Type::Color => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -121,7 +121,9 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Option(inner) => {
             format!("optional({value}) {{ $0.{} }}", write_value("$1", inner))
         }
-        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+            unreachable!("only an argument contains it")
+        }
         Type::Unit => String::new(),
     }
 }
@@ -238,7 +240,8 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
                 Type::I32 | Type::I64 => "arguments.integer()".into(),
                 Type::F32 | Type::F64 => "arguments.number()".into(),
                 Type::Data(_) => "arguments.position()".into(),
-                Type::List(_) | Type::Map(_) => {
+                Type::Color => "arguments.color()".into(),
+                Type::Option(_) | Type::List(_) | Type::Map(_) => {
                     format!("arguments.packed {{ {} }}", read_value("$0.", ty))
                 }
                 Type::Bytes => "arguments.bytes()".into(),
@@ -406,6 +409,7 @@ fn swift_type(ty: &Type) -> String {
         Type::Option(inner) => format!("{}?", swift_type(inner)),
         Type::List(inner) => format!("[{}]", swift_type(inner)),
         Type::Map(inner) => format!("[String: {}]", swift_type(inner)),
+        Type::Color => "WhiskerPlatformColor".into(),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -484,11 +488,12 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let glue = render(&clip(), "whisker-clip", "WhiskerClip").unwrap();
         for expected in [
-            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n    func setFits(_ fits: [String: Fit?])\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
+            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n    func setFits(_ fits: [String: Fit?])\n    func setColor(_ color: WhiskerPlatformColor)\n    func setFontFamily(_ family: String?)\n    func setLineHeight(_ height: Double?)\n    func setTextAlign(_ align: TextAlign)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
             "    ModuleGlue.registerView(\"whisker-clip:Clip\", check: 0x",
             "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { view, member, arguments in\n        let target = unsafeDowncast(view, to: Clip.self) as any ClipMethods\n",
             "            let a1: String = arguments.text()\n            ModuleGlue.start(view, arguments.integer()) { _ in\n                let value = try await target.capture(a0, a1)\n",
-            "        case 8: target.mark(arguments.packed { $0.list { $0.readMark() } }, arguments.packed { $0.list { $0.optional { $0.f32() } } })\n        case 9: target.setPoster(arguments.bytes())\n        case 10: target.setFits(arguments.packed { $0.map { $0.optional { $0.readFit() } } })\n",
+            "        case 8: target.mark(arguments.packed { $0.list { $0.readMark() } }, arguments.packed { $0.list { $0.optional { $0.f32() } } })\n        case 9: target.setPoster(arguments.bytes())\n        case 10: target.setFits(arguments.packed { $0.map { $0.optional { $0.readFit() } } })\n        case 11: target.setColor(arguments.color())\n        case 12: target.setFontFamily(arguments.packed { $0.optional { $0.text() } })\n        case 13: target.setLineHeight(arguments.packed { $0.optional { $0.number() } })\n        case 14: target.setTextAlign(arguments.position())\n",
+            "enum TextAlign: UInt32 {\n    case left, right, center, start, end\n}",
             "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
         ] {

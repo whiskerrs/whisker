@@ -25,6 +25,7 @@ use std::rc::Rc;
 use super::handle::Element;
 use crate::element::ElementTag;
 use crate::event::Dataset;
+use crate::module_object::ViewStyles;
 use crate::value::WhiskerValue;
 use whisker_engine::whisker_layout::LayoutParticipation;
 use whisker_protocol::{Accessibility, ElementSchema, LayoutGeometry};
@@ -309,6 +310,9 @@ pub trait DynRenderer {
 
     /// Sets a prop of a `#[whisker::view]` by its number.
     fn set_view_member(&self, _handle: Element, _member: u32, _value: WhiskerValue) {}
+
+    /// Sends the computed styles from now on as members of a `#[whisker::view]`.
+    fn bind_view_styles(&self, _handle: Element, _styles: ViewStyles) {}
 
     /// Queues an operation of a `#[whisker::view]` until the props set by the same work are in
     /// the next frame. Returns whether the queue was empty.
@@ -1185,6 +1189,11 @@ pub fn set_view_member(handle: Element, member: u32, value: WhiskerValue) {
         |renderer| renderer.set_view_member(handle, member, value),
         (),
     );
+}
+
+#[doc(hidden)]
+pub fn bind_view_styles(handle: Element, styles: ViewStyles) {
+    with_renderer(|renderer| renderer.bind_view_styles(handle, styles), ());
 }
 
 #[doc(hidden)]
