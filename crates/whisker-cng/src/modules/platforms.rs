@@ -59,7 +59,7 @@ pub(super) struct PlatformDeclarationRaw {
     pub package: Option<String>,
     /// Path inside the crate of the Rust module with the classes behind a module contract.
     pub module: Option<String>,
-    /// Cargo feature that only the generated application of the platform turns on.
+    /// Cargo feature that only the generated application turns on. Linux only.
     pub feature: Option<String>,
     pub sources: Option<String>,
 }
@@ -254,12 +254,9 @@ fn resolve_platform(
         "module `{package}` metadata.whisker.module.platforms.{}.package is only supported beside `manifest` for `android`",
         platform.name(),
     );
-    // The other applications do not name module crates in a Cargo.toml.
     anyhow::ensure!(
-        raw.feature.is_none()
-            || (raw.module.is_some()
-                && matches!(platform, ModulePlatform::Linux | ModulePlatform::Windows)),
-        "module `{package}` metadata.whisker.module.platforms.{}.feature is only supported beside `module` for `linux` and `windows`",
+        raw.feature.is_none() || (raw.module.is_some() && platform == ModulePlatform::Linux),
+        "module `{package}` metadata.whisker.module.platforms.{}.feature is only supported beside `module` for `linux`",
         platform.name(),
     );
     let declared = [&raw.kind, &raw.manifest, &raw.module, &raw.sources];

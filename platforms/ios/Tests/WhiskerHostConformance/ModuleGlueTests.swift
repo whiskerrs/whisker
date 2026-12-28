@@ -108,7 +108,7 @@ final class ModuleGlueTests: XCTestCase {
                 Self.sent.append("\(id) \(handler) \(line)")
             }
         })
-        Self.sent = []
+        Self.lock.withLock { Self.sent = [] }
         Self.created = nil
         XCTAssertEqual(found.check, 7)
     }
@@ -134,6 +134,11 @@ final class ModuleGlueTests: XCTestCase {
         return (answer, Self.reserved.map(Array.init))
     }
 
+    /// Without what an object of an earlier test still sends from its thread.
+    private func heard(_ id: Int64) -> [String] {
+        Self.lock.withLock { Self.sent.filter { $0.hasPrefix("\(id) ") } }
+    }
+
     private static func send(_ counted: Counted, _ handler: UInt32, _ line: Int32) {
         ModuleGlue.notify(counted, handler) { $0.i32(line) }
     }
@@ -141,17 +146,16 @@ final class ModuleGlueTests: XCTestCase {
     func testHandlersCalledBeforeRustKnowsTheObjectGoFirst() {
         let id = Int64(1) << 32 | 11
         _ = call(0, id)
-        let count = { Self.lock.withLock { Self.sent.count } }
         let deadline = Date() + 10
-        while count() < 1001 && Date() < deadline { usleep(1000) }
-        XCTAssertEqual(Self.sent, ["\(id) 1 258"] + (0..<1000).map { "\(id) 2 \($0)" })
+        while heard(id).count < 1001 && Date() < deadline { usleep(1000) }
+        XCTAssertEqual(heard(id), ["\(id) 1 258"] + (0..<1000).map { "\(id) 2 \($0)" })
         _ = call(1, id)
     }
 
     func testEndIsSentAfterTheHandlersCalledBeforeIt() {
         let id = Int64(1) << 32 | 13
         _ = call(16, id)
-        XCTAssertEqual(Self.sent, ["\(id) 1 7"] + Array(repeating: "\(id) \(UInt32.max) ", count: 2))
+        XCTAssertEqual(heard(id), ["\(id) 1 7"] + Array(repeating: "\(id) \(UInt32.max) ", count: 2))
         XCTAssertEqual(Counted.closes, 0, "Rust closes it")
         _ = call(1, id)
         XCTAssertEqual(Counted.closes, 1)
@@ -277,7 +281,6 @@ final class ModuleGlueTests: XCTestCase {
 
         let id = Int64(1) << 32 | 60
         // Another test's thread can still be sending.
-        let sent = { Self.lock.withLock { Self.sent.filter { $0.hasPrefix("\(id) ") } } }
         let operation: UInt32 = 1 << 31
         let text = bytes(UInt32(2)) + Data("é".utf8)
         record(9, 0, bytes(id) + bytes(Int64(found.view)))
@@ -298,7 +301,7 @@ final class ModuleGlueTests: XCTestCase {
         record(9, 3 | operation, bytes(2.0))
         apply()
         XCTAssertEqual(Clip.calls.suffix(2), ["[0.5, -1.0] [(\"é\", -3, -1, true)]", "seek 2.0"])
-        XCTAssertEqual(sent(), ["\(id) 1 7", "\(id) 1 7"])
+        XCTAssertEqual(heard(id), ["\(id) 1 7", "\(id) 1 7"])
 
         func waitFor(_ count: Int, _ call: String) async {
             for _ in 0..<10_000 where Clip.calls.filter({ $0 == call }).count < count { await Task.yield() }
@@ -319,6 +322,6 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertFalse(Clip.calls.contains("close"))
         await waitFor(1, "close")
         XCTAssertEqual(Clip.calls.suffix(2), ["stopped", "close"])
-        XCTAssertEqual(sent().count, 2, "a closed View is not heard")
+        XCTAssertEqual(heard(id).count, 2, "a closed View is not heard")
     }
 }

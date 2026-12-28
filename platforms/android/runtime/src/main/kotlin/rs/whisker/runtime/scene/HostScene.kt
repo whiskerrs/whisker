@@ -157,6 +157,7 @@ internal class HostScene(
                 "WhiskerView",
                 "Frame validation failed: snapshot=$stagedSnapshot, revision=$stagedTargetRevision, operations=${stagedOperations.size}",
             )
+            stagedOperations.clear()
             return false
         }
         return try {
@@ -182,6 +183,8 @@ internal class HostScene(
             Log.e("WhiskerView", "Frame commit failed", error)
             false
         } finally {
+            // `views` is memory that Rust frees when the call ends.
+            stagedOperations.clear()
             eventGate.endFrame()
         }
     }

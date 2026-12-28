@@ -47,7 +47,12 @@ async fn load() {
           else if (member === 4) events.push(JSON.stringify(call.list(1, (reader) => [
             reader.text(), reader.i32(), reader.optional(() => reader.f32()) ?? null, reader.i64() + '', reader.f64(), reader.bool(),
           ])));
-          else if (member === 6) events.push(`bytes ${{call.bytes(1)}} ${{call.bytes(2).length}}`);
+          else if (member === 6) {{
+            const [first, second] = [call.bytes(1), call.bytes(2)];
+            // Rust's memory has to grow to receive this.
+            notify(target, 0, (writer) => writer.text('x'.repeat(2 ** 26)));
+            events.push(`bytes ${{first}} ${{second.length}}`);
+          }}
           else call.start(1, 'capture', [], (value) => value);
         }});
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{

@@ -899,8 +899,7 @@ async fn shows_the_position() {
 - **Time is seconds in `f64`.** `Duration` is not a contract type. Wrap the object
   to offer it.
 - **`&[u8]` in a synchronous call is borrowed for that call only.** Whoever keeps
-  it copies it. On the Web, calling a handler can move Rust's memory and leave the
-  array empty, so read it or copy it with `slice()` first.
+  it copies it. `propsApplied` is another call.
 - **A prop of type `&[u8]` takes a `Vec<u8>`** or a signal of one in `render!`.
 - **Large data is copied as `Vec<u8>`.** If the copy ever matters, the answer is a
   type that wraps platform memory, not an attribute.
@@ -985,7 +984,7 @@ windows = { version = "…", features = ["…"] }
 
   Only the application that Whisker generates turns the feature on. In `lib.rs`,
   the module is behind `#[cfg(all(target_os = "linux", feature = "gtk"))]`.
-  `feature` is also available for `windows`.
+  Only `linux` can have a `feature` so far.
 - App-wide settings such as permissions and Info.plist belong to a plugin.
 
 ### System libraries on Linux
