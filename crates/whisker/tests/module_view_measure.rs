@@ -56,13 +56,6 @@ fn measured() -> Vec<Asked> {
     MEASURED.take()
 }
 
-fn size(width: f64, height: f64) -> Size {
-    let mut size = Size::default();
-    size.width = width;
-    size.height = height;
-    size
-}
-
 struct FakeField(RefCell<Vec<String>>);
 
 impl FieldSpec for FakeField {
@@ -105,7 +98,7 @@ impl FieldSpec for FakeField {
         } else {
             natural
         };
-        size(width, lines * line_height.unwrap_or(font_size))
+        Size::new(width, lines * line_height.unwrap_or(font_size))
     }
 }
 
@@ -262,7 +255,7 @@ impl BadgeSpec for FakeBadge {
     }
 
     fn intrinsic(_: MeasureSpace) -> Size {
-        size(7.0, 8.0)
+        Size::new(7.0, 8.0)
     }
 }
 
@@ -283,7 +276,7 @@ impl TagSpec for FakeTag {
     }
 
     fn measure(space: MeasureSpace) -> Size {
-        size(5.0 * space.scale_factor, 6.0)
+        Size::new(5.0 * space.scale_factor, 6.0)
     }
 }
 
