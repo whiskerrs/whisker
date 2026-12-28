@@ -37,6 +37,11 @@ cargo clippy --workspace --all-targets -- -D warnings   # warnings are errors
 `cargo fmt --all` (no `--check`) applies formatting. Coverage is wired up:
 `cargo coverage` (HTML) / `cargo coverage-text` (see [`.cargo/config.toml`](.cargo/config.toml)).
 
+Host conformance tests run on a pull request only for the platforms it is
+labelled with: `apple`, `android`, `web`, `linux`, `windows`. The `apple` label
+also builds the generated iOS and macOS apps. All of them run on `main` after
+the merge.
+
 ## Running an example on a device
 
 The dev loop is the `whisker` CLI's `run` subcommand. **Always run it through

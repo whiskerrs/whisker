@@ -21,7 +21,7 @@ env:
 
 jobs:
   # Pull requests skip the jobs no changed file can affect; pushes, merge-queue
-  # runs and dispatches run everything.
+  # runs and dispatches run all of those.
   changes:
     name: Changed areas
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -32,10 +32,7 @@ jobs:
     outputs:
       rust: ${{ github.event_name != 'pull_request' || steps.areas.outputs.rust == 'true' }}
       android: ${{ github.event_name != 'pull_request' || steps.areas.outputs.android == 'true' }}
-      apple: ${{ github.event_name != 'pull_request' || steps.areas.outputs.apple == 'true' }}
       linux: ${{ github.event_name != 'pull_request' || steps.areas.outputs.linux == 'true' }}
-      windows: ${{ github.event_name != 'pull_request' || steps.areas.outputs.windows == 'true' }}
-      web: ${{ github.event_name != 'pull_request' || steps.areas.outputs.web == 'true' }}
       webview: ${{ github.event_name != 'pull_request' || steps.webview.outputs.webview == 'true' }}
     steps:
       # Rust tests read native sources (templates, Package.swift, ABI headers),
@@ -69,16 +66,6 @@ jobs:
               - '!packages/*/windows/**'
               - '!platforms/web/**'
               - '!packages/*/web/**'
-            apple:
-              - *rust
-              - '!platforms/android/**'
-              - '!packages/*/android/**'
-              - '!platforms/linux/**'
-              - '!packages/*/linux/**'
-              - '!platforms/windows/**'
-              - '!packages/*/windows/**'
-              - '!platforms/web/**'
-              - '!packages/*/web/**'
             linux:
               - *rust
               - '!platforms/android/**'
@@ -92,32 +79,6 @@ jobs:
               - '!packages/*/windows/**'
               - '!platforms/web/**'
               - '!packages/*/web/**'
-            windows:
-              - *rust
-              - '!platforms/android/**'
-              - '!packages/*/android/**'
-              - '!platforms/ios/**'
-              - '!packages/*/ios/**'
-              - '!packages/*/apple/**'
-              - '!Package.swift'
-              - '!Package.resolved'
-              - '!platforms/linux/**'
-              - '!packages/*/linux/**'
-              - '!platforms/web/**'
-              - '!packages/*/web/**'
-            web:
-              - *rust
-              - '!platforms/android/**'
-              - '!packages/*/android/**'
-              - '!platforms/ios/**'
-              - '!packages/*/ios/**'
-              - '!packages/*/apple/**'
-              - '!Package.swift'
-              - '!Package.resolved'
-              - '!platforms/linux/**'
-              - '!packages/*/linux/**'
-              - '!platforms/windows/**'
-              - '!packages/*/windows/**'
       - id: webview
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
@@ -126,6 +87,11 @@ jobs:
             webview:
               - 'packages/whisker-webview/**'
               - '.github/workflows/ci.yml'
+
+  host-conformance:
+    name: Hosts
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/host-conformance.yml
 
   test:
     name: cargo test
@@ -285,53 +251,6 @@ jobs:
           packages: platform-tools
       - run: cargo xtask android-unit-test
 
-  # GitHub cancels a job it finds no Apple silicon runner for within 15 minutes,
-  # so the macOS checks share one job: each extra one is another chance to fail.
-  apple:
-    name: Apple Hosts (iOS / macOS)
-    needs: changes
-    if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim,x86_64-apple-ios
-      - uses: Swatinem/rust-cache@v2
-      - name: WebView origin policy (Swift)
-        if: needs.changes.outputs.webview == 'true'
-        working-directory: packages/whisker-webview
-        run: |
-          mkdir -p build
-          swiftc -parse-as-library ios/Sources/WhiskerWebview/OriginPolicy.swift tests/OriginPolicyTest.swift -o build/origin-policy
-          build/origin-policy tests
-      - name: Build and inspect generated iOS consumer
-        if: ${{ !cancelled() }}
-        run: cargo xtask mobile-link-test ios
-        # Cross-target feature flags can emit rustc's own compatibility
-        # warnings. The regular clippy job remains the source warning gate.
-        env:
-          RUSTFLAGS: ""
-      - name: Check the packaged crates for iOS
-        if: ${{ !cancelled() }}
-        run: cargo xtask packaged-check ios
-        env:
-          RUSTFLAGS: ""
-      - name: Build and inspect generated macOS consumer
-        if: ${{ !cancelled() }}
-        run: cargo xtask mobile-link-test macos
-        env:
-          RUSTFLAGS: ""
-      - name: Build generated app with embedded Share Extension
-        if: ${{ !cancelled() }}
-        run: cargo test -p whisker-cng --test ios_project xcode_builds_app_and_embedded_share_extension -- --ignored
-      - name: Host conformance (macOS)
-        if: ${{ !cancelled() }}
-        run: cargo xtask host-conformance macos
-      - name: Host conformance (iOS)
-        if: ${{ !cancelled() }}
-        run: cargo xtask host-conformance ios
-
   webview-origin-policy-kotlin:
     name: WebView origin policy (Kotlin)
     needs: changes
@@ -382,64 +301,6 @@ jobs:
           # other three are the security-relevant gates.
           command: check advisories bans sources
 
-  host-conformance-linux:
-    name: Host conformance (Linux / GTK4)
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install GTK, fonts, and a virtual display
-        run: bash .github/scripts/install-ubuntu-packages.sh libgtk-4-dev libgl1-mesa-dri xvfb fonts-dejavu-core fonts-noto-core
-      - run: xvfb-run -a cargo xtask host-conformance linux
-      - run: xvfb-run -a cargo test -p whisker-image -p whisker-input -p whisker-svg --features whisker-image/gtk,whisker-input/gtk,whisker-svg/gtk
-      - name: Build the Host with Hot Reload
-        run: cargo check -p whisker-linux --features hot-reload
-
-  host-conformance-windows:
-    name: Host conformance (Windows / WinUI 3)
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Restore the Windows App SDK and install its runtime
-        shell: pwsh
-        working-directory: platforms/windows/host
-        run: |
-          nuget restore packages.config -PackagesDirectory packages -NonInteractive
-          $msix = Resolve-Path packages/Microsoft.WindowsAppSDK.Runtime.*/tools/MSIX/win10-x64
-          foreach ($name in 'Microsoft.WindowsAppRuntime.2.msix', 'Microsoft.WindowsAppRuntime.Main.2.msix', 'Microsoft.WindowsAppRuntime.Singleton.2.msix', 'Microsoft.WindowsAppRuntime.DDLM.2.msix') {
-            Add-AppxPackage -Path (Join-Path $msix $name)
-          }
-      - run: cargo xtask host-conformance windows
-      - name: Build the Host with Hot Reload
-        run: cargo check -p whisker-windows --features hot-reload
-
-  host-conformance-web:
-    name: Host conformance (Web / Chrome)
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack
-      - name: Install TypeScript
-        run: npm install --global typescript@5
-      - run: cargo xtask host-conformance web
-      - run: cargo test -p whisker-build typescript -- --ignored
-      - run: cargo xtask rust-host-link-test web
-
   rust-host-link-test-linux:
     name: Rust Host module link (Linux)
     needs: changes
@@ -452,30 +313,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask rust-host-link-test linux
-
-  host-conformance-android:
-    name: Host conformance (Android)
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          profile: pixel_7_pro
-          script: cargo xtask host-conformance android
 
   coverage:
     name: coverage (cargo-llvm-cov)
