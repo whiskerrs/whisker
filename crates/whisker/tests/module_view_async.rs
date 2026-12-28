@@ -1,6 +1,7 @@
-//! `async` operations and `Vec` arguments of a `#[whisker::view]`.
+//! `async` operations, and `Vec` and `BTreeMap` arguments, of a `#[whisker::view]`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::rc::Rc;
 
@@ -41,7 +42,9 @@ pub struct Page {}
 pub trait PageSpec {
     #[prop(default = vec!["*".into()])]
     fn set_origins(&self, origins: Vec<String>);
-    fn mark(&self, marks: Vec<Mark>, by: Vec<Option<f64>>);
+    #[prop(default = BTreeMap::new())]
+    fn set_headers(&self, headers: BTreeMap<String, String>);
+    fn mark(&self, marks: Vec<Mark>, by: Vec<Option<f64>>, kinds: BTreeMap<String, Kind>);
     fn show(&self, name: &str);
     async fn evaluate(&self, script: &str, kinds: Vec<Kind>) -> Result<String, ModuleError>;
     async fn count(&self) -> Result<i32, ModuleError>;
@@ -62,8 +65,14 @@ impl PageSpec for FakePage {
         self.calls.borrow_mut().push(format!("origins {origins:?}"));
     }
 
-    fn mark(&self, marks: Vec<Mark>, by: Vec<Option<f64>>) {
-        self.calls.borrow_mut().push(format!("{marks:?} {by:?}"));
+    fn set_headers(&self, headers: BTreeMap<String, String>) {
+        self.calls.borrow_mut().push(format!("headers {headers:?}"));
+    }
+
+    fn mark(&self, marks: Vec<Mark>, by: Vec<Option<f64>>, kinds: BTreeMap<String, Kind>) {
+        self.calls
+            .borrow_mut()
+            .push(format!("{marks:?} {by:?} {kinds:?}"));
     }
 
     fn show(&self, name: &str) {
@@ -92,13 +101,14 @@ fn count(page: ElementRef<Page>) -> JoinHandle<Result<i32, ModuleError>> {
 }
 
 #[whisker::test]
-async fn a_vec_arrives_with_all_its_items() {
+async fn collections_arrive_with_all_their_items() {
     let fakes = set_host::<Page, FakePage>();
     let page = ElementRef::<Page>::new();
     let origins = signal(vec![String::from("é"), String::new()]);
+    let headers = signal(BTreeMap::new());
     mount(render! {
         View {
-            Page(element_ref: page, origins: origins)
+            Page(element_ref: page, origins: origins, headers: headers)
             Page()
         }
     });
@@ -106,23 +116,33 @@ async fn a_vec_arrives_with_all_its_items() {
     let [first, second] = &fakes.alive()[..] else {
         panic!("two pages");
     };
-    assert_eq!(first.calls.take(), [r#"origins ["é", ""]"#]);
-    assert_eq!(second.calls.take(), [r#"origins ["*"]"#]);
+    assert_eq!(first.calls.take(), [r#"origins ["é", ""]"#, "headers {}"]);
+    assert_eq!(second.calls.take(), [r#"origins ["*"]"#, "headers {}"]);
 
     origins.set(Vec::new());
+    headers.set(BTreeMap::from([
+        ("é".into(), "1".into()),
+        ("b".into(), String::new()),
+    ]));
     let mark = Mark {
         at: -1,
         size: Some(0.5),
         name: "名".into(),
         kind: Kind::Bold,
     };
-    page.mark(vec![mark.clone(), Mark { size: None, ..mark }], vec![None]);
+    let kinds = BTreeMap::from([("a".into(), Kind::Bold)]);
+    page.mark(
+        vec![mark.clone(), Mark { size: None, ..mark }],
+        vec![None],
+        kinds,
+    );
     settled().await;
     assert_eq!(
         first.calls.take(),
         [
             "origins []",
-            r#"[Mark { at: -1, size: Some(0.5), name: "名", kind: Bold }, Mark { at: -1, size: None, name: "名", kind: Bold }] [None]"#
+            r#"headers {"b": "", "é": "1"}"#,
+            r#"[Mark { at: -1, size: Some(0.5), name: "名", kind: Bold }, Mark { at: -1, size: None, name: "名", kind: Bold }] [None] {"a": Bold}"#
         ]
     );
 }
@@ -143,11 +163,12 @@ async fn an_async_operation_runs_in_order_and_answers() {
         })
     );
     let mut calls = fakes.alive()[0].calls.take();
-    calls[1..3].sort();
+    calls[2..4].sort();
     assert_eq!(
         calls,
         [
             r#"origins ["*"]"#,
+            "headers {}",
             "evaluate 1",
             "show after",
             "evaluate throw"

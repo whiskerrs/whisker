@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use whisker::{ModuleError, RwSignal};
 
 #[whisker::data]
@@ -40,7 +42,7 @@ pub trait NotesSpec {
     fn seek(&self, to: i64) -> Result<i64, ModuleError>;
     fn width(&self) -> Result<Option<f64>, ModuleError>;
     fn last(&self) -> Result<Option<Note>, ModuleError>;
-    fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: Vec<Option<f32>>);
+    fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: BTreeMap<String, Option<f32>>);
     fn attach(&self, name: &str, bytes: &[u8]) -> Result<i64, ModuleError>;
     async fn load(&self, name: &str, order: Order, format: Format) -> Result<Note, ModuleError>;
 }

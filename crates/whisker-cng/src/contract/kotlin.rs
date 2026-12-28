@@ -127,6 +127,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("{from}text()"),
         Type::Option(inner) => format!("{from}optional {{ {} }}", read_value("it.", inner)),
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("it.", inner)),
+        Type::Map(inner) => format!("{from}map {{ {} }}", read_value("it.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
         Type::Bytes => unreachable!("packed values own their bytes"),
         Type::Unit => String::new(),
@@ -147,7 +148,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
-        Type::List(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -218,7 +219,7 @@ fn packed_size(ty: &Type) -> usize {
         Type::I64 | Type::F64 => 8,
         Type::Str | Type::String | Type::Data(_) => 64,
         Type::Option(inner) => 1 + packed_size(inner),
-        Type::List(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
     }
 }
 
@@ -247,9 +248,7 @@ fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
                 Type::F32 => "arguments.number().toFloat()".into(),
                 Type::F64 => "arguments.number()".into(),
                 Type::Data(data) => format!("{}[arguments.integer().toInt()]", case_list(data)),
-                Type::List(item) => {
-                    format!("arguments.packedList {{ {} }}", read_value("it.", item))
-                }
+                Type::List(_) | Type::Map(_) => read_value("arguments.packed().", ty),
                 Type::Bytes => "arguments.bytes()".into(),
                 _ => "arguments.text()".into(),
             })
@@ -437,7 +436,7 @@ fn parameters(method: &Method) -> String {
                 .map(|(index, (_, ty))| match ty {
                     Type::I32 | Type::I64 | Type::Data(_) => format!("a{index}: Long"),
                     Type::F32 | Type::F64 => format!("a{index}: Double"),
-                    Type::List(_) => format!("a{index}: ByteArray"),
+                    Type::List(_) | Type::Map(_) => format!("a{index}: ByteArray"),
                     ty => format!("a{index}: {}", kotlin_type(ty)),
                 }),
         )
@@ -452,7 +451,7 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         Type::I32 => format!("a{index}.toInt()"),
         Type::F32 => format!("a{index}.toFloat()"),
         Type::Bytes => format!("a{index}.asReadOnlyBuffer()"),
-        Type::List(_) => read_value(&format!("ModuleReader(a{index})."), ty),
+        Type::List(_) | Type::Map(_) => read_value(&format!("ModuleReader(a{index})."), ty),
         _ => format!("a{index}"),
     })
 }
@@ -478,7 +477,7 @@ fn jni_type(ty: &Type) -> &'static str {
         Type::Bool => "Z",
         Type::I32 | Type::I64 => "J",
         Type::F32 | Type::F64 => "D",
-        Type::List(_) => "[B",
+        Type::List(_) | Type::Map(_) => "[B",
         Type::Bytes => "Ljava/nio/ByteBuffer;",
         ty if ty.is_packed() => "[B",
         _ => "Ljava/lang/String;",
@@ -504,6 +503,7 @@ fn kotlin_type(ty: &Type) -> String {
         Type::Bytes => "java.nio.ByteBuffer".into(),
         Type::Option(inner) => format!("{}?", kotlin_type(inner)),
         Type::List(inner) => format!("List<{}>", kotlin_type(inner)),
+        Type::Map(inner) => format!("Map<String, {}>", kotlin_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -562,10 +562,10 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let files = render(&clip(), "whisker-clip", "WhiskerClipBehaviors", "a.b").unwrap();
         for expected in [
-            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n\n    protected fun ended(at: Double) {\n",
+            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n    public abstract fun setFits(fits: Map<String, Fit?>)\n\n    protected fun ended(at: Double) {\n",
             "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
             "                val a1 = arguments.text()\n                ModuleGlue.start(target, arguments.integer()) { ModuleWriter().apply { optional(target.capture(a0, a1)) { put(it) } }.finish() }\n",
-            "            8 -> target.mark(arguments.packedList { it.readMark() }, arguments.packedList { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n",
+            "            8 -> target.mark(arguments.packed().list { it.readMark() }, arguments.packed().list { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n            10 -> target.setFits(arguments.packed().map { it.optional { it.readFit() } })\n",
             "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",
         ] {
@@ -606,7 +606,7 @@ mod tests {
             "    protected fun onMoved(writer: Double, `in`: Long) {\n        ModuleGlue.notify(this, 1, ModuleWriter(16).apply {\n            f64(writer)\n            i64(`in`)\n        })\n",
             "    fun seek_11(id: Long, a0: Long, a1: Double): Long {\n        return (ModuleGlue.get(id) as Notes).seek(a0, a1.toFloat()).toLong()\n",
             "(it as Notes).length(a0.toInt())",
-            "    fun tag_15(id: Long, a0: ByteArray, a1: ByteArray, call: Long) {\n        ModuleGlue.start(id, call) { (it as Notes).tag(ModuleReader(a0).list { it.text() }, ModuleReader(a1).list { it.readOrder() }) }\n",
+            "    fun tag_15(id: Long, a0: ByteArray, a1: ByteArray, call: Long) {\n        ModuleGlue.start(id, call) { (it as Notes).tag(ModuleReader(a0).list { it.text() }, ModuleReader(a1).map { it.readOrder() }) }\n",
             "    fun attach_16(id: Long, a0: String, a1: java.nio.ByteBuffer): Boolean {\n        return (ModuleGlue.get(id) as Notes).attach(a0, a1.asReadOnlyBuffer())\n",
             "public enum class Order { Newest, Title }",
             "fun sort_7(id: Long, a0: Long)",

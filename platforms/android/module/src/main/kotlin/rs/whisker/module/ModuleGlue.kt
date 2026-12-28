@@ -334,11 +334,15 @@ public class ModuleReader internal constructor(bytes: ByteBuffer) {
 
     public inline fun <T> list(read: (ModuleReader) -> T): List<T> = List(position()) { read(this) }
 
-    /** A list in a frame, where the length in bytes comes first. */
-    public inline fun <T> packedList(read: (ModuleReader) -> T): List<T> {
-        position()
-        return list(read)
+    public inline fun <T> map(read: (ModuleReader) -> T): Map<String, T> {
+        val count = position()
+        return LinkedHashMap<String, T>().apply {
+            repeat(count) { put(text(), read(this@ModuleReader)) }
+        }
     }
+
+    /** A collection in a frame, where the length in bytes comes first. */
+    public fun packed(): ModuleReader = apply { position() }
 }
 
 /** Packs values for Rust. Used by generated code. */

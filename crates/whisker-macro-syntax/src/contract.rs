@@ -93,6 +93,8 @@ pub enum Type {
     Option(Box<Type>),
     /// `Vec<T>`, only as an argument.
     List(Box<Type>),
+    /// `BTreeMap<String, T>`, only as an argument.
+    Map(Box<Type>),
     Data(Ident),
 }
 
@@ -299,7 +301,7 @@ fn parse_struct(item: &ItemStruct) -> Result<Data> {
             if ty.borrows() || contains(&ty, &Type::Unit) {
                 return Err(Error::new(field.ty.span(), "a field cannot have this type"));
             }
-            not_a_list(&ty, &field.ty)?;
+            not_a_collection(&ty, &field.ty)?;
             Ok((field.ident.clone().expect("named field"), ty))
         })
         .collect::<Result<_>>()?;
@@ -427,7 +429,7 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
             if matches!(ty, Type::Unit | Type::String | Type::Option(_)) {
                 return Err(Error::new(
                     argument.span(),
-                    "only `bool`, numbers, `&str`, `&[u8]`, enum and `Vec` arguments are implemented so far",
+                    "only `bool`, numbers, `&str`, `&[u8]`, enum, `Vec` and `BTreeMap` arguments are implemented so far",
                 ));
             }
             if ty == Type::Bytes && signature.asyncness.is_some() {
@@ -556,7 +558,7 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             if contains(&ty, &Type::Unit) {
                 return Err(Error::new(argument.span(), "an argument cannot be `()`"));
             }
-            not_a_list(&ty, argument)?;
+            not_a_collection(&ty, argument)?;
             Ok((name, ty))
         })
         .collect::<Result<_>>()?;
@@ -614,7 +616,7 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
             "a method cannot return borrowed bytes",
         ));
     }
-    not_a_list(&value_type, value)?;
+    not_a_collection(&value_type, value)?;
     Ok((value_type, true))
 }
 
@@ -660,8 +662,28 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
         if parsed.borrows() || contains(&parsed, &Type::Unit) {
             return Err(Error::new(item.span(), "a `Vec` cannot contain this type"));
         }
-        not_a_list(&parsed, item)?;
+        not_a_collection(&parsed, item)?;
         return Ok(Type::List(Box::new(parsed)));
+    }
+    if let Some((name, arguments)) = generic(ty)
+        && name == "BTreeMap"
+        && let [key, value] = &arguments[..]
+    {
+        if plain_name(key).is_none_or(|name| name != "String") {
+            return Err(Error::new(
+                key.span(),
+                "the key of a `BTreeMap` is a `String`",
+            ));
+        }
+        let parsed = parse_type(value)?;
+        if parsed.borrows() || contains(&parsed, &Type::Unit) {
+            return Err(Error::new(
+                value.span(),
+                "a `BTreeMap` cannot contain this type",
+            ));
+        }
+        not_a_collection(&parsed, value)?;
+        return Ok(Type::Map(Box::new(parsed)));
     }
     let Some(name) = plain_name(ty) else {
         return Err(Error::new(
@@ -693,19 +715,22 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
 }
 
 fn contains(ty: &Type, wanted: &Type) -> bool {
-    ty == wanted || matches!(ty, Type::Option(inner) | Type::List(inner) if contains(inner, wanted))
+    let inner = match ty {
+        Type::Option(inner) | Type::List(inner) | Type::Map(inner) => inner,
+        _ => return ty == wanted,
+    };
+    contains(inner, wanted)
 }
 
-fn not_a_list(ty: &Type, at: &impl Spanned) -> Result<()> {
-    let is_list = match ty {
-        Type::List(_) => true,
-        Type::Option(inner) => matches!(**inner, Type::List(_)),
-        _ => false,
+fn not_a_collection(ty: &Type, at: &impl Spanned) -> Result<()> {
+    let ty = match ty {
+        Type::Option(inner) => inner,
+        ty => ty,
     };
-    if is_list {
+    if matches!(ty, Type::List(_) | Type::Map(_)) {
         return Err(Error::new(
             at.span(),
-            "`Vec` is implemented only as an argument of a method so far",
+            "`Vec` and `BTreeMap` are implemented only as an argument of a method so far",
         ));
     }
     Ok(())
@@ -929,6 +954,9 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
             hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
         }
         Type::List(inner) => hash_number(hash_text(HASH_START, "Vec"), type_value(inner, data)?),
+        Type::Map(inner) => {
+            hash_number(hash_text(HASH_START, "BTreeMap"), type_value(inner, data)?)
+        }
         Type::Data(name) => {
             let name = name.unraw().to_string();
             let found = data
@@ -1038,6 +1066,22 @@ mod tests {
             ),
             (
                 format!("{new} fn all(&self) -> Result<Vec<bool>, ModuleError>;"),
+                "only as an argument",
+            ),
+            (
+                format!("{new} fn set(&self, to: BTreeMap<i32, bool>);"),
+                "is a `String`",
+            ),
+            (
+                format!("{new} fn set(&self, to: BTreeMap<String, &str>);"),
+                "cannot contain this type",
+            ),
+            (
+                format!("{new} fn set(&self, to: BTreeMap<String, Vec<bool>>);"),
+                "only as an argument",
+            ),
+            (
+                format!("{new} fn all(&self) -> Result<BTreeMap<String, bool>, ModuleError>;"),
                 "only as an argument",
             ),
             (

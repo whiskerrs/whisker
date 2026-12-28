@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use futures_channel::oneshot;
@@ -38,7 +39,7 @@ impl NotesSpec for FakeNotes {
         self.calls.borrow_mut().push(format!("rename {to}"));
     }
 
-    fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: Vec<Option<f32>>) {
+    fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: BTreeMap<String, Option<f32>>) {
         let call = format!("tag {tags:?} {} {widths:?}", notes.len());
         self.calls.borrow_mut().push(call);
     }
@@ -116,10 +117,14 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     let fakes = whisker::test::set_host::<Notes, FakeNotes>();
     let notes = Notes::new("inbox", false).unwrap();
     notes.rename("archive");
-    notes.tag(vec!["a".into()], Vec::new(), vec![None, Some(0.5)]);
+    let widths = BTreeMap::from([("é".into(), None), ("b".into(), Some(0.5))]);
+    notes.tag(vec!["a".into()], Vec::new(), widths);
     assert_eq!(
         *fakes.alive()[0].calls.borrow(),
-        ["rename archive", r#"tag ["a"] 0 [None, Some(0.5)]"#]
+        [
+            "rename archive",
+            r#"tag ["a"] 0 {"b": Some(0.5), "é": None}"#
+        ]
     );
     assert_eq!(notes.attach("a", &[1, 255]), Ok(256));
     assert_eq!(notes.read("known"), Ok(Some("inbox text".into())));
