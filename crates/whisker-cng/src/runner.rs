@@ -203,6 +203,7 @@ fn run_inner(configure: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
                 .canonicalize()?
         }
     };
+    let manifest = crate::without_verbatim_prefix(&manifest);
     let crate_dir = manifest.parent().context("manifest has no parent")?;
     std::env::set_current_dir(crate_dir).context("enter application directory")?;
     let default_report = crate_dir.join("target/.whisker/generation.json");

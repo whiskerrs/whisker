@@ -22,10 +22,8 @@ pub(crate) const RESERVED_FILES: [&str; 3] = ["whisker.ts", "check.ts", "glue.ts
 
 /// Reads the author's folder together with the generated one, as if they were one.
 pub(crate) fn tsconfig(sources: &Path) -> serde_json::Value {
-    // TypeScript does not read the `\\?\` prefix Windows adds to a canonical path.
-    let sources = sources
+    let sources = crate::without_verbatim_prefix(sources)
         .to_string_lossy()
-        .replace(r"\\?\", "")
         .replace('\\', "/");
     serde_json::json!({
         "compilerOptions": {

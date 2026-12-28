@@ -134,7 +134,9 @@ pub fn read_generated(cargo_toml_override: Option<&Path>) -> Result<ResolvedMani
         .join("target/.whisker/generation.json");
     let report: GenerationReport = serde_json::from_slice(&std::fs::read(report)?)?;
     anyhow::ensure!(
-        report.schema_version == 1 && report.crate_dir == cargo_toml.parent().unwrap(),
+        report.schema_version == 1
+            && report.crate_dir.canonicalize().ok()
+                == cargo_toml.parent().unwrap().canonicalize().ok(),
         "invalid generation report"
     );
     Ok(from_report(report))
@@ -219,6 +221,7 @@ pub(crate) fn application_manifest(cargo_toml_override: Option<&Path>) -> Result
     // surfaces as posix-spawn ENOENT.
     let cargo_toml = std::fs::canonicalize(&cargo_toml)
         .with_context(|| format!("canonicalize {}", cargo_toml.display()))?;
+    let cargo_toml = whisker_cng::without_verbatim_prefix(&cargo_toml);
     parse_package_name(&cargo_toml)?;
     Ok(cargo_toml)
 }

@@ -414,7 +414,9 @@ fn resolve_typescript(package: &str, manifest: &Path) -> Result<ResolvedPlatform
         .context("package.json without a directory")?
         .canonicalize()
         .with_context(|| format!("canonicalize the folder of {}", manifest.display()))?;
-    Ok(ResolvedPlatformImplementation::TypeScript(folder))
+    Ok(ResolvedPlatformImplementation::TypeScript(
+        crate::without_verbatim_prefix(&folder),
+    ))
 }
 
 fn resolve_native_manifest(
@@ -441,7 +443,7 @@ fn resolve_native_manifest(
     })?;
     Ok(ResolvedPlatformImplementation::NativeManifest(
         ResolvedNativeManifest {
-            path,
+            path: crate::without_verbatim_prefix(&path),
             kind,
             kotlin_package: kotlin_package.map(Into::into),
         },
@@ -526,7 +528,7 @@ fn resolve_rust_manifest(
     Ok(ResolvedPlatformImplementation::RustHost(
         ResolvedRustModuleContribution {
             package: actual_package.to_string(),
-            source: ResolvedRustHostSource::Path(root),
+            source: ResolvedRustHostSource::Path(crate::without_verbatim_prefix(&root)),
         },
     ))
 }
@@ -625,7 +627,7 @@ fn resolve_legacy_rust_host(
         .with_context(|| format!("canonicalize {target} Host crate {}", cargo_toml.display()))?;
     Ok(Some(ResolvedRustModuleContribution {
         package: host_package.to_string(),
-        source: ResolvedRustHostSource::Path(host_root),
+        source: ResolvedRustHostSource::Path(crate::without_verbatim_prefix(&host_root)),
     }))
 }
 

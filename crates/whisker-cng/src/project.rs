@@ -45,9 +45,11 @@ pub fn generate_with_runner(
         selection.target.is_none() || targets.len() == 1,
         "--cargo-target requires exactly one generation platform"
     );
-    let manifest = manifest_path
-        .canonicalize()
-        .context("resolve application manifest")?;
+    let manifest = crate::without_verbatim_prefix(
+        &manifest_path
+            .canonicalize()
+            .context("resolve application manifest")?,
+    );
     let metadata = cargo_metadata::MetadataCommand::new()
         .manifest_path(&manifest)
         .features(cargo_metadata::CargoOpt::AllFeatures)
@@ -159,7 +161,12 @@ pub fn generate_with_runner(
         .arg("--target")
         .arg(crate::generator::host_target()?)
         .arg("--target-dir")
-        .arg(metadata.target_directory.join(".whisker/generator-build"))
+        .arg(crate::without_verbatim_prefix(
+            metadata
+                .target_directory
+                .join(".whisker/generator-build")
+                .as_std_path(),
+        ))
         .arg("--")
         .arg("--manifest-path")
         .arg(&manifest)
@@ -193,7 +200,8 @@ pub fn generate_with_runner(
         "generator did not preserve the requested Cargo selection; update the application whisker-cng dependency"
     );
     ensure!(
-        generated.crate_dir == crate_dir && generated.package == package.name,
+        generated.crate_dir.canonicalize().ok() == crate_dir.canonicalize().ok()
+            && generated.package == package.name,
         "generator reported a different application"
     );
     let expected = if targets.is_empty() {
@@ -210,9 +218,10 @@ pub fn generate_with_runner(
     Ok(generated)
 }
 
-/// The package at the canonical path `manifest`, which on Windows starts with
-/// `\\?\` while the paths Cargo reports may not.
+/// The package at `manifest`, compared in canonical form because on Windows only
+/// one of the two paths may start with `\\?\`.
 pub(crate) fn package_at<'a>(metadata: &'a Metadata, manifest: &Path) -> Option<&'a Package> {
+    let manifest = manifest.canonicalize().ok()?;
     metadata.packages.iter().find(|package| {
         package
             .manifest_path
@@ -227,9 +236,11 @@ pub(crate) fn package_at<'a>(metadata: &'a Metadata, manifest: &Path) -> Option<
 /// The executable links `whisker` alone — none of the generator's
 /// plugins — so it cannot be broken by, or break, project generation.
 pub fn run_store(manifest_path: &Path) -> Result<Option<Vec<u8>>> {
-    let manifest = manifest_path
-        .canonicalize()
-        .context("resolve application manifest")?;
+    let manifest = crate::without_verbatim_prefix(
+        &manifest_path
+            .canonicalize()
+            .context("resolve application manifest")?,
+    );
     let crate_dir = manifest.parent().context("manifest has no parent")?;
     let source = crate_dir.join("store.rs");
     if !source.is_file() {
@@ -284,7 +295,12 @@ pub fn run_store(manifest_path: &Path) -> Result<Option<Vec<u8>>> {
         .arg("--target")
         .arg(crate::generator::host_target()?)
         .arg("--target-dir")
-        .arg(metadata.target_directory.join(".whisker/store-build"))
+        .arg(crate::without_verbatim_prefix(
+            metadata
+                .target_directory
+                .join(".whisker/store-build")
+                .as_std_path(),
+        ))
         .arg("--")
         .arg("--report-path")
         .arg(&report.0)
@@ -457,7 +473,7 @@ fn toml_string(value: &str) -> String {
 }
 
 fn toml_path(path: &Path) -> String {
-    toml_string(&path.to_string_lossy())
+    toml_string(&crate::without_verbatim_prefix(path).to_string_lossy())
 }
 
 fn workspace_patches(workspace: &Path) -> Result<String> {
@@ -479,7 +495,11 @@ fn workspace_patches(workspace: &Path) -> Result<String> {
                 if let Some(path) = dependency.get("path").and_then(toml::Value::as_str) {
                     dependency.insert(
                         "path".into(),
-                        toml::Value::String(workspace.join(path).to_string_lossy().into_owned()),
+                        toml::Value::String(
+                            crate::without_verbatim_prefix(&workspace.join(path))
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
                     );
                 }
             }
@@ -584,7 +604,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn package_is_found_when_cargo_reports_a_noncanonical_manifest() {
+    fn package_is_found_when_either_manifest_path_is_noncanonical() {
         let root =
             std::env::temp_dir().join(format!("whisker-cng-package-at-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -597,10 +617,12 @@ mod tests {
             .no_deps()
             .exec()
             .unwrap();
-        let manifest = linked.canonicalize().unwrap();
-        let package = package_at(&metadata, &manifest);
+        let canonical = linked.canonicalize().unwrap();
+        let packages = [&canonical, &linked].map(|manifest| package_at(&metadata, manifest));
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(package.unwrap().name, "whisker-cng");
+        for package in packages {
+            assert_eq!(package.unwrap().name, "whisker-cng");
+        }
     }
 
     #[test]

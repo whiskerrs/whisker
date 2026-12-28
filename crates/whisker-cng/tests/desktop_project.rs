@@ -132,6 +132,22 @@ fn windows_cpp_modules_are_whole_archived_through_a_helper_crate() {
     );
 }
 #[test]
+fn windows_cpp_module_folders_have_no_verbatim_prefix() {
+    let app = App::new();
+    let mut inputs = app.inputs(Target::Windows);
+    inputs.windows_sources = [
+        r"\\?\C:\app\modules\map\windows",
+        r"\\?\UNC\server\share\windows",
+    ]
+    .map(PathBuf::from)
+    .into();
+    let files = render_project(&app.compose(inputs)).unwrap();
+    let build = text(&files, "modules/build.rs");
+    assert!(build.contains(
+        r#"for directory in ["C:\\app\\modules\\map\\windows", "\\\\server\\share\\windows"] {"#
+    ));
+}
+#[test]
 fn linux_serializes_actions_lists_xml_and_dbus_without_shell_rewriting() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);

@@ -21,7 +21,8 @@ pub fn cargo_target_dir(workspace_root: &Path) -> PathBuf {
     if let Some(dir) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return dir;
     }
-    let dir = query(workspace_root).unwrap_or_else(|| workspace_root.join("target"));
+    let dir = query(workspace_root)
+        .unwrap_or_else(|| crate::without_verbatim_prefix(workspace_root).join("target"));
     if let Ok(mut c) = cache.lock() {
         c.insert(key, dir.clone());
     }
@@ -34,12 +35,14 @@ fn query(workspace_root: &Path) -> Option<PathBuf> {
         return None;
     }
     let metadata = cargo_metadata::MetadataCommand::new()
-        .manifest_path(manifest)
+        .manifest_path(crate::without_verbatim_prefix(&manifest))
         .current_dir(workspace_root)
         .no_deps()
         .exec()
         .ok()?;
-    Some(metadata.target_directory.into_std_path_buf())
+    Some(crate::without_verbatim_prefix(
+        metadata.target_directory.as_std_path(),
+    ))
 }
 
 #[cfg(test)]

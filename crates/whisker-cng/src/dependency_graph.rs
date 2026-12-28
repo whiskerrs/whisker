@@ -106,6 +106,7 @@ pub(crate) fn selected_metadata(
     selection: &crate::CargoSelection,
 ) -> Result<cargo_metadata::Metadata> {
     use std::collections::HashSet;
+    let manifest = &crate::without_verbatim_prefix(manifest);
     // Selected dependency features (e.g. `whisker/hot-reload`) can pull in
     // packages that none of the application's own features reach, and the
     // tree below lists them, so metadata must resolve with them too.
