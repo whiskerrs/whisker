@@ -196,14 +196,16 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
         const _: () = {
             use ::whisker::__view as __v;
 
-            impl __v::View for #name {
+            impl __v::Named for #name {
                 fn create() -> Self {
                     Self {
                         #(#created,)*
                         __link: __v::Link::create(),
                     }
                 }
+            }
 
+            impl __v::View for #name {
                 fn link(self) -> __v::Link {
                     self.__link
                 }

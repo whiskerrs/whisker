@@ -26,9 +26,7 @@ use crate::{
     message = "`{Self}` is not a View",
     label = "a trait without `new` belongs to a struct with `#[whisker::view]`"
 )]
-pub trait View: Copy + 'static {
-    /// Creates the fields, which belong to the current Owner.
-    fn create() -> Self;
+pub trait View: Named {
     fn link(self) -> Link;
     /// Gives the signals their starting values and removes the app's closures.
     fn reset(self);
@@ -93,7 +91,7 @@ pub struct Present;
 /// What an [`ElementRef`] can point at.
 #[diagnostic::on_unimplemented(
     message = "an `ElementRef` cannot point at `{Self}`",
-    label = "only a struct with `#[whisker::view]` works here"
+    label = "this is neither a `#[whisker::view]` nor a component with an `element_ref: ElementRef<Self>`"
 )]
 pub trait Referent: Copy + 'static {
     fn create() -> Self;
@@ -103,10 +101,30 @@ impl Referent for () {
     fn create() -> Self {}
 }
 
-impl<T: View> Referent for T {
+/// A View, or a component whose author wrote its struct.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is neither a View nor a component that a reference can point at"
+)]
+pub trait Named: Copy + 'static {
+    /// Creates the fields, which belong to the current Owner.
+    fn create() -> Self;
+}
+
+impl<T: Named> Referent for T {
     fn create() -> Self {
-        <T as View>::create()
+        <T as Named>::create()
     }
+}
+
+/// Lets `reference` point at `element` until the current Owner ends.
+pub fn bind(reference: impl Into<ElementRef>, element: Element) {
+    let reference = reference.into();
+    reference.__bind(element);
+    on_cleanup(move || {
+        if reference.element() == Some(element) {
+            reference.__unbind();
+        }
+    });
 }
 
 /// A reference that the builder of `T` accepts.
@@ -287,7 +305,7 @@ impl<T: Declared> Placed<T> {
         let view = self
             .reference
             .and_then(|(_, view)| view)
-            .unwrap_or_else(<T as View>::create);
+            .unwrap_or_else(<T as Named>::create);
         let link = view.link();
         let id = self.class.take().map(|class| {
             let (id, object) = attach_view(view, class);
@@ -361,16 +379,10 @@ impl<T: Declared> Placed<T> {
     }
 
     pub fn finish(self) -> Element {
-        let element = self.element;
         if let Some((reference, _)) = self.reference {
-            reference.__bind(element);
-            on_cleanup(move || {
-                if reference.element() == Some(element) {
-                    reference.__unbind();
-                }
-            });
+            bind(reference, self.element);
         }
-        element
+        self.element
     }
 }
 

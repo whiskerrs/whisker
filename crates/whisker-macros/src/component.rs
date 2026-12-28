@@ -19,11 +19,16 @@
 //! rust-analyzer completion while required props are still checked by Rust's
 //! type system. `render! { XxxName(prop: value) }` is only syntax sugar for
 //! `XxxName::builder().prop(value).build()`.
+//!
+//! With the parameter `element_ref: ElementRef<XxxName>`, the author writes the
+//! `XxxName` struct, and the reference gives access to its methods.
 
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{Expr, FnArg, GenericParam, Ident, ItemFn, Pat, Type, parse2};
+use syn::{
+    Expr, FnArg, GenericArgument, GenericParam, Ident, ItemFn, Pat, PathArguments, Type, parse2,
+};
 
 pub fn expand(item: TokenStream2) -> TokenStream2 {
     let input: ItemFn = match parse2(item) {
@@ -132,6 +137,15 @@ pub fn expand(item: TokenStream2) -> TokenStream2 {
         });
 
     let props_name = props_struct_name(fn_name);
+    // Strip the `Props` suffix exactly once: `trim_end_matches` would
+    // greedily strip repeats (`TwoPropsProps` → `Two`).
+    let props_name_str = props_name.to_string();
+    let alias_str = props_name_str
+        .strip_suffix("Props")
+        .unwrap_or(&props_name_str);
+    let own_reference = props
+        .iter()
+        .find(|prop| prop.ident == "element_ref" && refers_to(&prop.ty, alias_str));
 
     // The destructure + capture + re-clone pattern the remount
     // machinery expects:
@@ -409,19 +423,14 @@ pub fn expand(item: TokenStream2) -> TokenStream2 {
         #vis use #internal_mod::#props_name;
     };
 
-    // The PascalCase marker is the canonical builder entry point.
-    //
-    // Strip the `Props` suffix exactly once: `trim_end_matches` would
-    // greedily strip repeats (`TwoPropsProps` → `Two`).
-    let props_name_str = props_name.to_string();
-    let alias_str = props_name_str
-        .strip_suffix("Props")
-        .unwrap_or(&props_name_str);
     let fn_name_str = fn_name.to_string();
+    let bind_reference = own_reference.map(|_| {
+        quote! { ::whisker::__view::bind(__whisker_prop_element_ref, __root); }
+    });
 
     // The rewritten fn lives inside a PRIVATE inner module so its
-    // snake_case name doesn't pollute outer-scope completion. Only the
-    // The PascalCase marker below is the only public invocation entry point.
+    // snake_case name doesn't pollute outer-scope completion. The
+    // PascalCase marker below is the only public invocation entry point.
     let new_fn = quote! {
         #[doc(hidden)]
         mod #inner_mod {
@@ -467,10 +476,12 @@ pub fn expand(item: TokenStream2) -> TokenStream2 {
                     dyn ::std::ops::Fn() -> ::whisker::runtime::view::Element + 'static,
                 > = ::std::boxed::Box::new(move || {
                     #(#restores)*
-                    ::whisker::__hot::call(move || {
+                    let __root = ::whisker::__hot::call(move || {
                         #force_capture
                         #block
-                    })
+                    });
+                    #bind_reference
+                    __root
                 });
                 ::whisker::runtime::reactive::mount_component_remountable(
                     #fn_ptr_expr,
@@ -492,9 +503,21 @@ pub fn expand(item: TokenStream2) -> TokenStream2 {
     } else {
         format_ident!("{}", alias_str)
     };
+    let marker_struct = match own_reference {
+        Some(prop) => quote_spanned! {prop.ty.span()=>
+            impl ::whisker::__view::Named for #marker_ident {
+                fn create() -> Self {
+                    ::std::default::Default::default()
+                }
+            }
+        },
+        None => quote! {
+            #[allow(missing_docs)]
+            #vis struct #marker_ident;
+        },
+    };
     let pascal_alias = quote! {
-        #[allow(missing_docs)]
-        #vis struct #marker_ident;
+        #marker_struct
 
         #[allow(missing_docs)]
         impl #marker_ident {
@@ -514,6 +537,26 @@ pub fn expand(item: TokenStream2) -> TokenStream2 {
         #new_fn
         #pascal_alias
     }
+}
+
+/// Whether `ty` is `ElementRef<{component}>`.
+fn refers_to(ty: &Type, component: &str) -> bool {
+    let last = |ty: &Type| match ty {
+        Type::Path(path) => path.path.segments.last().cloned(),
+        _ => None,
+    };
+    let Some(reference) = last(ty) else {
+        return false;
+    };
+    let PathArguments::AngleBracketed(arguments) = &reference.arguments else {
+        return false;
+    };
+    reference.ident == "ElementRef"
+        && matches!(
+            arguments.args.first(),
+            Some(GenericArgument::Type(target))
+                if last(target).is_some_and(|target| target.ident == component)
+        )
 }
 
 /// Information parsed from a `#[prop(...)]` attribute on a single

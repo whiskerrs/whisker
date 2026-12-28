@@ -7,7 +7,7 @@ use whisker_runtime::view::Element;
 
 use whisker_runtime::value::WhiskerValue;
 
-use crate::__view::{Referent, View};
+use crate::__view::{Named, Referent};
 
 /// Errors that can surface from imperative element-method dispatch.
 ///
@@ -48,7 +48,8 @@ impl std::error::Error for RefError {}
 /// Points at an element that `render!` places, before and while it is on screen.
 ///
 /// Without a type it can point at any element. `ElementRef::<Video>::new()` points at a
-/// [`#[whisker::view]`](macro@crate::view) and gives access to its signals and operations. It
+/// [`#[whisker::view]`](macro@crate::view), or at a component that has the parameter
+/// `element_ref: ElementRef<Video>`, and gives access to the fields and methods of `Video`. It
 /// converts to an untyped one with `into()`.
 ///
 /// ```ignore
@@ -82,7 +83,7 @@ impl<T> PartialEq for ElementRef<T> {
 
 impl<T> Eq for ElementRef<T> {}
 
-impl<T: View> Deref for ElementRef<T> {
+impl<T: Named> Deref for ElementRef<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -90,7 +91,7 @@ impl<T: View> Deref for ElementRef<T> {
     }
 }
 
-impl<T: View> From<ElementRef<T>> for ElementRef {
+impl<T: Named> From<ElementRef<T>> for ElementRef {
     fn from(reference: ElementRef<T>) -> Self {
         Self {
             inner: reference.inner,
