@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 4;
+pub const GLUE_VERSION: u32 = 5;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -754,15 +754,37 @@ fn generic(ty: &syn::Type) -> Option<(String, Vec<syn::Type>)> {
     Some((segment.ident.to_string(), arguments))
 }
 
+/// The Rust module that a platform of a module crate names, and the Cargo feature it needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RustModule {
+    pub module: String,
+    pub feature: Option<String>,
+}
+
 /// Platforms whose implementation is a Rust module of the crate itself, read from
 /// `[package.metadata.whisker.module.platforms]` of its `Cargo.toml`.
 ///
 /// It understands the two forms `linux = { module = "…" }` and
 /// `[….platforms.linux]`, which is what Cargo writes into a published package.
 /// The CLI compares the result with a real TOML parser.
-pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, String> {
+pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, RustModule> {
     const TABLE: &str = "package.metadata.whisker.module.platforms";
-    let mut modules = BTreeMap::new();
+    let mut modules = BTreeMap::<String, RustModule>::new();
+    let mut add = |platform: &str, entry: &str| {
+        let Some((key, value)) = entry.split_once('=') else {
+            return;
+        };
+        let Some(value) = value.trim().strip_prefix('"') else {
+            return;
+        };
+        let value = value.split('"').next().unwrap_or_default().to_owned();
+        let module = modules.entry(platform.trim().to_owned()).or_default();
+        match key.trim() {
+            "module" => module.module = value,
+            "feature" => module.feature = Some(value),
+            _ => {}
+        }
+    };
     let mut table = String::new();
     for line in cargo_toml.lines().map(str::trim) {
         if let Some(header) = line.strip_prefix('[') {
@@ -773,24 +795,16 @@ pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, String> {
             };
             let entries = value.trim().strip_prefix('{').unwrap_or_default();
             let entries = entries.split('}').next().unwrap_or_default();
-            if let Some(module) = entries.split(',').find_map(module_entry) {
-                modules.insert(platform.trim().to_owned(), module);
-            }
+            entries.split(',').for_each(|entry| add(platform, entry));
         } else if let Some(platform) = table
             .strip_prefix(TABLE)
             .and_then(|rest| rest.strip_prefix('.'))
-            && let Some(module) = module_entry(line)
         {
-            modules.insert(platform.to_owned(), module);
+            add(platform, line);
         }
     }
+    modules.retain(|_, module| !module.module.is_empty());
     modules
-}
-
-fn module_entry(entry: &str) -> Option<String> {
-    let (key, value) = entry.split_once('=')?;
-    let value = value.trim().strip_prefix('"')?;
-    (key.trim() == "module").then(|| value.split('"').next().unwrap_or_default().to_owned())
 }
 
 /// What the check value of an item is computed from, in order.
@@ -1198,16 +1212,22 @@ mod tests {
         let written = r#"
             [package.metadata.whisker.module.platforms]
             android = { manifest = "android/build.gradle.kts", package = "a.module" }
-            linux = { module = "desktop" } # it's shared
+            linux = { module = "desktop", feature = "gtk" } # it's shared
             windows={module="desktop"}
 
             [dependencies]
             linux = { module = "no" }
         "#;
-        let published = "[package.metadata.whisker.module.platforms.linux]\nmodule = \"desktop\"\n
+        let published = "[package.metadata.whisker.module.platforms.linux]\nfeature = \"gtk\"\nmodule = \"desktop\"\n
             [package.metadata.whisker.module.platforms.windows]\nmodule = \"desktop\"\n
             [package.metadata.whisker.module.platforms.web]\nmanifest = \"web/package.json\"";
-        let expected = ["linux", "windows"].map(|name| (name.to_owned(), "desktop".to_owned()));
+        let expected = [("linux", Some("gtk")), ("windows", None)].map(|(name, feature)| {
+            let module = RustModule {
+                module: "desktop".into(),
+                feature: feature.map(str::to_owned),
+            };
+            (name.to_owned(), module)
+        });
         assert_eq!(rust_modules(written), expected.clone().into());
         assert_eq!(rust_modules(published), expected.into());
     }

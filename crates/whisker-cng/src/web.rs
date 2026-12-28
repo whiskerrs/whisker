@@ -405,10 +405,12 @@ mod tests {
             crate_path: PathBuf::from("/modules/whisker-example"),
             git: None,
             registry_version: None,
-            host_package: "whisker-example-web".into(),
-            host_dependency: crate::RustHostDependency::Path(PathBuf::from(
-                "/modules/whisker-example/web",
-            )),
+            host: crate::RustElementModuleHost::Package {
+                name: "whisker-example-web".into(),
+                dependency: crate::RustHostDependency::Path(PathBuf::from(
+                    "/modules/whisker-example/web",
+                )),
+            },
         });
         sync(&out, &inputs).unwrap();
         let manifest = std::fs::read_to_string(out.join("Cargo.toml")).unwrap();

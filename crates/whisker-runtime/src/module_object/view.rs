@@ -197,8 +197,12 @@ pub trait ViewHost {
     fn props_applied(&self);
 }
 
+/// A new implementation, and what the Rust Host of this platform places in the element.
 #[doc(hidden)]
-pub type ViewConstructor = Rc<dyn Fn(Id) -> Rc<dyn ViewHost>>;
+pub type NewViewHost = (Rc<dyn ViewHost>, Option<Rc<dyn Any>>);
+
+#[doc(hidden)]
+pub type ViewConstructor = Rc<dyn Fn(Id) -> NewViewHost>;
 
 /// The Host side a new View of one type gets.
 #[doc(hidden)]
@@ -272,7 +276,13 @@ struct RustView {
 
 impl RustViews {
     /// Applies the members of Views in one frame: props, then `props_applied`, then operations.
-    pub fn apply(&mut self, operations: &[Operation], snapshot: bool) {
+    /// `place` receives the content of each new View before its props.
+    pub fn apply(
+        &mut self,
+        operations: &[Operation],
+        snapshot: bool,
+        mut place: impl FnMut(NodeId, Rc<dyn Any>),
+    ) {
         if snapshot {
             self.0.clear();
         }
@@ -289,7 +299,11 @@ impl RustViews {
                 continue;
             };
             match property.as_view_member() {
-                Some(OBJECT) => self.create(*node, &Arguments::of(value)),
+                Some(OBJECT) => {
+                    if let Some(content) = self.create(*node, &Arguments::of(value)) {
+                        place(*node, content);
+                    }
+                }
                 Some(member) => self.run(*node, member, value),
                 None => continue,
             }
@@ -318,20 +332,20 @@ impl RustViews {
         }
     }
 
-    fn create(&mut self, node: NodeId, object: &Arguments<'_>) {
+    fn create(&mut self, node: NodeId, object: &Arguments<'_>) -> Option<Rc<dyn Any>> {
         let id = Id(object.integer(0));
         let constructor = OBJECTS.with_borrow(|objects| match &objects.get(id)?.target {
             Target::Rust(constructor) => constructor.downcast_ref::<ViewConstructor>().cloned(),
             Target::Native(_) => None,
-        });
-        if let Some(constructor) = constructor {
-            let view = RustView {
-                id,
-                host: constructor(id),
-                has_new_props: false,
-            };
-            self.0.insert(node, view);
-        }
+        })?;
+        let (host, content) = constructor(id);
+        let view = RustView {
+            id,
+            host,
+            has_new_props: false,
+        };
+        self.0.insert(node, view);
+        content
     }
 
     fn run(&self, node: NodeId, member: u32, value: &WhiskerValue) {
@@ -343,7 +357,7 @@ impl RustViews {
 
 /// What `#[whisker::methods]` returns as the constructor of an implementation of a View.
 #[doc(hidden)]
-pub fn view_constructor(create: impl Fn(Id) -> Rc<dyn ViewHost> + 'static) -> Rc<dyn Any> {
+pub fn view_constructor(create: impl Fn(Id) -> NewViewHost + 'static) -> Rc<dyn Any> {
     let constructor: ViewConstructor = Rc::new(create);
     Rc::new(constructor)
 }

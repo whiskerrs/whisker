@@ -3059,6 +3059,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-view-test"
+version = "0.0.0"
+dependencies = [
+ "whisker",
+ "whisker-linux",
+]
+
+[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4443,6 +4451,7 @@ dependencies = [
 name = "rust-host-link-test"
 version = "0.0.0"
 dependencies = [
+ "native-view-test",
  "whisker",
  "whisker-audio",
  "whisker-haptics",

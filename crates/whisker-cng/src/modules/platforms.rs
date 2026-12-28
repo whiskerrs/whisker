@@ -59,6 +59,8 @@ pub(super) struct PlatformDeclarationRaw {
     pub package: Option<String>,
     /// Path inside the crate of the Rust module with the classes behind a module contract.
     pub module: Option<String>,
+    /// Cargo feature that only the generated application of the platform turns on.
+    pub feature: Option<String>,
     pub sources: Option<String>,
 }
 
@@ -104,7 +106,11 @@ pub enum ResolvedPlatformImplementation {
     /// A Rust Host adapter linked by Cargo.
     RustHost(ResolvedRustModuleContribution),
     /// A Rust module inside the crate, which `#[whisker::methods]` links by itself.
-    RustModule(String),
+    RustModule {
+        module: String,
+        /// A Cargo feature that only the generated application turns on.
+        feature: Option<String>,
+    },
     /// A folder of TypeScript sources beside their `package.json`.
     TypeScript(PathBuf),
     /// A directory of C++ sources compiled into the generated Windows application.
@@ -248,6 +254,14 @@ fn resolve_platform(
         "module `{package}` metadata.whisker.module.platforms.{}.package is only supported beside `manifest` for `android`",
         platform.name(),
     );
+    // The other applications do not name module crates in a Cargo.toml.
+    anyhow::ensure!(
+        raw.feature.is_none()
+            || (raw.module.is_some()
+                && matches!(platform, ModulePlatform::Linux | ModulePlatform::Windows)),
+        "module `{package}` metadata.whisker.module.platforms.{}.feature is only supported beside `module` for `linux` and `windows`",
+        platform.name(),
+    );
     let declared = [&raw.kind, &raw.manifest, &raw.module, &raw.sources];
     anyhow::ensure!(
         declared.iter().filter(|value| value.is_some()).count() == 1,
@@ -260,9 +274,10 @@ fn resolve_platform(
             "module `{package}` metadata.whisker.module.platforms.{}.module must be the path of a Rust module inside the crate, got {module:?}",
             platform.name(),
         );
-        return Ok(Some(ResolvedPlatformImplementation::RustModule(
-            module.clone(),
-        )));
+        return Ok(Some(ResolvedPlatformImplementation::RustModule {
+            module: module.clone(),
+            feature: raw.feature.clone(),
+        }));
     }
     if let Some(sources) = raw.sources.as_deref() {
         return resolve_cpp_sources(package, manifest_dir, platform, sources).map(Some);
@@ -677,6 +692,7 @@ mod tests {
             kind: None,
             manifest: None,
             module: None,
+            feature: None,
             sources: Some("windows".into()),
         };
         let resolved = resolve_platform(
@@ -718,6 +734,7 @@ mod tests {
             kind: Some("common".into()),
             manifest: Some("web/Cargo.toml".into()),
             module: None,
+            feature: None,
             sources: None,
         };
         let error = resolve_platform(
@@ -821,17 +838,27 @@ mod tests {
 
     #[test]
     fn a_platform_has_one_implementation() {
-        let resolve = |value| {
+        let resolve_on = |platform, value| {
             let raw: PlatformDeclarationRaw = serde_json::from_value(value).unwrap();
-            let platform = ModulePlatform::Android;
             resolve_platform("a", "1.0.0", false, Path::new("/"), platform, Some(&raw))
         };
+        let resolve = |value| resolve_on(ModulePlatform::Android, value);
         assert_eq!(
             resolve(serde_json::json!({ "module": "hosts::android" })).unwrap(),
-            Some(ResolvedPlatformImplementation::RustModule(
-                "hosts::android".into()
-            ))
+            Some(ResolvedPlatformImplementation::RustModule {
+                module: "hosts::android".into(),
+                feature: None,
+            })
         );
+        let with_feature = serde_json::json!({ "module": "linux", "feature": "gtk" });
+        assert_eq!(
+            resolve_on(ModulePlatform::Linux, with_feature.clone()).unwrap(),
+            Some(ResolvedPlatformImplementation::RustModule {
+                module: "linux".into(),
+                feature: Some("gtk".into()),
+            })
+        );
+        assert!(resolve(with_feature).is_err());
         for value in [
             serde_json::json!({}),
             serde_json::json!({ "module": "android", "manifest": "build.gradle.kts" }),
