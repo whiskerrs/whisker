@@ -53,10 +53,7 @@ pub fn generate_with_runner(
         .features(cargo_metadata::CargoOpt::AllFeatures)
         .exec()
         .context("resolve generator dependencies")?;
-    let package = metadata
-        .packages
-        .iter()
-        .find(|package| package.manifest_path.as_std_path() == manifest)
+    let package = package_at(&metadata, &manifest)
         .context("generation requires an application package manifest")?;
     let crate_dir = manifest.parent().context("manifest has no parent")?;
     let source = crate_dir.join("whisker.rs");
@@ -213,6 +210,17 @@ pub fn generate_with_runner(
     Ok(generated)
 }
 
+/// The package at the canonical path `manifest`, which on Windows starts with
+/// `\\?\` while the paths Cargo reports may not.
+pub(crate) fn package_at<'a>(metadata: &'a Metadata, manifest: &Path) -> Option<&'a Package> {
+    metadata.packages.iter().find(|package| {
+        package
+            .manifest_path
+            .canonicalize()
+            .is_ok_and(|path| path == manifest)
+    })
+}
+
 /// Execute the application's `store.rs` and return the report it wrote,
 /// or `None` when the application has no `store.rs`.
 ///
@@ -232,10 +240,7 @@ pub fn run_store(manifest_path: &Path) -> Result<Option<Vec<u8>>> {
         .features(cargo_metadata::CargoOpt::AllFeatures)
         .exec()
         .context("resolve store.rs dependencies")?;
-    let package = metadata
-        .packages
-        .iter()
-        .find(|package| package.manifest_path.as_std_path() == manifest)
+    let package = package_at(&metadata, &manifest)
         .context("store.rs requires an application package manifest")?;
     let whisker = direct_dependency(&metadata, package, "whisker");
     if let Some(whisker) = whisker {
@@ -575,6 +580,27 @@ mod tests {
             expected.insert("default-features".into(), false.into());
             assert_eq!(dependency, &expected, "{query}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_is_found_when_cargo_reports_a_noncanonical_manifest() {
+        let root =
+            std::env::temp_dir().join(format!("whisker-cng-package-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::os::unix::fs::symlink(workspace, root.join("linked")).unwrap();
+        let linked = root.join("linked/crates/whisker-cng/Cargo.toml");
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .manifest_path(&linked)
+            .no_deps()
+            .exec()
+            .unwrap();
+        let manifest = linked.canonicalize().unwrap();
+        let package = package_at(&metadata, &manifest);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(package.unwrap().name, "whisker-cng");
     }
 
     #[test]

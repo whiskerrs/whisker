@@ -23,10 +23,7 @@ pub(crate) fn generate_config(
         .exec()
         .context("resolve application workspace")?;
     let manifest = manifest.canonicalize()?;
-    let package = metadata
-        .packages
-        .iter()
-        .find(|package| package.manifest_path.as_std_path() == manifest)
+    let package = crate::project::package_at(&metadata, &manifest)
         .context("--manifest-path must identify an application package, not a virtual workspace")?;
     let crate_dir = manifest.parent().context("manifest has no parent")?;
     let workspace_root = metadata.workspace_root.as_std_path();

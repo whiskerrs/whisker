@@ -117,7 +117,7 @@ pub fn run(args: Args, no_tui: bool) -> Result<()> {
     let workspace_root = m.workspace_root.clone();
     if let Some(override_root) = &args.workspace_root {
         anyhow::ensure!(
-            override_root.canonicalize()? == workspace_root,
+            override_root.canonicalize()? == workspace_root.canonicalize()?,
             "--workspace-root must match the application's Cargo workspace"
         );
     }
