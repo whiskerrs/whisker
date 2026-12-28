@@ -3,20 +3,22 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use whisker_runtime::event::BindType;
 use whisker_runtime::module_object::{
-    Id, ModuleError, OBJECT, Object, Returned, ViewClass, attach_view, view_class, wait_view,
-    warn_missing_view,
+    Arguments, Id, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent, attach_view,
+    view_class, wait_view, warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
-    Element, create_element, create_element_by_name, run_view_member, set_view_member,
+    Element, create_element, create_element_by_name, run_view_member, set_event_listener,
+    set_view_member,
 };
 use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
 
 use crate::{
-    ChildPolicy, ElementMeasurement, ElementPropertySchema, ElementRef, ElementSchema,
-    ElementValueKind, PropertyId,
+    ChildPolicy, ElementEventSchema, ElementMeasurement, ElementPropertySchema, ElementRef,
+    ElementSchema, ElementValueKind, EventId, PropertyId,
 };
 
 /// Implemented by `#[whisker::view]`.
@@ -65,9 +67,21 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
                 value,
             })
             .collect(),
-        events: Vec::new(),
+        events: events::<T>()
+            .iter()
+            .zip(1..)
+            .map(|(event, id)| ElementEventSchema {
+                event: EventId::new(id).expect("events are numbered from 1"),
+                name: event.name.to_owned(),
+                detail: None,
+            })
+            .collect(),
         commands: Vec::new(),
     })
+}
+
+fn events<T: Object>() -> &'static [ViewEvent<T>] {
+    T::HANDLERS.map_or(&[], |handlers| handlers.events)
 }
 
 /// Marks a required prop that the builder does not have yet.
@@ -238,15 +252,17 @@ pub struct Placed<T> {
     /// Taken by [`attach`](Self::attach).
     class: Option<ViewClass>,
     has_host: bool,
+    is_cpp: bool,
     reference: Option<(ElementRef, Option<T>)>,
 }
 
 impl<T: Declared> Placed<T> {
     pub fn create() -> Self {
         let class = view_class::<T>();
+        let is_cpp = class.is_none() && T::CPP_PROPS.is_some();
         let element = if class.is_some() {
             create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
-        } else if T::CPP_PROPS.is_some() {
+        } else if is_cpp {
             create_element_by_name(T::NAME)
         } else {
             warn_missing_view(T::NAME);
@@ -254,7 +270,8 @@ impl<T: Declared> Placed<T> {
         };
         Self {
             element,
-            has_host: class.is_some() || T::CPP_PROPS.is_some(),
+            has_host: class.is_some() || is_cpp,
+            is_cpp,
             class,
             reference: None,
         }
@@ -284,6 +301,16 @@ impl<T: Declared> Placed<T> {
         });
         if was_attached {
             view.reset();
+        }
+        if self.is_cpp {
+            for event in events::<T>() {
+                set_event_listener(
+                    element,
+                    event.name,
+                    BindType::Bind,
+                    Box::new(move |body| receive(view, event, &body)),
+                );
+            }
         }
         on_cleanup(move || {
             let is_current = link
@@ -344,5 +371,21 @@ impl<T: Declared> Placed<T> {
             });
         }
         element
+    }
+}
+
+/// Calls the handler with the value that the C++ side passed to `Emit`.
+fn receive<T: Object>(view: T, event: &ViewEvent<T>, body: &WhiskerValue) {
+    let value = match body {
+        WhiskerValue::Map(body) => body.get("detail"),
+        _ => None,
+    };
+    let value = value.unwrap_or(&WhiskerValue::Null);
+    if (event.run)(view, &Arguments::of(value)).is_none() {
+        eprintln!(
+            "[whisker] {} emitted `{}` with {value:?}, which its handler does not take",
+            T::NAME,
+            event.name
+        );
     }
 }

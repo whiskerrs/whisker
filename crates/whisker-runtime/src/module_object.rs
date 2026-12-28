@@ -184,13 +184,25 @@ pub trait Handled: Copy + 'static {
 
     fn calls(handlers: &Handlers<Self>) -> &Self::Calls;
     fn receive(self, handler: u32, reader: &mut Reader<'_>);
+
+    /// What a View written in C++ can call. Empty without C++ sources.
+    const EVENTS: &'static [ViewEvent<Self>] = &[];
+}
+
+/// A handler that a View written in C++ calls by name.
+#[doc(hidden)]
+pub struct ViewEvent<T: 'static> {
+    pub name: &'static str,
+    /// `None` when the value does not have the types of the handler's arguments.
+    pub run: fn(T, &view::Arguments<'_>) -> Option<()>,
 }
 
 /// The handlers of a module as a value, because a module may have none.
 #[doc(hidden)]
-pub struct HandlerTable<T> {
+pub struct HandlerTable<T: 'static> {
     check: u64,
     receive: fn(T, u32, &mut Reader<'_>),
+    pub events: &'static [ViewEvent<T>],
 }
 
 /// `Probe::<T>::HANDLERS` is the table when `T` is [`Handled`], and `None` from [`NotHandled`]
@@ -202,19 +214,20 @@ impl<T: Handled> Probe<T> {
     pub const HANDLERS: Option<HandlerTable<T>> = Some(HandlerTable {
         check: <T as Handled>::CHECK,
         receive: T::receive,
+        events: T::EVENTS,
     });
 }
 
 #[doc(hidden)]
-pub trait NotHandled<T> {
+pub trait NotHandled<T: 'static> {
     const HANDLERS: Option<HandlerTable<T>> = None;
 }
 
-impl<T> NotHandled<T> for Probe<T> {}
+impl<T: 'static> NotHandled<T> for Probe<T> {}
 
 /// The same function as `whisker_macro_syntax::contract::object_check`.
 #[doc(hidden)]
-pub const fn object_check<T>(methods: u64, handlers: &Option<HandlerTable<T>>) -> u64 {
+pub const fn object_check<T: 'static>(methods: u64, handlers: &Option<HandlerTable<T>>) -> u64 {
     match handlers {
         Some(handlers) => hash_number(methods, handlers.check),
         None => methods,
@@ -1323,9 +1336,41 @@ pub trait Field: Shape + Sized {
     fn read(reader: &mut Reader<'_>) -> Self;
     fn write(&self, bytes: &mut Vec<u8>);
 
+    /// The value for a View written in C++, which reads fields and cases by name.
+    fn to_value(&self) -> WhiskerValue;
+    /// `None` when `value` has another type.
+    fn from_value(value: &WhiskerValue) -> Option<Self>;
+
     /// Text has its own place in an answer, everything else is packed.
     fn from_optional(answer: Answer) -> Option<Self> {
         unpack(&answer)
+    }
+}
+
+#[doc(hidden)]
+pub fn fields_value<const N: usize>(fields: [(&str, WhiskerValue); N]) -> WhiskerValue {
+    WhiskerValue::map(fields)
+}
+
+/// A field that is missing counts as `None`.
+#[doc(hidden)]
+pub fn field_from_value<T: Field>(value: &WhiskerValue, name: &str) -> Option<T> {
+    let WhiskerValue::Map(fields) = value else {
+        return None;
+    };
+    T::from_value(fields.get(name).unwrap_or(&WhiskerValue::Null))
+}
+
+#[doc(hidden)]
+pub fn case_name_value(name: &str) -> WhiskerValue {
+    WhiskerValue::String(name.to_owned())
+}
+
+#[doc(hidden)]
+pub fn case_name(value: &WhiskerValue) -> Option<&str> {
+    match value {
+        WhiskerValue::String(name) => Some(name),
+        _ => None,
     }
 }
 
@@ -1384,6 +1429,17 @@ impl<T: Shape> Shape for BTreeMap<String, T> {
 }
 
 impl Field for bool {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Bool(*self)
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag()
     }
@@ -1394,6 +1450,14 @@ impl Field for bool {
 }
 
 impl Field for i32 {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Int(i64::from(*self))
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        i64::from_value(value)?.try_into().ok()
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
@@ -1404,6 +1468,17 @@ impl Field for i32 {
 }
 
 impl Field for i64 {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Int(*self)
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
@@ -1414,6 +1489,14 @@ impl Field for i64 {
 }
 
 impl Field for f32 {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Float(f64::from(*self))
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        Some(f64::from_value(value)? as f32)
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
@@ -1424,6 +1507,18 @@ impl Field for f32 {
 }
 
 impl Field for f64 {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Float(*self)
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Float(value) => Some(*value),
+            WhiskerValue::Int(value) => Some(*value as f64),
+            _ => None,
+        }
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         Self::from_le_bytes(reader.array())
     }
@@ -1434,6 +1529,17 @@ impl Field for f64 {
 }
 
 impl Field for String {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::String(self.clone())
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::String(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         let length = reader.length();
         let bytes = reader.take(length as usize);
@@ -1451,6 +1557,17 @@ impl Field for String {
 }
 
 impl<T: Field> Field for Option<T> {
+    fn to_value(&self) -> WhiskerValue {
+        self.as_ref().map_or(WhiskerValue::Null, T::to_value)
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Null => Some(None),
+            value => T::from_value(value).map(Some),
+        }
+    }
+
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag().then(|| T::read(reader))
     }
@@ -1519,9 +1636,15 @@ fn write_length(length: usize, bytes: &mut Vec<u8>) {
 pub trait Collection {
     fn pack(&self) -> Vec<u8>;
     fn unpack(bytes: &[u8]) -> Self;
+    /// The value for a View written in C++.
+    fn to_value(&self) -> WhiskerValue;
 }
 
 impl<T: Field> Collection for Vec<T> {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Array(self.iter().map(T::to_value).collect())
+    }
+
     fn pack(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         write_length(self.len(), &mut bytes);
@@ -1538,6 +1661,10 @@ impl<T: Field> Collection for Vec<T> {
 }
 
 impl<T: Field> Collection for BTreeMap<String, T> {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::map(self.iter().map(|(key, value)| (key, value.to_value())))
+    }
+
     fn pack(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         write_length(self.len(), &mut bytes);

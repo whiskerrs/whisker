@@ -806,6 +806,36 @@ pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, RustModule> {
     modules
 }
 
+/// `set_excluded_from_backup` → `setExcludedFromBackup`
+pub fn camel_case(name: &Ident) -> String {
+    let name = name.unraw().to_string();
+    let mut out = String::with_capacity(name.len());
+    let mut upper = false;
+    for character in name.chars() {
+        if character == '_' && !out.is_empty() {
+            upper = true;
+        } else if upper {
+            out.extend(character.to_uppercase());
+            upper = false;
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+/// `Light` → `light`
+pub fn case_name(name: &Ident) -> String {
+    let name = name.unraw().to_string();
+    let mut characters = name.chars();
+    characters
+        .next()
+        .into_iter()
+        .flat_map(char::to_lowercase)
+        .chain(characters)
+        .collect()
+}
+
 /// Whether `windows = { sources = "…" }` names C++ sources, read as [`rust_modules`] does.
 pub fn has_windows_sources(cargo_toml: &str) -> bool {
     let mut found = false;

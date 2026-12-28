@@ -13,7 +13,7 @@
 // constant itself, iOS must hand the path to Rust from native at launch.
 //
 // The value is a `file://` URL STRING, not a bare filesystem path, so
-// what Kingfisher receives in `WhiskerImageView.setSrc` is directly
+// what Kingfisher receives in `whisker-image` is directly
 // loadable as a `URL`.
 //
 // ## Startup hook

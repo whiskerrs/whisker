@@ -8,7 +8,6 @@
 #include <wrl/client.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -81,82 +80,21 @@ std::vector<uint8_t> DecodeBase64(std::string_view text) {
   return out;
 }
 
-// Parses the flat `{"name": "value"}` object the Rust API serialises headers as.
-bool ParseHeaders(std::string_view json, std::vector<std::pair<std::string, std::string>>& out) {
-  size_t i = 0;
-  auto skip = [&] {
-    while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
-  };
-  auto string = [&](std::string& value) {
-    skip();
-    if (i >= json.size() || json[i] != '"') return false;
-    ++i;
-    while (i < json.size() && json[i] != '"') {
-      char c = json[i++];
-      if (c != '\\') {
-        value.push_back(c);
-        continue;
-      }
-      if (i >= json.size()) return false;
-      char escaped = json[i++];
-      switch (escaped) {
-        case 'n': value.push_back('\n'); break;
-        case 't': value.push_back('\t'); break;
-        case 'r': value.push_back('\r'); break;
-        case 'b': value.push_back('\b'); break;
-        case 'f': value.push_back('\f'); break;
-        case 'u': {
-          if (i + 4 > json.size()) return false;
-          unsigned code = std::stoul(std::string(json.substr(i, 4)), nullptr, 16);
-          i += 4;
-          if (code < 0x80) {
-            value.push_back(static_cast<char>(code));
-          } else if (code < 0x800) {
-            value.push_back(static_cast<char>(0xC0 | (code >> 6)));
-            value.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-          } else {
-            value.push_back(static_cast<char>(0xE0 | (code >> 12)));
-            value.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
-            value.push_back(static_cast<char>(0x80 | (code & 0x3F)));
-          }
-          break;
-        }
-        default: value.push_back(escaped);
-      }
+// Sorted by name, as Rust sends them.
+using Headers = std::vector<std::pair<std::string, std::string>>;
+
+Headers ParseHeaders(const whisker::Value& value) {
+  Headers headers;
+  if (auto map = value.AsMap()) {
+    for (auto const& [name, text] : *map) {
+      headers.emplace_back(name, text.AsString().value_or(""));
     }
-    if (i >= json.size()) return false;
-    ++i;
-    return true;
-  };
-  skip();
-  if (i == json.size()) return true;
-  if (json[i++] != '{') return false;
-  skip();
-  if (i < json.size() && json[i] == '}') return true;
-  while (i < json.size()) {
-    std::string name, value;
-    if (!string(name)) return false;
-    skip();
-    if (i >= json.size() || json[i++] != ':') return false;
-    if (!string(value)) return false;
-    out.emplace_back(std::move(name), std::move(value));
-    skip();
-    if (i < json.size() && json[i] == ',') {
-      ++i;
-      continue;
-    }
-    return i < json.size() && json[i] == '}';
   }
-  return false;
+  return headers;
 }
 
-bool Download(const std::string& url, const std::string& headers, std::vector<uint8_t>& body,
+bool Download(const std::string& url, const Headers& headers, std::vector<uint8_t>& body,
               std::string& error) {
-  std::vector<std::pair<std::string, std::string>> parsed;
-  if (!ParseHeaders(headers, parsed)) {
-    error = "invalid image request headers";
-    return false;
-  }
   std::wstring wide_url = Wide(url);
   URL_COMPONENTS parts{sizeof(parts)};
   wchar_t host[256]{};
@@ -191,7 +129,7 @@ bool Download(const std::string& url, const std::string& headers, std::vector<ui
     return false;
   }
   std::wstring extra;
-  for (auto const& [name, value] : parsed) extra += Wide(name) + L": " + Wide(value) + L"\r\n";
+  for (auto const& [name, value] : headers) extra += Wide(name) + L": " + Wide(value) + L"\r\n";
   if (!WinHttpSendRequest(request.value, extra.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : extra.c_str(),
                           static_cast<DWORD>(extra.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
       !WinHttpReceiveResponse(request.value, nullptr)) {
@@ -315,8 +253,9 @@ DecodeCache& Cache() {
   return cache;
 }
 
-Load LoadImage(const std::string& src, const std::string& headers) {
-  std::string key = src + "\n" + headers;
+Load LoadImage(const std::string& src, const Headers& headers) {
+  std::string key = src;
+  for (auto const& [name, value] : headers) key += "\n" + name + "=" + value;
   if (auto cached = Cache().Get(key)) return {cached, {}};
   std::vector<uint8_t> bytes;
   std::string error;
@@ -380,10 +319,6 @@ class UiThread {
 
 enum class Mode { AspectFill, AspectFit, ScaleToFill, Center };
 
-whisker::Value Detail(double width, double height, std::string error) {
-  return whisker::Value::Map{{"width", width}, {"height", height}, {"error", std::move(error)}};
-}
-
 class ImageView : public whisker::ModuleView {
  public:
   using ModuleView::ModuleView;
@@ -397,8 +332,8 @@ class ImageView : public whisker::ModuleView {
     Reload();
   }
 
-  void SetHeaders(std::string_view headers) {
-    headers_ = headers;
+  void SetHeaders(Headers headers) {
+    headers_ = std::move(headers);
     if (!src_.empty()) Reload();
   }
 
@@ -467,15 +402,16 @@ class ImageView : public whisker::ModuleView {
     if (load.first) {
       image_ = std::move(load.first);
       Invalidate();
-      Emit("load", Detail(image_->width, image_->height, ""));
+      Emit("loaded", whisker::Value::Map{{"width", double(image_->width)},
+                                         {"height", double(image_->height)}});
     } else {
-      Emit("error", Detail(0, 0, std::move(load.second)));
+      Emit("failed", std::move(load.second));
     }
   }
 
  private:
   std::string src_;
-  std::string headers_;
+  Headers headers_;
   Mode mode_ = Mode::AspectFill;
   std::shared_ptr<const Decoded> image_;
   std::shared_ptr<Pending> pending_;
@@ -485,20 +421,19 @@ class ImageModule : public whisker::Module {
  public:
   whisker::ModuleDefinition Definition() override {
     return whisker::ModuleDefinition()
-        .Name("Image")
+        .Name("whisker-image:Image")
         .AsyncFunction("prefetch",
                        [](const whisker::Arguments& args, whisker::Promise promise) {
                          auto urls = args.empty() ? nullptr : args[0].AsArray();
-                         auto headers = args.size() > 1 ? args[1].AsString() : std::nullopt;
-                         if (!urls || !headers) {
-                           promise.Reject("Image.prefetch requires an URL array and headers string");
+                         if (!urls || args.size() < 2) {
+                           promise.Reject("Image.prefetch requires an URL array and headers");
                            return;
                          }
                          std::vector<std::string> sources;
                          for (auto const& url : *urls) {
                            if (auto text = url.AsString()) sources.emplace_back(*text);
                          }
-                         std::thread([sources = std::move(sources), headers = std::string(*headers),
+                         std::thread([sources = std::move(sources), headers = ParseHeaders(args[1]),
                                       promise] {
                            for (auto const& src : sources) LoadImage(src, headers);
                            promise.Resolve();
@@ -512,9 +447,9 @@ class ImageModule : public whisker::Module {
             image.SetMode(value.AsString().value_or("aspectFill"));
           });
           view.Prop("headers", [](ImageView& image, const whisker::Value& value) {
-            image.SetHeaders(value.AsString().value_or(""));
+            image.SetHeaders(ParseHeaders(value));
           });
-          view.Events({"load", "error"});
+          view.Events({"loaded", "failed"});
         });
   }
 };

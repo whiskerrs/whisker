@@ -83,8 +83,14 @@ TypeScript unless it says otherwise.
 
 Windows Views stay in C++ until the Windows Host is rewritten in Rust. With
 `windows = { sources = "…" }` in the module's metadata, a `whisker::ModuleDefinition`
-defines a view named `<crate>:<Struct>`. Its `Prop`s have the names of the contract
-without `set_` and with `-` for `_`. So far, such a View can only have props.
+defines a view named `<crate>:<Struct>`:
+
+- A `Prop` and an event have the name of the prop or handler in the contract, with
+  `-` for `_`. `Emit("time-changed", value)` calls `time_changed`.
+- A handler with several arguments takes them as an array.
+- A `struct` and a `BTreeMap` are a `Value::Map`, and an enum is a string. Fields and
+  cases are written as in TypeScript, such as `isPlaying` and `"aspectFit"`.
+- There are no operations yet.
 
 Whisker generates the code in between. Modules and plugins divide the work:
 
@@ -1607,9 +1613,9 @@ An object can be an argument or a result of another module's method.
 
 ```rust
 // The camera module
-use whisker_image::Image;
+use whisker_photo::Photo;
 
-async fn take_photo(&self) -> Result<Image, CameraError>;
+async fn take_photo(&self) -> Result<Photo, CameraError>;
 ```
 
 A photo can go to an image View or an image processing module without being written

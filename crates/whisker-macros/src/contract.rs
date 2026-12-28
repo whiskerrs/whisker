@@ -234,6 +234,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
     let mut sent = Vec::new();
     let mut received = Vec::new();
     let mut functions = Vec::new();
+    let mut events = Vec::new();
     for (number, handler) in (0u32..).zip(&handlers.handlers) {
         let name = &handler.name;
         let function = quote::format_ident!("call_{number}");
@@ -255,6 +256,18 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         received.push(quote! {
             #number => #function(self, #(<#types as __m::Field>::read(reader)),*)
         });
+        let event = member_name(name);
+        let positions = 0..types.len();
+        events.push(quote! {
+            __m::ViewEvent {
+                name: #event,
+                #[allow(unused_variables)]
+                run: |object, arguments| {
+                    #function(object, #(arguments.named(#positions)?),*);
+                    ::std::option::Option::Some(())
+                },
+            }
+        });
         // Hot Reload replaces the closure, and one that captures only a pointer-sized value is
         // not replaced, so the arguments are captured even when there are none.
         functions.push(quote! {
@@ -268,6 +281,9 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
             }
         });
     }
+
+    let events = contract::has_windows_sources(&cargo_toml())
+        .then(|| quote!(const EVENTS: &'static [__m::ViewEvent<Self>] = &[#(#events),*];));
 
     Ok(quote! {
         #item
@@ -289,6 +305,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
             #[allow(private_interfaces)]
             impl __m::Handled for #object {
                 const CHECK: u64 = #check;
+                #events
                 type Calls = dyn Calls;
 
                 fn calls(handlers: &__m::Handlers<Self>) -> &Self::Calls {
@@ -311,23 +328,39 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
     let data = contract::parse_data(&item)?;
     let name = &data.name;
     let check = check_value(&data.parts());
-    let (read, write, argument) = match &data.kind {
+    let (read, write, to_value, from_value, argument) = match &data.kind {
         DataKind::Struct(fields) => {
             let fields: Vec<_> = fields.iter().map(|(field, _)| field).collect();
+            let names: Vec<_> = fields
+                .iter()
+                .map(|name| contract::camel_case(name))
+                .collect();
             (
                 quote!(Self { #(#fields: __m::Field::read(reader),)* }),
                 quote!(#(__m::Field::write(&self.#fields, bytes);)*),
+                quote!(__m::fields_value([#((#names, __m::Field::to_value(&self.#fields)),)*])),
+                quote!(::std::option::Option::Some(Self {
+                    #(#fields: __m::field_from_value(value, #names)?,)*
+                })),
                 quote!(),
             )
         }
         DataKind::Enum(cases) => {
             let positions: Vec<_> = (0..cases.len() as u32).collect();
+            let names: Vec<_> = cases.iter().map(contract::case_name).collect();
             (
                 quote!(match reader.position() {
                     #(#positions => Self::#cases,)*
                     other => __m::unknown_case(::std::stringify!(#name), other),
                 }),
                 quote!(bytes.extend(__m::Case::position(self).to_le_bytes());),
+                quote!(__m::case_name_value(match self {
+                    #(Self::#cases => #names,)*
+                })),
+                quote!(match __m::case_name(value)? {
+                    #(#names => ::std::option::Option::Some(Self::#cases),)*
+                    _ => ::std::option::Option::None,
+                }),
                 quote! {
                     impl __m::Case for #name {
                         fn position(&self) -> u32 {
@@ -358,6 +391,15 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                 #[allow(unused_variables)]
                 fn write(&self, bytes: &mut ::std::vec::Vec<u8>) {
                     #write
+                }
+
+                fn to_value(&self) -> ::whisker::WhiskerValue {
+                    #to_value
+                }
+
+                #[allow(unused_variables)]
+                fn from_value(value: &::whisker::WhiskerValue) -> ::std::option::Option<Self> {
+                    #from_value
                 }
             }
 
@@ -774,7 +816,15 @@ fn view_methods(
             },
             None => quote!(props.#name.expect("the type of the builder has it")),
         };
-        let to_value = to_value(ty, quote!(value));
+        let mut to_value = to_value(ty, quote!(value));
+        if has_cpp_view && let Some(cpp) = to_cpp_value(ty) {
+            to_value = quote! {{
+                #[cfg(target_os = "windows")]
+                { #cpp }
+                #[cfg(not(target_os = "windows"))]
+                { #to_value }
+            }};
+        }
         quote!(placed.prop(#number, #value, |value| #to_value);)
     });
     let sent = quote!(#(#sent)*);
@@ -782,12 +832,14 @@ fn view_methods(
     let (cpp_props, cpp_element) = has_cpp_view
         .then(|| {
             let props = props.iter().map(|(number, _, prop, ty, _)| {
-                let name = prop.name.unraw().to_string().replace('_', "-");
+                let name = member_name(&prop.name);
                 let kind = match ty {
                     Type::Bool => "Bool",
                     Type::I32 | Type::I64 => "Int",
                     Type::F32 | Type::F64 => "Float",
-                    Type::Str => "String",
+                    Type::Str | Type::Data(_) => "String",
+                    Type::List(_) => "Array",
+                    Type::Map(_) => "Map",
                     Type::Bytes => "Bytes",
                     _ => return quote!(compile_error!("a View in C++ cannot have this prop yet")),
                 };
@@ -986,6 +1038,22 @@ fn cpp_view(
             __v::cpp_element::<#object>;
     };
     (constant, element)
+}
+
+/// The name of a prop or a handler in C++.
+fn member_name(name: &Ident) -> String {
+    name.unraw().to_string().replace('_', "-")
+}
+
+/// The value of a prop for a View in C++ where it is not what [`to_value`] gives.
+fn to_cpp_value(ty: &Type) -> Option<TokenStream> {
+    match ty {
+        Type::Data(_) => Some(quote!(::whisker::__module::Field::to_value(value))),
+        Type::List(_) | Type::Map(_) => {
+            Some(quote!(::whisker::__module::Collection::to_value(value)))
+        }
+        _ => None,
+    }
 }
 
 /// The value a frame carries for an argument. `value` is a reference.

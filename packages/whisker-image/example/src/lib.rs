@@ -10,10 +10,12 @@
 //! * **prefetch** — three images warmed before any element points at
 //!   them; showing them afterwards should paint from cache.
 
+use std::collections::BTreeMap;
+
 use whisker::css::{AlignItems, FlexDirection, FontWeight, JustifyContent};
 use whisker::prelude::*;
 use whisker::runtime::view::Element;
-use whisker_image::{Image, ImageEvent, ImageMode, prefetch};
+use whisker_image::{Image, ImageMode, ImageSize, prefetch};
 
 const BG: u32 = 0x101012;
 const CARD_BG: u32 = 0x1c1c1f;
@@ -24,11 +26,11 @@ const BAD: u32 = 0xff5577;
 
 /// Answers `200 image/png` with an `Accept` it likes and `406` without.
 const HEADER_PROBE: &str = "https://httpbin.org/image";
-const ACCEPT_PNG: &str = r#"{"Accept": "image/png"}"#;
+const ACCEPT_PNG: &str = "image/png";
 /// An `Accept` the host refuses, so a platform that sends a usable one
 /// by default still shows the header arriving: the load starts failing
 /// only because of what we asked for.
-const ACCEPT_TEXT: &str = r#"{"Accept": "text/plain"}"#;
+const ACCEPT_TEXT: &str = "text/plain";
 const MISSING: &str = "https://httpbin.org/status/404";
 const PHOTO: &str = "https://picsum.photos/seed/whisker/600/400";
 const WARM: [&str; 3] = [
@@ -130,18 +132,15 @@ pub fn app() -> Element {
                     src: HEADER_PROBE,
                     mode: ImageMode::AspectFit,
                     headers: computed(move || match accept.get() {
-                        1 => ACCEPT_PNG.to_string(),
-                        2 => ACCEPT_TEXT.to_string(),
-                        _ => String::new(),
+                        1 => BTreeMap::from([("Accept".into(), ACCEPT_PNG.into())]),
+                        2 => BTreeMap::from([("Accept".into(), ACCEPT_TEXT.into())]),
+                        _ => BTreeMap::new(),
                     }),
-                    on_load: move |event: ImageEvent| {
-                        probe_status.set(format!(
-                            "loaded {}x{}",
-                            event.detail.width as i64, event.detail.height as i64
-                        ));
+                    on_load: move |ImageSize { width, height }| {
+                        probe_status.set(format!("loaded {width}x{height}"));
                     },
-                    on_error: move |event: ImageEvent| {
-                        probe_status.set(format!("error: {}", event.error()));
+                    on_error: move |message| {
+                        probe_status.set(format!("error: {message}"));
                     },
                     style: thumb.get(),
                 )
@@ -169,14 +168,11 @@ pub fn app() -> Element {
                 Image(
                     src: PHOTO,
                     mode: ImageMode::AspectFill,
-                    on_load: move |event: ImageEvent| {
-                        photo_status.set(format!(
-                            "{}x{}",
-                            event.detail.width as i64, event.detail.height as i64
-                        ));
+                    on_load: move |ImageSize { width, height }| {
+                        photo_status.set(format!("{width}x{height}"));
                     },
-                    on_error: move |event: ImageEvent| {
-                        photo_status.set(format!("error: {}", event.error()));
+                    on_error: move |message| {
+                        photo_status.set(format!("error: {message}"));
                     },
                     style: thumb.get(),
                 )
@@ -187,11 +183,11 @@ pub fn app() -> Element {
                 Text(value: missing_status, style: note.get())
                 Image(
                     src: MISSING,
-                    on_load: move |_: ImageEvent| {
+                    on_load: move |_| {
                         missing_status.set("loaded — expected a failure".to_string());
                     },
-                    on_error: move |event: ImageEvent| {
-                        missing_status.set(format!("error: {}", event.error()));
+                    on_error: move |message| {
+                        missing_status.set(format!("error: {message}"));
                     },
                     style: thumb.get(),
                 )
@@ -207,10 +203,7 @@ pub fn app() -> Element {
                 View(
                     style: button.get(),
                     on_tap: move |_| {
-                        prefetch(
-                            &WARM.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
-                            "",
-                        );
+                        prefetch(WARM.map(String::from).to_vec(), BTreeMap::new());
                         warmed.set(true);
                     },
                 ) {

@@ -120,6 +120,11 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// An argument from a View written in C++.
+    pub fn named<T: Field>(&self, index: usize) -> Option<T> {
+        T::from_value(self.0.get(index).unwrap_or(&WhiskerValue::Null))
+    }
+
     pub fn case<T: Field>(&self, index: usize) -> T {
         T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
     }

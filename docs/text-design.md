@@ -2,9 +2,10 @@
 
 The outer `Text` owns one paragraph. Nested `Text` elements retain their logical
 identity, styles, listeners, and Owner, but do not create separate Host views.
-A `View` or `Image` inside the paragraph is an atomic attachment: its subtree is
-laid out by Taffy and its position in the line is supplied by the Host's text
-layout. A Text inside that View starts an independent paragraph.
+A `View`, or the View of a module such as `Image`, inside the paragraph is an
+atomic attachment: its subtree is laid out by Taffy and its position in the line is
+supplied by the Host's text layout. A Text inside that View starts an independent
+paragraph.
 
 ## Using Text
 
@@ -83,6 +84,9 @@ shape glyphs or decide line breaks.
 | iOS | Attributed strings and TextKit | Text storage, layout manager, and text container; UITextView supplies native selection |
 | Web | DOM spans and inline blocks | Measured paragraph DOM moved into its presentation container |
 
+The Linux and Windows Hosts do not place atomic attachments yet. A paragraph with one
+fails the whole frame there.
+
 Preparation IDs belong to a surface's measurement cache. The measurement provider
 retains the IDs the coordinator can reuse. Mobile responses transfer an opaque
 layout lease with an explicit release callback; rejected or partially decoded
@@ -103,7 +107,7 @@ all variants of that declaration. Inline Text does not create a CSS box.
 | --- | --- |
 | Outer paragraph | Box layout, line height, alignment, indent, white space, word break, maximum lines, overflow, and base text style |
 | Inline Text | Fonts and OpenType settings, color, letter spacing, decoration, shadow, background color/radii, and vertical alignment |
-| Atomic View/Image | Normal element layout, margins, and vertical alignment in the paragraph |
+| Atomic View | Normal element layout, margins, and vertical alignment in the paragraph |
 
 Box properties and paragraph properties on an inner Text are diagnosed in debug
 builds. `word-break` is paragraph-wide. Padding around an unbreakable inline badge
