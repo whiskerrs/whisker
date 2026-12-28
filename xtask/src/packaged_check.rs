@@ -175,7 +175,7 @@ mod tests {
         assert!(is_mobile("whisker-driver", false));
         assert!(is_mobile("whisker-input", true));
         assert!(!is_mobile("whisker-input-web", true));
-        assert!(!is_mobile("whisker-image-linux", true));
+        assert!(!is_mobile("whisker-input-linux", true));
         assert!(!is_mobile("whisker-clipboard-desktop", true));
         assert!(!is_mobile("whisker-cli", false));
         assert!(!is_mobile("whisker-web", false));

@@ -7221,10 +7221,9 @@ dependencies = [
  "base64 0.22.1",
  "image",
  "lru",
- "serde",
- "serde_json",
  "ureq",
  "whisker",
+ "whisker-linux",
 ]
 
 [[package]]
@@ -7234,23 +7233,6 @@ dependencies = [
  "whisker",
  "whisker-cng",
  "whisker-image",
-]
-
-[[package]]
-name = "whisker-image-linux"
-version = "0.14.11"
-dependencies = [
- "whisker",
- "whisker-image",
- "whisker-linux",
-]
-
-[[package]]
-name = "whisker-image-web"
-version = "0.14.11"
-dependencies = [
- "web-sys",
- "whisker-web",
 ]
 
 [[package]]

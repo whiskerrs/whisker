@@ -1,4 +1,4 @@
-// Loads images for `WhiskerImageView` on UIKit: Kingfisher downloads and keeps
+// Loads images for `Image` on UIKit: Kingfisher downloads and keeps
 // the original bytes on disk, while decoding happens here, off the main
 // thread, at the size the view displays.
 
@@ -8,7 +8,7 @@ import ImageIO
 import Kingfisher
 import UIKit
 
-struct WhiskerImageRequest: Equatable {
+struct ImageRequest: Equatable {
     let url: URL
     let cacheKey: String
     let headers: [String: String]
@@ -20,7 +20,7 @@ struct WhiskerImageRequest: Equatable {
     }
 }
 
-final class WhiskerLoadedImage {
+final class LoadedImage {
     let image: UIImage
     /// Pixel size of the source, whatever size it was decoded at.
     let naturalSize: CGSize
@@ -40,7 +40,7 @@ final class WhiskerLoadedImage {
     }
 }
 
-final class WhiskerImageTask {
+final class ImageTask {
     private let lock = NSLock()
     private var cancelledFlag = false
     fileprivate var download: DownloadTask?
@@ -61,16 +61,16 @@ final class WhiskerImageTask {
     }
 }
 
-enum WhiskerImageError: LocalizedError {
+enum ImageError: LocalizedError {
     case undecodable
 
     var errorDescription: String? { "The image data could not be decoded." }
 }
 
-final class WhiskerImagePipeline {
-    static let shared = WhiskerImagePipeline()
+final class ImagePipeline {
+    static let shared = ImagePipeline()
 
-    private let decoded = NSCache<NSString, WhiskerLoadedImage>()
+    private let decoded = NSCache<NSString, LoadedImage>()
     private let work = DispatchQueue(
         label: "rs.whisker.image.decode",
         qos: .userInitiated,
@@ -81,17 +81,17 @@ final class WhiskerImagePipeline {
         decoded.totalCostLimit = 64 << 20
     }
 
-    func cached(_ request: WhiskerImageRequest) -> WhiskerLoadedImage? {
+    func cached(_ request: ImageRequest) -> LoadedImage? {
         decoded.object(forKey: request.memoryKey)
     }
 
     /// Calls back on the main thread, unless the task was cancelled first.
     func load(
-        _ request: WhiskerImageRequest,
+        _ request: ImageRequest,
         scale: CGFloat,
-        completion: @escaping (Result<WhiskerLoadedImage, Error>, _ downloaded: Bool) -> Void
-    ) -> WhiskerImageTask {
-        let task = WhiskerImageTask()
+        completion: @escaping (Result<LoadedImage, Error>, _ downloaded: Bool) -> Void
+    ) -> ImageTask {
+        let task = ImageTask()
         work.async { [self] in
             if let data = storedData(for: request) {
                 finish(request, data: data, scale: scale, downloaded: false, task: task, completion)
@@ -126,9 +126,9 @@ final class WhiskerImagePipeline {
 
     func prefetch(urls: [URL], headers: [String: String]) {
         for url in urls {
-            let request = WhiskerImageRequest(
+            let request = ImageRequest(
                 url: url,
-                cacheKey: Self.cacheKey(for: url, headers: headers),
+                cacheKey: cacheKey(for: url, headers: headers),
                 headers: headers,
                 targetPixelSize: .zero
             )
@@ -139,18 +139,7 @@ final class WhiskerImagePipeline {
         }
     }
 
-    /// URL plus the headers that shape the answer, since Kingfisher's disk
-    /// cache is otherwise keyed by URL alone.
-    static func cacheKey(for url: URL, headers: [String: String]) -> String {
-        guard !headers.isEmpty else { return url.absoluteString }
-        let joined = headers
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: ";")
-        return "\(url.absoluteString)|\(joined)"
-    }
-
-    private func storedData(for request: WhiskerImageRequest) -> Data? {
+    private func storedData(for request: ImageRequest) -> Data? {
         if request.url.isFileURL {
             return try? Data(contentsOf: request.url, options: .mappedIfSafe)
         }
@@ -158,20 +147,10 @@ final class WhiskerImagePipeline {
     }
 
     private func download(
-        _ request: WhiskerImageRequest,
+        _ request: ImageRequest,
         completion: @escaping (Result<Data, Error>) -> Void
     ) -> DownloadTask? {
-        var options: KingfisherOptionsInfo = [.callbackQueue(.untouch)]
-        if !request.headers.isEmpty {
-            let headers = request.headers
-            options.append(.requestModifier(AnyModifier { urlRequest in
-                var urlRequest = urlRequest
-                for (name, value) in headers {
-                    urlRequest.setValue(value, forHTTPHeaderField: name)
-                }
-                return urlRequest
-            }))
-        }
+        let options = [.callbackQueue(.untouch)] + requestOptions(headers: request.headers)
         return ImageDownloader.default.downloadImage(with: request.url, options: options) { result in
             switch result {
             case .success(let loaded):
@@ -184,12 +163,12 @@ final class WhiskerImagePipeline {
     }
 
     private func finish(
-        _ request: WhiskerImageRequest,
+        _ request: ImageRequest,
         data: Data,
         scale: CGFloat,
         downloaded: Bool,
-        task: WhiskerImageTask,
-        _ completion: @escaping (Result<WhiskerLoadedImage, Error>, Bool) -> Void
+        task: ImageTask,
+        _ completion: @escaping (Result<LoadedImage, Error>, Bool) -> Void
     ) {
         guard !task.cancelled else { return }
         let loaded = Self.decode(data, targetPixelSize: request.targetPixelSize, scale: scale)
@@ -198,7 +177,7 @@ final class WhiskerImagePipeline {
         }
         DispatchQueue.main.async {
             guard !task.cancelled else { return }
-            completion(loaded.map(Result.success) ?? .failure(WhiskerImageError.undecodable), downloaded)
+            completion(loaded.map(Result.success) ?? .failure(ImageError.undecodable), downloaded)
         }
     }
 
@@ -206,7 +185,7 @@ final class WhiskerImagePipeline {
         _ data: Data,
         targetPixelSize: CGSize,
         scale: CGFloat
-    ) -> WhiskerLoadedImage? {
+    ) -> LoadedImage? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             return nil
@@ -217,7 +196,7 @@ final class WhiskerImagePipeline {
             guard let image = KingfisherWrapper<UIImage>.image(data: data, options: options) else {
                 return nil
             }
-            return WhiskerLoadedImage(
+            return LoadedImage(
                 image: image,
                 naturalSize: CGSize(
                     width: image.size.width * image.scale,
@@ -248,7 +227,7 @@ final class WhiskerImagePipeline {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
         }
-        return WhiskerLoadedImage(
+        return LoadedImage(
             image: UIImage(cgImage: image, scale: scale, orientation: .up),
             naturalSize: natural.width > 0
                 ? natural

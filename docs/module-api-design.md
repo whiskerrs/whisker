@@ -144,7 +144,7 @@ public final class PreferencesModule: Module {
         ModuleDefinition {
             Name("Preferences")
             Function("save") { (args: [WhiskerValue]) -> WhiskerValue in /* … */ }
-            // view modules add `View(WhiskerImageView.self)` + `Prop("src")` here
+            // view modules add `View(MyView.self)` + `Prop("src")` here
         }
     }
 }
@@ -155,11 +155,18 @@ public final class PreferencesModule: Module {
 ## Shape 1 — Pure Component
 
 ```rust
-#[whisker::module_element(
-    name = "whisker-image:Image",
-    measurement = ReplacedContent,
-)]
-pub fn image(src: Signal<String>, mode: Signal<ImageMode>, style: whisker::Style) {}
+#[whisker::view]
+pub struct Image {
+    on_error: EventCallback<String>,
+}
+
+#[whisker::methods(Image)]
+pub trait ImageSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    #[prop(default = ImageMode::AspectFill)]
+    fn set_mode(&self, mode: ImageMode);
+}
 ```
 
 ```rust
