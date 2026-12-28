@@ -9,40 +9,39 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Cross-platform text-input element for Whisker with two-way binding, native IME integration, and an imperative focus / blur / clear / value handle."
+description = "Cross-platform text-input element for Whisker with two-way binding, native IME integration, and focus / blur / clear operations."
 readme = "../../README.md"
 
-# Explicit `include` list — mirrors `whisker-image`. A `cargo publish`
-# ships the Kotlin, Swift, and Rust Host sources alongside `src/lib.rs`,
-# but never the local Gradle / Xcode build artifacts that would
-# accidentally bloat the published crate if a stale build dir lingers.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/**/*.rs",
-    "android/**/*.kt",
-    "ios/**/*.swift",
-    "web/**/*.rs",
-    "web/Cargo.toml",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "apple/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "windows/**/*.cpp",
 ]
 
 [lib]
 crate-type = ["rlib"]
 
-# Module-system opt-in marker. The bare table identifies this cargo
-# crate as a Whisker module; `whisker-build` walks the consuming app's
-# dep tree, picks out every dep carrying it, and wires the Android
-# Gradle subproject + iOS SwiftPM package into the host build.
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-macos = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
-linux = { manifest = "linux/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.input" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+linux = { module = "linux", feature = "gtk" }
 windows = { sources = "windows" }
+
+[features]
+gtk = ["dep:whisker-linux"]
 
 [dependencies]
 whisker = { path = "../../crates/whisker", version = "0.19.6" }
-serde = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+whisker-linux = { path = "../../platforms/linux", version = "0.19.6", optional = true }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

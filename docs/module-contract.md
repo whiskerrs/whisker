@@ -1,18 +1,16 @@
 # Module contract
 
-> **Status: agreed design, implemented in part.** Objects with methods, handlers,
-> `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in Rust on
-> every platform. Views work on Android, iOS, macOS, the Web, and Linux, without
-> children or measurement. `whisker-paths`, `whisker-secure-store`,
-> `whisker-haptics`, `whisker-local-store`, `whisker-web-browser`,
-> `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`,
-> `whisker-video`, and `whisker-webview` use the contract. An annotation or
-> type that is not implemented yet is a compile error. `ModuleContext` and
-> `ViewContext` have the application context and the Activity on Android, and
-> the window and view controller on iOS and macOS. Every other module still
-> uses the API described in [`module-api-design.md`](module-api-design.md).
-> The implementation plan, the evidence behind this design, and the open
-> questions are tracked in
+> **Status: agreed design, implemented in part.** Objects with methods,
+> handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
+> Rust on every platform. Views work on every platform, without children. An
+> annotation or type that is not implemented yet is a compile error.
+> `ModuleContext` and `ViewContext` have the application context and the
+> Activity on Android, and the window and view controller on iOS and macOS.
+> `whisker-asset`, `whisker-firebase`, `whisker-status-bar`, and
+> `whisker-surface` still use the API described in
+> [`module-api-design.md`](module-api-design.md), and every other module in
+> `packages/` uses the contract. The implementation plan, the evidence behind
+> this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before
 > it lands.

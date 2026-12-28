@@ -9,7 +9,6 @@ crate-type = ["rlib"]
 
 [dependencies]
 whisker = { workspace = true }
-native-view-test = { path = "native-view" }
 whisker-audio = { path = "../../packages/whisker-audio" }
 whisker-haptics = { path = "../../packages/whisker-haptics" }
 whisker-image = { path = "../../packages/whisker-image" }

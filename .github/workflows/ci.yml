@@ -193,7 +193,7 @@ jobs:
       # preferred spelling. Correctness and all other warnings remain denied.
       - run: >-
           cargo +${{ steps.msrv.outputs.version }} clippy --workspace --all-targets
-          --features native-view-test/gtk,whisker-svg/gtk,whisker-image/gtk --
+          --features whisker-image/gtk,whisker-input/gtk,whisker-svg/gtk --
           -D warnings
           -A clippy::collapsible-if
           -A clippy::uninlined-format-args
@@ -394,7 +394,7 @@ jobs:
       - name: Install GTK, fonts, and a virtual display
         run: bash .github/scripts/install-ubuntu-packages.sh libgtk-4-dev libgl1-mesa-dri xvfb fonts-dejavu-core fonts-noto-core
       - run: xvfb-run -a cargo xtask host-conformance linux
-      - run: xvfb-run -a cargo test -p native-view-test -p whisker-svg -p whisker-image --features native-view-test/gtk,whisker-svg/gtk,whisker-image/gtk
+      - run: xvfb-run -a cargo test -p whisker-image -p whisker-input -p whisker-svg --features whisker-image/gtk,whisker-input/gtk,whisker-svg/gtk
       - name: Build the Host with Hot Reload
         run: cargo check -p whisker-linux --features hot-reload
 
@@ -439,7 +439,6 @@ jobs:
       - run: cargo xtask host-conformance web
       - run: cargo test -p whisker-build typescript -- --ignored
       - run: cargo xtask rust-host-link-test web
-      - run: wasm-pack test --headless --chrome packages/whisker-input/web
 
   rust-host-link-test-linux:
     name: Rust Host module link (Linux)

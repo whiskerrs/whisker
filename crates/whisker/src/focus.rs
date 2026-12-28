@@ -1,71 +1,105 @@
-//! Runtime-local "currently focused element" registry — Whisker's
-//! analogue of React Native's `TextInput.State.currentlyFocusedInput()`.
+//! The field that has the keyboard focus, for code that takes the focus away or gives it back
+//! without knowing the component, such as a router during a transition.
 //!
-//! A focusable native element (an `<input>`) records itself here when it
-//! gains focus and clears itself on blur or unmount. Navigation code
-//! (`whisker-router`) reads [`focused_element`] so it can blur — or later
-//! restore — the *specific* field that was focused, instead of firing a
-//! global unfocus. A global unfocus dispatched at navigation time can
-//! land late on the native side and resign a field the *incoming* screen
-//! has since auto-focused; a targeted blur of the captured departing
-//! field cannot (blurring an already-unmounted field is a no-op). This is
-//! exactly why React Navigation captures the concrete input and blurs
-//! *that* ref rather than calling `Keyboard.dismiss()` on forward pushes.
+//! A component for text input reports with [`note_focused`] and [`note_blurred`], and
+//! [`focused`] returns the one that has the focus. Blurring exactly that field cannot reach one
+//! that the next screen focused in the meantime.
 //!
-//! Main-thread only: the reactive/UI world is runtime-local, and the state
-//! is touched by focus/blur events, element cleanup, and navigation
-//! verbs on the runtime thread.
+//! ```ignore
+//! impl Focusable for Field {
+//!     fn focus(&self) { self.view.focus(); }
+//!     fn blur(&self) { self.view.blur(); }
+//! }
+//!
+//! #[component]
+//! pub fn field(#[prop(default = ElementRef::new())] element_ref: ElementRef<Field>) -> Element {
+//!     render! {
+//!         FieldView(
+//!             element_ref: element_ref.view,
+//!             on_focus: move |()| note_focused(element_ref),
+//!             on_blur: move |()| note_blurred(element_ref),
+//!         )
+//!     }
+//! }
+//! ```
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use whisker_runtime::view::Element;
 
+use crate::__view::Named;
 use crate::element_ref::ElementRef;
+
+/// A View or a component that can have the keyboard focus.
+pub trait Focusable {
+    /// Takes the focus, which shows the keyboard on a phone.
+    fn focus(&self);
+    /// Gives the focus up, if the field has it.
+    fn blur(&self);
+}
+
+/// The field that had the focus when [`focused`] was called.
+///
+/// Both operations do nothing once the field has left the screen.
+#[derive(Clone)]
+pub struct Focused {
+    reference: ElementRef,
+    target: Rc<dyn Focusable>,
+}
+
+impl Focused {
+    /// Gives the focus back to the field.
+    pub fn focus(&self) {
+        self.target.focus();
+    }
+
+    /// Takes the focus away from the field.
+    pub fn blur(&self) {
+        self.target.blur();
+    }
+}
 
 #[derive(Default)]
 struct FocusState {
     /// Paired with the element that took focus, because a ref can be rebound
     /// to a replacement element that never had it.
-    focused: Cell<Option<(ElementRef, Element)>>,
+    focused: RefCell<Option<(Focused, Element)>>,
 }
 
-fn state() -> std::rc::Rc<std::cell::RefCell<FocusState>> {
+fn state() -> Rc<RefCell<FocusState>> {
     whisker_runtime::runtime_local::state::<FocusState>()
 }
 
-/// Record `el` as the element that currently holds focus. Call from an
-/// input's focus handler.
-pub fn note_focused(el: ElementRef) {
-    if let Some(element) = el.element() {
-        state().borrow().focused.set(Some((el, element)));
+/// Records that the field `reference` points at has the focus. It does nothing while the
+/// reference points at no element.
+pub fn note_focused<T: Focusable + Named>(reference: ElementRef<T>) {
+    let target = Rc::new(reference.__value());
+    let reference: ElementRef = reference.into();
+    if let Some(element) = reference.element() {
+        let focused = Focused { reference, target };
+        state().borrow().focused.replace(Some((focused, element)));
     }
 }
 
-/// Clear the focused element **iff** it is still `el`, so a stale blur
-/// (fired after another field already took focus) can't wipe the newer
-/// registration. Call from an input's blur handler.
-pub fn note_blurred(el: ElementRef) {
-    let state = state();
-    let state = state.borrow();
-    if state
+/// Records that the field `reference` points at lost the focus. It does nothing when another
+/// field already has it.
+pub fn note_blurred(reference: impl Into<ElementRef>) {
+    let reference = reference.into();
+    state()
+        .borrow()
         .focused
-        .get()
-        .is_some_and(|(focused, _)| focused == el)
-    {
-        state.focused.set(None);
-    }
+        .borrow_mut()
+        .take_if(|(focused, _)| focused.reference == reference);
 }
 
-/// The element that currently holds focus, if any.
-pub fn focused_element() -> Option<ElementRef> {
+/// The field that has the focus.
+pub fn focused() -> Option<Focused> {
     let state = state();
     let state = state.borrow();
-    let focused = state
-        .focused
-        .get()
-        .filter(|(el, element)| el.element() == Some(*element));
-    state.focused.set(focused);
-    focused.map(|(el, _)| el)
+    let mut focused = state.focused.borrow_mut();
+    focused.take_if(|(focused, element)| focused.reference.element() != Some(*element));
+    focused.as_ref().map(|(focused, _)| focused.clone())
 }
 
 #[cfg(test)]
@@ -73,10 +107,32 @@ mod tests {
     use super::*;
     use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
-    fn bound_ref() -> ElementRef {
-        let element = ElementRef::<()>::new();
-        element.__bind(whisker_runtime::view::Element::from_raw(42));
-        element
+    #[derive(Clone, Copy)]
+    struct Field;
+
+    impl Named for Field {
+        fn create() -> Self {
+            Self
+        }
+    }
+
+    impl Focusable for Field {
+        fn focus(&self) {}
+        fn blur(&self) {}
+    }
+
+    fn bound_ref() -> ElementRef<Field> {
+        let field = ElementRef::<Field>::new();
+        ElementRef::<()>::from(field).__bind(Element::from_raw(42));
+        field
+    }
+
+    fn focused_element() -> Option<ElementRef> {
+        focused().map(|focused| focused.reference)
+    }
+
+    fn is_empty() -> bool {
+        state().borrow().focused.borrow().is_none()
     }
 
     #[test]
@@ -91,7 +147,7 @@ mod tests {
         first.enter(|| note_blurred(first_ref));
 
         assert_eq!(first.enter(focused_element), None);
-        assert_eq!(second.enter(focused_element), Some(second_ref));
+        assert_eq!(second.enter(focused_element), Some(second_ref.into()));
     }
 
     #[test]
@@ -104,12 +160,12 @@ mod tests {
                 let current = bound_ref();
                 note_focused(old);
                 note_focused(current);
-                old.__unbind();
-                assert_eq!(focused_element(), Some(current));
+                ElementRef::<()>::from(old).__unbind();
+                assert_eq!(focused_element(), Some(current.into()));
                 note_focused(old);
-                assert_eq!(focused_element(), Some(current));
-                current.__unbind();
-                assert_eq!(state().borrow().focused.get(), None);
+                assert_eq!(focused_element(), Some(current.into()));
+                ElementRef::<()>::from(current).__unbind();
+                assert!(is_empty());
                 assert_eq!(focused_element(), None);
             });
             owner.dispose();
@@ -125,9 +181,9 @@ mod tests {
             note_focused(input);
             owner.dispose();
             assert_eq!(focused_element(), None);
-            assert_eq!(state().borrow().focused.get(), None);
+            assert!(is_empty());
             note_focused(input);
-            assert_eq!(state().borrow().focused.get(), None);
+            assert!(is_empty());
         });
     }
 }
