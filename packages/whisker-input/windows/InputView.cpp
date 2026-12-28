@@ -196,7 +196,7 @@ class InputView final : public whisker::XamlModuleView {
  public:
   explicit InputView(whisker::ViewContext& context) : XamlModuleView(context) {
     root_.Background(nullptr);
-    root_.Loaded([this](auto&&, auto&&) {
+    on_loaded_ = root_.Loaded(winrt::auto_revoke, [this](auto&&, auto&&) {
       loaded_ = true;
       if (auto_focus_ || focus_pending_) Focus();
     });
@@ -349,7 +349,8 @@ class InputView final : public whisker::XamlModuleView {
       password_.PlaceholderText(placeholder_);
       password_.MaxLength(max_length_);
       password_.Password(Widen(value_));
-      password_.PasswordChanged([this](auto&&, auto&&) { Edited(); });
+      on_password_changed_ =
+          password_.PasswordChanged(winrt::auto_revoke, [this](auto&&, auto&&) { Edited(); });
       control = password_;
     } else {
       box_ = xaml::Controls::TextBox();
@@ -362,38 +363,40 @@ class InputView final : public whisker::XamlModuleView {
       box_.AcceptsReturn(multiline_);
       box_.TextWrapping(multiline_ ? xaml::TextWrapping::Wrap : xaml::TextWrapping::NoWrap);
       box_.Text(Widen(value_));
-      box_.TextChanged([this](auto&&, auto&&) { Edited(); });
+      on_text_changed_ = box_.TextChanged(winrt::auto_revoke, [this](auto&&, auto&&) { Edited(); });
       // The template's clear button would overlap the node's own padding and has no opt-out
       // property.
-      box_.Loaded([box = box_](auto&&, auto&&) {
-        if (auto clear = FindNamed(box, L"DeleteButton")) clear.MaxWidth(0);
+      box_.Loaded([](auto&& box, auto&&) {
+        if (auto clear = FindNamed(box.as<xaml::DependencyObject>(), L"DeleteButton"))
+          clear.MaxWidth(0);
       });
       control = box_;
     }
     Strip(control);
     control.VerticalAlignment(multiline_ ? xaml::VerticalAlignment::Stretch
                                          : xaml::VerticalAlignment::Center);
-    control.GotFocus([this](auto&&, auto&&) {
+    on_got_focus_ = control.GotFocus(winrt::auto_revoke, [this](auto&&, auto&&) {
       // GotFocus also bubbles up from the template's own focusable parts.
       if (focused_) return;
       focused_ = true;
       Emit("focused");
     });
-    control.LostFocus([this](auto&&, auto&&) {
+    on_lost_focus_ = control.LostFocus(winrt::auto_revoke, [this](auto&&, auto&&) {
       if (!focused_) return;
       focused_ = false;
       Emit("blurred");
       Emit("committed", Read());
     });
-    control.PreviewKeyDown([this](auto&&, xaml::Input::KeyRoutedEventArgs const& e) {
-      if (e.Key() != winrt::Windows::System::VirtualKey::Enter) return;
-      bool control_held = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-      if (multiline_ && !control_held) return;
-      e.Handled(true);
-      auto value = Read();
-      Emit("submitted", value);
-      Emit("committed", value);
-    });
+    on_key_down_ = control.PreviewKeyDown(
+        winrt::auto_revoke, [this](auto&&, xaml::Input::KeyRoutedEventArgs const& e) {
+          if (e.Key() != winrt::Windows::System::VirtualKey::Enter) return;
+          bool control_held = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+          if (multiline_ && !control_held) return;
+          e.Handled(true);
+          auto value = Read();
+          Emit("submitted", value);
+          Emit("committed", value);
+        });
     control.FontFamily(xaml::Media::FontFamily(family_));
     control.FontSize(font_size_);
     control.FontWeight(font_weight_);
@@ -503,6 +506,13 @@ class InputView final : public whisker::XamlModuleView {
   xaml::Controls::Grid root_;
   xaml::Controls::TextBox box_{nullptr};
   xaml::Controls::PasswordBox password_{nullptr};
+  // A control that is removed while it has the focus reports the loss after this View is gone.
+  xaml::FrameworkElement::Loaded_revoker on_loaded_;
+  xaml::Controls::TextBox::TextChanged_revoker on_text_changed_;
+  xaml::Controls::PasswordBox::PasswordChanged_revoker on_password_changed_;
+  xaml::UIElement::GotFocus_revoker on_got_focus_;
+  xaml::UIElement::LostFocus_revoker on_lost_focus_;
+  xaml::UIElement::PreviewKeyDown_revoker on_key_down_;
   xaml::Media::SolidColorBrush foreground_brush_{winrt::Windows::UI::Color{255, 0, 0, 0}};
   xaml::Media::SolidColorBrush placeholder_brush_{winrt::Windows::UI::Color{255, 153, 153, 153}};
   std::optional<winrt::Windows::UI::Color> selection_;
