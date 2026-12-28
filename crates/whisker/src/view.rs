@@ -5,14 +5,14 @@ use std::rc::Rc;
 
 use whisker_runtime::event::BindType;
 use whisker_runtime::module_object::{
-    Arguments, Id, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent, ViewStyles,
-    attach_view, view_class, wait_view, warn_missing_view,
+    Arguments, Field, Id, Measured, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent,
+    ViewMeasure, ViewStyles, attach_view, view_class, wait_view, warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
-    Element, bind_view_styles, create_element, create_element_by_name, run_view_member,
-    set_event_listener, set_view_member,
+    Element, bind_view_measure, bind_view_styles, create_element, create_element_by_name,
+    run_view_member, set_event_listener, set_view_content, set_view_member,
 };
 use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
 
@@ -46,6 +46,8 @@ pub trait Declared: View + Object {
     type Missing;
     /// The styles that the View applies itself.
     const STYLES: ViewStyles;
+    /// `None` when the size of the content does not matter to layout.
+    const MEASURED: Option<Measured>;
     /// The props of an implementation in C++, which only Windows can have.
     const CPP_PROPS: Option<&'static [CppProp]> = None;
 }
@@ -59,7 +61,10 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
     ElementProviderMetadata::named(ElementSchema {
         name: T::NAME.to_owned(),
         child_policy: ChildPolicy::None,
-        measurement: ElementMeasurement::None,
+        measurement: match T::MEASURED {
+            Some(_) => ElementMeasurement::Custom,
+            None => ElementMeasurement::None,
+        },
         text_style: false,
         properties: props
             .map(|&(member, name, value)| ElementPropertySchema {
@@ -310,6 +315,9 @@ impl<T: Declared> Placed<T> {
             .and_then(|(_, view)| view)
             .unwrap_or_else(<T as Named>::create);
         let link = view.link();
+        if let Some(measured) = T::MEASURED.filter(|_| self.has_host) {
+            bind_view_measure(element, ViewMeasure::of::<T>(self.class.as_ref(), measured));
+        }
         let id = self.class.take().map(|class| {
             let (id, object) = attach_view(view, class);
             set_view_member(element, OBJECT, object);
@@ -380,6 +388,28 @@ impl<T: Declared> Placed<T> {
             }
             Signal::Dynamic(signal) => {
                 effect(move || set_view_member(element, member, signal.with(&to_value)));
+            }
+        }
+    }
+
+    /// Passes the content to `#[measure]` now and whenever its signal changes.
+    pub fn content<V: Field + 'static>(&self, value: Signal<V>) {
+        if !self.has_host {
+            return;
+        }
+        let (element, is_cpp) = (self.element, self.is_cpp);
+        let to_value = move |value: &V| {
+            if is_cpp {
+                return value.to_value();
+            }
+            let mut bytes = Vec::new();
+            value.write(&mut bytes);
+            WhiskerValue::Bytes(bytes)
+        };
+        match value {
+            Signal::Stored(value) => set_view_content(element, value.with(to_value)),
+            Signal::Dynamic(signal) => {
+                effect(move || set_view_content(element, signal.with(to_value)));
             }
         }
     }

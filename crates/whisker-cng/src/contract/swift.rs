@@ -104,7 +104,8 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("$0.", inner)),
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("$0.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
-        Type::Bytes | Type::Color => unreachable!("no packed value contains it"),
+        Type::Color => format!("{from}color()"),
+        Type::Bytes => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -142,6 +143,16 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
     } else {
         writeln!(out, "\nprotocol {object}Methods: ModuleViewMethods {{")?;
         writeln!(out, "    init(context: ViewContext)")?;
+    }
+    if let Some(measure) = &methods.measure {
+        let parameters: String = measured(measure)
+            .map(|(name, ty)| format!("_ {}: {}, ", member(name), swift_type(ty)))
+            .collect();
+        writeln!(
+            out,
+            "    static func {}({parameters}_ space: MeasureSpace) -> CGSize",
+            member(&measure.name)
+        )?;
     }
     for (_, method) in methods.numbered() {
         let arguments: Vec<_> = method
@@ -270,8 +281,23 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
     }
     writeln!(
         out,
-        "        default: fatalError(\"{crate_name}:{class} has no member \\(member)\")\n        }}\n    }}"
+        "        default: fatalError(\"{crate_name}:{class} has no member \\(member)\")\n        }}\n    }}{}",
+        if methods.measure.is_some() {
+            " measure: { arguments, space in"
+        } else {
+            ""
+        }
     )?;
+    if let Some(measure) = &methods.measure {
+        let values: String = measured(measure)
+            .map(|(_, ty)| format!("{}, ", read_value("arguments.", ty)))
+            .collect();
+        writeln!(
+            out,
+            "        {host}.{}({values}space)\n    }}",
+            member(&measure.name)
+        )?;
+    }
     Ok(())
 }
 
@@ -488,11 +514,12 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let glue = render(&clip(), "whisker-clip", "WhiskerClip").unwrap();
         for expected in [
-            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n    func setFits(_ fits: [String: Fit?])\n    func setColor(_ color: WhiskerPlatformColor)\n    func setFontFamily(_ family: String?)\n    func setLineHeight(_ height: Double?)\n    func setTextAlign(_ align: TextAlign)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
+            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    static func measure(_ content: Mark, _ color: WhiskerPlatformColor, _ fontWeight: Int32, _ fontStyle: FontStyle, _ lineHeight: Double?, _ space: MeasureSpace) -> CGSize\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n    func setFits(_ fits: [String: Fit?])\n    func setColor(_ color: WhiskerPlatformColor)\n    func setFontFamily(_ family: String?)\n    func setLineHeight(_ height: Double?)\n    func setTextAlign(_ align: TextAlign)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
             "    ModuleGlue.registerView(\"whisker-clip:Clip\", check: 0x",
             "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { view, member, arguments in\n        let target = unsafeDowncast(view, to: Clip.self) as any ClipMethods\n",
             "            let a1: String = arguments.text()\n            ModuleGlue.start(view, arguments.integer()) { _ in\n                let value = try await target.capture(a0, a1)\n",
             "        case 8: target.mark(arguments.packed { $0.list { $0.readMark() } }, arguments.packed { $0.list { $0.optional { $0.f32() } } })\n        case 9: target.setPoster(arguments.bytes())\n        case 10: target.setFits(arguments.packed { $0.map { $0.optional { $0.readFit() } } })\n        case 11: target.setColor(arguments.color())\n        case 12: target.setFontFamily(arguments.packed { $0.optional { $0.text() } })\n        case 13: target.setLineHeight(arguments.packed { $0.optional { $0.number() } })\n        case 14: target.setTextAlign(arguments.position())\n",
+            "        }\n    } measure: { arguments, space in\n        Clip.measure(arguments.readMark(), arguments.color(), arguments.i32(), arguments.readFontStyle(), arguments.optional { $0.number() }, space)\n    }\n",
             "enum TextAlign: UInt32 {\n    case left, right, center, start, end\n}",
             "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",

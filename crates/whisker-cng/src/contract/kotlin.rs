@@ -25,6 +25,13 @@ pub(crate) fn render(
          import rs.whisker.module.ViewContext\n\
          import rs.whisker.module.ViewGlue\n",
     );
+    if contract
+        .objects
+        .iter()
+        .any(|it| it.methods.measure.is_some())
+    {
+        out.push_str("import rs.whisker.module.MeasureSpace\nimport rs.whisker.module.Size\n");
+    }
     for data in &contract.data {
         data_class(&mut out, data)?;
     }
@@ -129,7 +136,8 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("it.", inner)),
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("it.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
-        Type::Bytes | Type::Color => unreachable!("no packed value contains it"),
+        Type::Color => format!("{from}integer().toInt()"),
+        Type::Bytes => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -157,9 +165,21 @@ fn write_value(value: &str, ty: &Type) -> String {
 
 fn base_class(out: &mut String, object: &Object) -> Result<()> {
     let methods = &object.methods;
+    if let Some(measure) = &methods.measure {
+        let parameters: String = measured(measure)
+            .map(|(name, ty)| format!("{}: {}, ", member(name), kotlin_type(ty)))
+            .collect();
+        writeln!(
+            out,
+            "\n/** The `companion object` needs `fun {}({parameters}space: MeasureSpace): Size`. */",
+            member(&measure.name)
+        )?;
+    } else {
+        writeln!(out)?;
+    }
     writeln!(
         out,
-        "\npublic abstract class {} : {}() {{",
+        "public abstract class {} : {}() {{",
         name(&methods.trait_name.unraw().to_string()),
         if object.is_view() {
             "ModuleView"
@@ -283,7 +303,18 @@ fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
             arguments.join(", ")
         )?;
     }
-    writeln!(out, "        }}\n    }}\n}}")?;
+    writeln!(out, "        }}\n    }}")?;
+    if let Some(measure) = &methods.measure {
+        let values: String = measured(measure)
+            .map(|(_, ty)| format!("{}, ", read_value("arguments.", ty)))
+            .collect();
+        writeln!(
+            out,
+            "\n    override fun measure(arguments: ModuleReader, space: MeasureSpace): Size =\n        {class}.{}({values}space)",
+            member(&measure.name)
+        )?;
+    }
+    writeln!(out, "}}")?;
     Ok(())
 }
 
@@ -574,6 +605,8 @@ mod tests {
             "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
             "                val a1 = arguments.text()\n                ModuleGlue.start(target, arguments.integer()) { ModuleWriter().apply { optional(target.capture(a0, a1)) { put(it) } }.finish() }\n",
             "            8 -> target.mark(arguments.packed().list { it.readMark() }, arguments.packed().list { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n            10 -> target.setFits(arguments.packed().map { it.optional { it.readFit() } })\n            11 -> target.setColor(arguments.integer().toInt())\n            12 -> target.setFontFamily(arguments.packed().optional { it.text() })\n            13 -> target.setLineHeight(arguments.packed().optional { it.number() })\n            14 -> target.setTextAlign(casesOfTextAlign[arguments.integer().toInt()])\n",
+            "\n/** The `companion object` needs `fun measure(content: Mark, color: Int, fontWeight: Int, fontStyle: FontStyle, lineHeight: Double?, space: MeasureSpace): Size`. */\npublic abstract class ClipSpec",
+            "    override fun measure(arguments: ModuleReader, space: MeasureSpace): Size =\n        Clip.measure(arguments.readMark(), arguments.integer().toInt(), arguments.position(), arguments.readFontStyle(), arguments.optional { it.number() }, space)\n",
             "public enum class TextAlign { Left, Right, Center, Start, End }\n",
             "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",

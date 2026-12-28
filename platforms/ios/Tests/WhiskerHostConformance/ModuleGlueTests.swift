@@ -225,6 +225,47 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(call(7, 0).bytes, [2] + "Unexpected()".utf8)
     }
 
+    func testAViewIsMeasuredWithTheLayoutRustPacks() {
+        ModuleGlue.registerView("test:Label", check: 1) { _ in
+            preconditionFailure("nothing places it")
+        } run: { _, _, _ in
+        } measure: { arguments, space in
+            XCTAssertEqual(arguments.text(), "é")
+            XCTAssertEqual(arguments.color(), WhiskerPlatformColor(
+                red: 1, green: 1 / 255, blue: 2 / 255, alpha: 128 / 255))
+            XCTAssertEqual(arguments.i32(), 700)
+            XCTAssertEqual(arguments.optional { $0.number() as Double }, 1.5)
+            return CGSize(width: space.maxWidth ?? -1, height: space.scaleFactor)
+        }
+        var found = WhiskerMobileModuleClass()
+        ModuleGlue.connect({ resolve in
+            Array("test:Label".utf8).withUnsafeBufferPointer {
+                XCTAssertTrue(resolve($0.baseAddress, $0.count, &found))
+            }
+        }, finish: { _, _, _, _, _, _ in }, notify: { _, _, _, _ in })
+        func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
+        var payload = bytes(Int32(found.view)) + bytes(2.0) + bytes(UInt32(2)) + Data("é".utf8)
+        payload += bytes(Int64(0x80ff_0102)) + bytes(Int32(700)) + [1] + bytes(1.5)
+        func width(_ kind: WhiskerAvailableSpace, known: CGFloat? = nil) -> CGFloat? {
+            let size = ModuleGlue.measure(WhiskerMeasureRequest(
+                availableWidth: kind == .definite ? 30 : nil,
+                availableHeight: nil,
+                availableWidthKind: kind,
+                availableHeightKind: .maxContent,
+                knownWidth: known,
+                knownHeight: nil,
+                payloadVersion: 1,
+                payload: .bytes(payload)
+            ))
+            XCTAssertEqual(size?.height, 2)
+            return size?.width
+        }
+        XCTAssertEqual(width(.definite), 30)
+        XCTAssertEqual(width(.minContent), 0)
+        XCTAssertEqual(width(.maxContent), -1)
+        XCTAssertEqual(width(.definite, known: 7), 7)
+    }
+
     @MainActor func testViewsReceiveEveryPropBeforeTheOperations() async {
         Clip.calls = []
         ModuleGlue.registerView("test:Clip", check: 1) { _ in

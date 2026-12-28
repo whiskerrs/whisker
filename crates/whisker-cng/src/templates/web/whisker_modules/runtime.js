@@ -95,10 +95,23 @@ export function register(name, check, run) {
 
 /**
  * `create(context)` makes the object of a View, and `run(target, member, call)` sets a prop or
- * runs an operation by its number.
+ * runs an operation by its number. `measure(reader, space)` gives the size of the content.
  */
-export function registerView(name, check, create, run) {
-  classes.push({ name, check, create, run });
+export function registerView(name, check, create, run, measure) {
+  classes.push({ name, check, create, run, measure });
+}
+
+/** Growing the memory detaches the buffer. */
+function refreshView() {
+  if (view?.buffer !== memory.buffer) view = new DataView(memory.buffer);
+}
+
+/** `0xAARRGGBB` as a CSS color. */
+function cssColor(argb) {
+  const [red, green, blue, alpha] = [16, 8, 0, 24].map((shift) =>
+    ((argb >>> shift) & 0xff).toString(16).padStart(2, "0"),
+  );
+  return `#${red}${green}${blue}${alpha}`;
 }
 
 /** The arguments of one call, two 32-bit words each. Argument 0 is the object. */
@@ -107,8 +120,7 @@ class Call {
   constructor(at, entry) {
     this.at = at;
     this.entry = entry;
-    // Growing the memory detaches the buffer.
-    if (view?.buffer !== memory.buffer) view = new DataView(memory.buffer);
+    refreshView();
     this.slot = this.position(0);
   }
 
@@ -136,12 +148,8 @@ class Call {
     return decoder.decode(this.#slice(index));
   }
 
-  /** `0xAARRGGBB` as a CSS color. */
   color(index) {
-    const [red, green, blue, alpha] = [16, 8, 0, 24].map((shift) =>
-      ((this.position(index) >>> shift) & 0xff).toString(16).padStart(2, "0"),
-    );
-    return `#${red}${green}${blue}${alpha}`;
+    return cssColor(this.position(index));
   }
 
   /** Rust's own memory, which is only valid during the call. */
@@ -258,6 +266,10 @@ class Reader {
     return decoder.decode(new Uint8Array(memory.buffer, this.#take(length), length));
   }
 
+  color() {
+    return cssColor(Number(this.i64() & 0xffffffffn));
+  }
+
   optional(read) {
     return this.bool() ? read() : undefined;
   }
@@ -360,6 +372,16 @@ globalThis.__whisker_modules = {
     const call = new Call(start, entry);
     if (member === CANCEL) call.cancel();
     else lend(() => classes[index].run(entry.host, member, call));
+  },
+  measureView(start, maxWidth) {
+    refreshView();
+    const reader = new Reader(start);
+    const { measure } = classes[reader.i32() - 1];
+    const scaleFactor = reader.f64();
+    return measure(reader, {
+      maxWidth: Number.isNaN(maxWidth) ? undefined : maxWidth,
+      scaleFactor,
+    });
   },
   propsApplied: (entry) => entry.host.propsApplied(),
   closeView(entry) {

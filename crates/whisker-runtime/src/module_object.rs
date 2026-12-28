@@ -27,8 +27,10 @@ use crate::runtime_context;
 use crate::view::{Element, run_view_member};
 use whisker_value::WhiskerValue;
 
+mod measure;
 mod style;
 mod view;
+pub use measure::*;
 pub use style::*;
 pub use view::*;
 

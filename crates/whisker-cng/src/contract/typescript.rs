@@ -59,6 +59,16 @@ fn declarations(contract: &Contract) -> Result<String> {
             "\n/** What a View's class receives when Whisker places it. */\nexport interface ViewContext {{}}"
         )?;
     }
+    if contract
+        .objects
+        .iter()
+        .any(|it| it.methods.measure.is_some())
+    {
+        writeln!(
+            out,
+            "\n/** The space that layout has for the content of a View. */\nexport interface MeasureSpace {{\n  /** Missing without a limit. 0 asks for the narrowest width the content can have. */\n  readonly maxWidth: number | undefined;\n  readonly scaleFactor: number;\n}}\n\nexport interface Size {{\n  width: number;\n  height: number;\n}}"
+        )?;
+    }
     for data in &contract.data {
         let name = data.name.unraw();
         match &data.kind {
@@ -221,7 +231,8 @@ fn read_value(module: &str, ty: &Type) -> String {
         Type::List(inner) => format!("reader.list(() => {})", read_value(module, inner)),
         Type::Map(inner) => format!("reader.map(() => {})", read_value(module, inner)),
         Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
-        Type::Bytes | Type::Color => unreachable!("no packed value contains it"),
+        Type::Color => "reader.color()".into(),
+        Type::Bytes => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -248,9 +259,27 @@ fn check_classes(contract: &Contract) -> Result<String> {
         writeln!(out, "import type {{ {class} }} from \"./{class}.js\";")?;
         writeln!(
             out,
-            "type {class}FollowsTheContract<T extends new ({}) => whisker.{} = typeof {class}> = T;",
-            parameters.join(", "),
-            methods.trait_name.unraw(),
+            "type {class}FollowsTheContract<T extends {} = typeof {class}> = T;",
+            match &methods.measure {
+                Some(measure) => {
+                    let values: String = measured(measure)
+                        .map(|(name, ty)| {
+                            format!("{}: {}, ", parameter(name), type_from("whisker.", ty))
+                        })
+                        .collect();
+                    format!(
+                        "(new ({}) => whisker.{}) & {{ {}({values}space: whisker.MeasureSpace): whisker.Size }}",
+                        parameters.join(", "),
+                        methods.trait_name.unraw(),
+                        camel_case(&measure.name),
+                    )
+                }
+                None => format!(
+                    "new ({}) => whisker.{}",
+                    parameters.join(", "),
+                    methods.trait_name.unraw(),
+                ),
+            }
         )?;
     }
     Ok(out)
@@ -293,7 +322,19 @@ fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<
             passed(method).collect::<Vec<_>>().join(", ")
         )?;
     }
-    writeln!(out, "  }}\n}});")?;
+    match &methods.measure {
+        Some(measure) => {
+            let values: String = measured(measure)
+                .map(|(_, ty)| format!("{}, ", read_value("$w.", ty)))
+                .collect();
+            writeln!(
+                out,
+                "  }}\n}}, (reader, space) => {class}.{}({values}space));",
+                camel_case(&measure.name)
+            )?;
+        }
+        None => writeln!(out, "  }}\n}});")?,
+    }
     Ok(())
 }
 
@@ -536,8 +577,13 @@ mod tests {
             ),
             (
                 "check.d.ts",
-                "<T extends new (context: whisker.ViewContext) => whisker.ClipSpec = typeof Clip> = T;",
+                "<T extends (new (context: whisker.ViewContext) => whisker.ClipSpec) & { measure(content: whisker.Mark, color: string, fontWeight: number, fontStyle: whisker.FontStyle, lineHeight: number | undefined, space: whisker.MeasureSpace): whisker.Size } = typeof Clip> = T;",
             ),
+            (
+                "glue.js",
+                "  }\n}, (reader, space) => Clip.measure($w.$readMark(reader), reader.color(), reader.i32(), $w.$readFontStyle(reader), reader.optional(() => reader.f64()), space));\n",
+            ),
+            ("whisker.d.ts", "export interface MeasureSpace {"),
             (
                 "glue.js",
                 "n, (context) => new Clip(context), (target, member, call) => {\n  switch (member) {\n    case 3:\n      target.setSrc(call.text(1));\n      return;\n    case 4:\n      target.setFit($w.$casesFit[call.position(1)]);\n",

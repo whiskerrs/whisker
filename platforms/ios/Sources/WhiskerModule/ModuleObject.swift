@@ -38,6 +38,14 @@ public final class ModuleContext {
     #endif
 }
 
+/// The space that layout has for the content of a View, in points.
+public struct MeasureSpace {
+    /// `nil` without a limit. `0` asks for the narrowest width the content can have.
+    public let maxWidth: CGFloat?
+    /// The pixels of one point.
+    public let scaleFactor: CGFloat
+}
+
 /// What a View's class receives when Whisker places it.
 public final class ViewContext {
     init() {}

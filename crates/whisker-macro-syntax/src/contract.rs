@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 6;
+pub const GLUE_VERSION: u32 = 7;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -198,6 +198,18 @@ pub struct Methods {
     pub constructor: Option<Method>,
     /// Those that take `&self`, in source order.
     pub methods: Vec<Method>,
+    /// Only in the trait of a View.
+    pub measure: Option<Measure>,
+}
+
+/// `#[measure]`: the function that gives the size of a View's content before the View exists.
+#[derive(Clone, Debug)]
+pub struct Measure {
+    pub name: Ident,
+    /// A prop of the builder that only this function receives.
+    pub content: Option<(Ident, Type)>,
+    /// The arguments with `#[prop(style)]`, whose names are those of the styles.
+    pub styles: Vec<(Ident, Type)>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +281,7 @@ impl Methods {
         methods
             .filter(|method| method.prop.as_ref().is_some_and(|prop| prop.is_style))
             .flat_map(|method| &method.arguments)
+            .chain(self.measure.iter().flat_map(|measure| &measure.styles))
             .map(|(_, ty)| ty)
     }
 }
@@ -390,10 +403,21 @@ pub fn parse_methods(object: Ident, item: &ItemTrait) -> Result<Methods> {
     }
     let mut constructor = None;
     let mut methods = Vec::new();
+    let mut measure = None;
     for item in &item.items {
         let TraitItem::Fn(function) = item else {
             return Err(Error::new(item.span(), "only methods are allowed here"));
         };
+        if function.attrs.iter().any(is_measure) {
+            if measure.is_some() {
+                return Err(Error::new(
+                    function.sig.ident.span(),
+                    "a View has one function with `#[measure]`",
+                ));
+            }
+            measure = Some(parse_measure(function)?);
+            continue;
+        }
         let method = parse_method(function)?;
         if method.name == "new" {
             constructor = Some(method);
@@ -410,11 +434,129 @@ pub fn parse_methods(object: Ident, item: &ItemTrait) -> Result<Methods> {
             in_view(method)?;
         }
     }
+    if let Some(measure) = &measure {
+        if constructor.is_some() {
+            return Err(Error::new(
+                measure.name.span(),
+                "only a View has a size, so a trait with `new` has no `#[measure]`",
+            ));
+        }
+        let mut props = methods.iter().filter_map(|method| method.prop.as_ref());
+        if let Some((content, _)) = &measure.content
+            && props.any(|prop| !prop.is_style && prop.name == *content)
+        {
+            return Err(Error::new(
+                content.span(),
+                format!("the View already has a prop `{content}`"),
+            ));
+        }
+    }
     Ok(Methods {
         object,
         trait_name: item.ident.clone(),
         constructor,
         methods,
+        measure,
+    })
+}
+
+pub fn is_measure(attribute: &syn::Attribute) -> bool {
+    attribute.path().is_ident("measure")
+}
+
+fn parse_measure(function: &syn::TraitItemFn) -> Result<Measure> {
+    let signature = &function.sig;
+    let name = &signature.ident;
+    if let Some(body) = &function.default {
+        return Err(Error::new(body.span(), "a method cannot have a body here"));
+    }
+    plain_signature(signature)?;
+    if RESERVED_IN_VIEWS.contains(&name.unraw().to_string().as_str()) {
+        return Err(Error::new(
+            name.span(),
+            format!("`{name}` is reserved for every View"),
+        ));
+    }
+    if let Some(token) = &signature.asyncness {
+        return Err(Error::new(
+            token.span(),
+            "layout waits for the size, so `#[measure]` cannot be `async`",
+        ));
+    }
+    if let Some(attribute) = function.attrs.iter().find(|it| it.path().is_ident("prop")) {
+        return Err(Error::new(attribute.span(), "`#[measure]` is not a prop"));
+    }
+    let is_size = matches!(&signature.output, ReturnType::Type(_, ty)
+        if last_segment(ty).is_some_and(|segment| segment == "Size"));
+    if !is_size {
+        return Err(Error::new(
+            name.span(),
+            "`#[measure]` returns `whisker::event::Size`",
+        ));
+    }
+    if let Some(FnArg::Receiver(receiver)) = signature.inputs.first() {
+        return Err(Error::new(
+            receiver.span(),
+            "Whisker measures a View before it creates it, so `#[measure]` takes no `self`",
+        ));
+    }
+    let mut inputs: Vec<_> = signature.inputs.iter().collect();
+    let is_space = |argument: &&FnArg| {
+        named_argument(argument)
+            .is_ok_and(|(_, ty)| last_segment(ty).is_some_and(|name| name == "MeasureSpace"))
+    };
+    if inputs.pop_if(|argument| is_space(&&**argument)).is_none() {
+        return Err(Error::new(
+            name.span(),
+            "the last argument of `#[measure]` is a `whisker::MeasureSpace`",
+        ));
+    }
+    let mut content = None;
+    let mut styles = Vec::new();
+    for (index, argument) in inputs.into_iter().enumerate() {
+        let FnArg::Typed(typed) = argument else {
+            unreachable!("a receiver is always first");
+        };
+        if let Some(attribute) = typed.attrs.first() {
+            let is_style = attribute.path().is_ident("prop")
+                && attribute
+                    .parse_args::<Ident>()
+                    .is_ok_and(|setting| setting == "style");
+            if !is_style {
+                return Err(Error::new(
+                    attribute.span(),
+                    "the arguments of `#[measure]` have only `#[prop(style)]`",
+                ));
+            }
+            let (style, _) = named_argument(argument)?;
+            let style = parse_style(&style, argument)?;
+            if styles.iter().any(|(name, _)| *name == style.0) {
+                return Err(Error::new(argument.span(), "this style is already here"));
+            }
+            styles.push(style);
+            continue;
+        }
+        if index != 0 {
+            return Err(Error::new(
+                argument.span(),
+                "`#[measure]` takes one value from the app, which comes first. Put several into a struct with `#[whisker::data]`, and write `#[prop(style)]` before a style",
+            ));
+        }
+        let (name, ty) = parse_argument(argument)?;
+        if ty.borrows() || contains(&ty, &Type::Unit) {
+            return Err(Error::new(
+                argument.span(),
+                "the content cannot borrow, because Whisker keeps it to compare it with the next one",
+            ));
+        }
+        not_a_collection(&ty, argument)?;
+        not_common(&name)?;
+        content = Some((name, ty));
+    }
+    Ok(Measure {
+        name: name.clone(),
+        content,
+        styles,
     })
 }
 
@@ -1075,6 +1217,16 @@ impl Methods {
             ));
             parts.push(Part::Type(method.output.clone()));
         }
+        if let Some(measure) = &self.measure {
+            parts.push(Part::Text(format!("measure {}", measure.name.unraw())));
+            if let Some((name, ty)) = &measure.content {
+                parts.push(Part::Text(name.unraw().to_string()));
+                parts.push(Part::Type(ty.clone()));
+            }
+            for (name, _) in &measure.styles {
+                parts.push(Part::Text(format!("style {}", name.unraw())));
+            }
+        }
         parts
     }
 }
@@ -1200,6 +1352,74 @@ mod tests {
                 (5, "at".into(), true)
             ]
         );
+    }
+
+    #[test]
+    fn a_measurement_has_no_number_and_is_a_part_of_the_check() {
+        let view = methods(
+            "trait S { #[prop(style)] fn set_color(&self, color: Color);
+             #[measure] fn measure(content: Content, #[prop(style)] font_size: f64,
+                space: whisker::MeasureSpace) -> whisker::event::Size;
+             fn focus(&self); }",
+        )
+        .unwrap();
+        let numbered: Vec<_> = view.numbered().map(|(_, it)| it.name.to_string()).collect();
+        assert_eq!(numbered, ["set_color", "focus"]);
+        let measure = view.measure.as_ref().unwrap();
+        assert_eq!(measure.content.as_ref().unwrap().0, "content");
+        assert_eq!(measure.styles[0].1, Type::F64);
+        assert!(
+            view.parts()
+                .ends_with(&[Part::Text("style font_size".into())])
+        );
+    }
+
+    #[test]
+    fn rejects_what_a_measurement_cannot_have() {
+        let space = "space: MeasureSpace) -> Size;";
+        for (source, expected) in [
+            (format!("fn measure(&self, {space}"), "takes no `self`"),
+            (format!("async fn measure({space}"), "cannot be `async`"),
+            ("fn measure() -> Size;".into(), "the last argument"),
+            ("fn measure(space: MeasureSpace);".into(), "returns"),
+            (format!("fn measure(text: &str, {space}"), "cannot borrow"),
+            (
+                format!("fn measure(texts: Vec<String>, {space}"),
+                "only as an argument",
+            ),
+            (
+                format!("fn measure(text: String, font_size: f64, {space}"),
+                "takes one value from the app",
+            ),
+            (
+                format!("fn measure(#[prop(style)] size: f64, {space}"),
+                "is not a style",
+            ),
+            (
+                format!("fn measure(#[prop(style)] font_size: i32, {space}"),
+                "is a `f64`",
+            ),
+            (
+                format!("fn measure(#[prop] text: String, {space}"),
+                "have only `#[prop(style)]`",
+            ),
+            (format!("fn measure(on_tap: String, {space}"), "already"),
+            (
+                format!("fn measure(text: String, {space} #[prop] fn set_text(&self, text: &str);"),
+                "already has a prop `text`",
+            ),
+            (
+                format!("fn measure({space} #[measure] fn other({space}"),
+                "one function",
+            ),
+            (
+                format!("fn measure({space} fn new() -> Result<Self, ModuleError>;"),
+                "only a View has a size",
+            ),
+        ] {
+            let message = message(&format!("trait S {{ #[measure] {source} }}"));
+            assert!(message.contains(expected), "{source}: {message}");
+        }
     }
 
     #[test]

@@ -84,6 +84,10 @@ name = "module_view_style"
 required-features = ["test-util"]
 
 [[test]]
+name = "module_view_measure"
+required-features = ["test-util"]
+
+[[test]]
 name = "module_view"
 required-features = ["test-util"]
 

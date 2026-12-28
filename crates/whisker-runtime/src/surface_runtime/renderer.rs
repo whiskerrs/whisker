@@ -1,4 +1,5 @@
 use super::*;
+use crate::module_object::ViewMeasure;
 
 impl DynRenderer for SurfaceRuntime {
     fn create_element(&self, tag: ElementTag) -> Element {
@@ -62,6 +63,7 @@ impl DynRenderer for SurfaceRuntime {
             state.text_layout_observed.remove(&handle);
             state.frame_applied_callbacks.remove(&handle);
             state.module_measurements.remove(&handle);
+            state.view_measurements.remove(&handle);
             #[cfg(debug_assertions)]
             state
                 .text_style_diagnostics
@@ -511,6 +513,14 @@ impl DynRenderer for SurfaceRuntime {
             })
             .and_then(|()| state.apply_subtree(handle));
         state.record(result);
+    }
+
+    fn bind_view_measure(&self, handle: Element, measure: ViewMeasure) {
+        self.state.borrow_mut().bind_view_measure(handle, measure);
+    }
+
+    fn set_view_content(&self, handle: Element, content: WhiskerValue) {
+        self.state.borrow_mut().set_view_content(handle, content);
     }
 
     fn run_view_member(&self, handle: Element, member: u32, value: WhiskerValue) -> bool {

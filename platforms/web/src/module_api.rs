@@ -534,11 +534,14 @@ impl WhiskerModule for BuiltInElementModule {
         WebModuleDefinition::new()
             .name("whisker.ui")
             .view(WebViewDefinition::new("whisker.ui/View", div, Clone::clone))
-            .view(WebViewDefinition::new(
-                whisker::runtime::MODULE_VIEW_ELEMENT_NAME,
-                div,
-                Clone::clone,
-            ))
+            .view(
+                WebViewDefinition::new(
+                    whisker::runtime::MODULE_VIEW_ELEMENT_NAME,
+                    div,
+                    Clone::clone,
+                )
+                .measurement(crate::module_object::measure),
+            )
             .view(crate::text_element::definition())
             .view(
                 WebViewDefinition::new("whisker.ui/ScrollView", div, Clone::clone)

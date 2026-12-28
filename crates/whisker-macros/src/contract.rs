@@ -447,7 +447,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     });
     let linked = linked_function(linked);
 
-    let documentation = |method: &Method| documentation(&item, method);
+    let documentation = |method: &Method| documentation(&item, &method.name);
 
     let new_documentation = documentation(new);
     let new_arguments = parameters(new);
@@ -677,9 +677,9 @@ fn identity(methods: &Methods) -> TokenStream {
     }
 }
 
-fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
+fn documentation(item: &ItemTrait, name: &Ident) -> Vec<syn::Attribute> {
     let source = item.items.iter().find_map(|item| match item {
-        TraitItem::Fn(function) if function.sig.ident == method.name => Some(function),
+        TraitItem::Fn(function) if function.sig.ident == *name => Some(function),
         _ => None,
     });
     let attributes = source
@@ -687,7 +687,7 @@ fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
         .attrs
         .iter();
     attributes
-        .filter(|attribute| !attribute.path().is_ident("prop"))
+        .filter(|it| !it.path().is_ident("prop") && !contract::is_measure(it))
         .cloned()
         .collect()
 }
@@ -710,7 +710,7 @@ fn view_methods(
         .numbered()
         .filter(|(_, method)| method.prop.is_none());
     let operations = operations.map(|(number, method)| {
-        let documentation = documentation(&item, method);
+        let documentation = documentation(&item, &method.name);
         let name = &method.name;
         let arguments = parameters(method);
         let values: Vec<_> = method
@@ -765,13 +765,27 @@ fn view_methods(
             Some((number, method, prop, ty, stored))
         })
         .collect();
-    let names: Vec<_> = props.iter().map(|(_, _, prop, ..)| &prop.name).collect();
-    let stored: Vec<_> = props.iter().map(|(.., stored)| stored).collect();
+    let measure = methods.measure.as_ref();
+    let content = measure
+        .and_then(|measure| measure.content.as_ref())
+        .map(|(name, ty)| (name, rust_type(ty)));
+    let content_name = content.iter().map(|(name, _)| *name);
+    let names: Vec<_> = props
+        .iter()
+        .map(|(_, _, prop, ..)| &prop.name)
+        .chain(content_name.clone())
+        .collect();
+    let stored: Vec<_> = props
+        .iter()
+        .map(|(.., stored)| stored)
+        .chain(content.iter().map(|(_, stored)| stored))
+        .collect();
 
     let required: Vec<_> = props
         .iter()
         .filter(|(_, _, prop, ..)| prop.default.is_none())
         .map(|(_, _, prop, ..)| &prop.name)
+        .chain(content_name)
         .collect();
     let states: Vec<_> = (0..required.len())
         .map(|index| quote::format_ident!("__S{index}"))
@@ -785,27 +799,33 @@ fn view_methods(
         .map(|name| format!("`{object}` needs `{}`", name.unraw()));
 
     let setters = props.iter().map(|(_, method, prop, _, stored)| {
-        let documentation = documentation(&item, method);
-        let name = &prop.name;
-        let position = required.iter().position(|required| *required == name);
-        let after = states.iter().enumerate().map(|(index, state)| {
-            if Some(index) == position {
-                quote!(__v::Present)
-            } else {
-                quote!(#state)
+        (documentation(&item, &method.name), &prop.name, stored)
+    });
+    let content_setter = measure.zip(content.as_ref());
+    let content_setter = content_setter
+        .map(|(measure, (name, stored))| (documentation(&item, &measure.name), *name, stored));
+    let setters = setters
+        .chain(content_setter)
+        .map(|(documentation, name, stored)| {
+            let position = required.iter().position(|required| *required == name);
+            let after = states.iter().enumerate().map(|(index, state)| {
+                if Some(index) == position {
+                    quote!(__v::Present)
+                } else {
+                    quote!(#state)
+                }
+            });
+            quote! {
+                #(#documentation)*
+                #visibility fn #name(
+                    mut self,
+                    value: impl ::std::convert::Into<::whisker::Signal<#stored>>,
+                ) -> #builder<(#(#after,)*)> {
+                    self.__props.#name = ::std::option::Option::Some(value.into());
+                    self.__with_state()
+                }
             }
         });
-        quote! {
-            #(#documentation)*
-            #visibility fn #name(
-                mut self,
-                value: impl ::std::convert::Into<::whisker::Signal<#stored>>,
-            ) -> #builder<(#(#after,)*)> {
-                self.__props.#name = ::std::option::Option::Some(value.into());
-                self.__with_state()
-            }
-        }
-    });
     let setters = quote!(#(#setters)*);
 
     let sent = props.iter().map(|(number, _, prop, ty, stored)| {
@@ -829,7 +849,10 @@ fn view_methods(
         }
         quote!(placed.prop(#number, #value, |value| #to_value);)
     });
-    let sent = quote!(#(#sent)*);
+    let content_sent = content.iter().map(
+        |(name, _)| quote!(placed.content(props.#name.expect("the type of the builder has it"));),
+    );
+    let sent = quote!(#(#sent)* #(#content_sent)*);
 
     let (cpp_props, cpp_element) = has_cpp_view
         .then(|| {
@@ -857,27 +880,39 @@ fn view_methods(
         })
         .unzip();
 
+    let view_style = |name: &Ident| {
+        let style = Ident::new(&contract::pascal_case(name), name.span());
+        quote!(__m::ViewStyle::#style)
+    };
     let styles = methods.numbered().filter_map(|(number, method)| {
         let prop = method.prop.as_ref().filter(|prop| prop.is_style)?;
-        let style = contract::pascal_case(&prop.name);
-        let style = Ident::new(&style, prop.name.span());
-        Some(quote!((__m::ViewStyle::#style, #number)))
+        let style = view_style(&prop.name);
+        Some(quote!((#style, #number)))
     });
     let styles = quote!(&[#(#styles),*]);
+    let measured = match measure {
+        Some(measure) => {
+            let content = match &measure.content {
+                Some((name, _)) => {
+                    let name = member_name(name);
+                    quote!(::std::option::Option::Some(#name))
+                }
+                None => quote!(::std::option::Option::None),
+            };
+            let styles = measure.styles.iter().map(|(name, _)| view_style(name));
+            quote!(::std::option::Option::Some(__m::Measured {
+                content: #content,
+                styles: &[#(#styles),*],
+            }))
+        }
+        None => quote!(::std::option::Option::None),
+    };
+    let rust_measure = rust_measure(methods, quote!(__H));
 
     let received = methods.numbered().map(|(number, method)| {
         let name = &method.name;
         if method.prop.as_ref().is_some_and(|prop| prop.is_style) {
-            let read = match &method.arguments[0].1 {
-                Type::Color => quote!(__v::color(arguments.integer(0))),
-                Type::F64 => quote!(arguments.number(0)),
-                Type::I32 => quote!(arguments.integer(0) as i32),
-                Type::Data(_) => quote!(__v::style_case(arguments.integer(0))),
-                Type::Option(inner) if **inner == Type::Str => {
-                    quote!(arguments.optional::<::std::string::String>(0).as_deref())
-                }
-                _ => quote!(arguments.optional(0)),
-            };
+            let read = read_style(&method.arguments[0].1, 0);
             return quote!(#number => <__H as #trait_name>::#name(&self.0, #read));
         }
         let read = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
@@ -931,9 +966,14 @@ fn view_methods(
 
     for trait_item in &mut item.items {
         if let TraitItem::Fn(function) = trait_item {
-            function
-                .attrs
-                .retain(|attribute| !attribute.path().is_ident("prop"));
+            function.attrs.retain(|attribute| {
+                !attribute.path().is_ident("prop") && !contract::is_measure(attribute)
+            });
+            for argument in &mut function.sig.inputs {
+                if let syn::FnArg::Typed(argument) = argument {
+                    argument.attrs.retain(|it| !it.path().is_ident("prop"));
+                }
+            }
         }
     }
     item.items.insert(
@@ -979,6 +1019,7 @@ fn view_methods(
                 type Props = Props;
                 type Missing = (#(#missing,)*);
                 const STYLES: __m::ViewStyles = #styles;
+                const MEASURED: ::std::option::Option<__m::Measured> = #measured;
                 #cpp_props
             }
 
@@ -1034,7 +1075,7 @@ fn view_methods(
                         );
                         created(id, &host);
                         (::std::rc::Rc::new(Host(host)), ::std::option::Option::None)
-                    })
+                    }, #rust_measure)
                 }
             }
 
@@ -1197,6 +1238,7 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
             ::std::compile_error!(#message);
         };
     }
+    let measure = rust_measure(methods, quote!(#module::#object));
     quote! {
         #[cfg(#condition)]
         return ::std::option::Option::Some(__m::view_constructor(|id| {
@@ -1209,7 +1251,38 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
                 ::std::rc::Rc::new(Host(host)),
                 ::std::option::Option::Some(::std::rc::Rc::new(view)),
             )
-        }));
+        }, #measure));
+    }
+}
+
+/// The `#[measure]` of `host` as the runtime calls it. Argument 0 is the scale factor.
+fn rust_measure(methods: &Methods, host: TokenStream) -> TokenStream {
+    let Some(measure) = &methods.measure else {
+        return quote!(::std::option::Option::None);
+    };
+    let (trait_name, name) = (&methods.trait_name, &measure.name);
+    let content = measure.content.iter().map(|_| quote!(arguments.packed(1)));
+    let first = 1 + measure.content.iter().len();
+    let styles = (first..).zip(&measure.styles);
+    let styles = styles.map(|(index, (_, ty))| read_style(ty, index));
+    let values = content.chain(styles);
+    quote! {
+        ::std::option::Option::Some(|arguments, space| {
+            <#host as #trait_name>::#name(#(#values,)* space)
+        })
+    }
+}
+
+fn read_style(ty: &Type, index: usize) -> TokenStream {
+    match ty {
+        Type::Color => quote!(__v::color(arguments.integer(#index))),
+        Type::F64 => quote!(arguments.number(#index)),
+        Type::I32 => quote!(arguments.integer(#index) as i32),
+        Type::Data(_) => quote!(__v::style_case(arguments.integer(#index))),
+        Type::Option(inner) if **inner == Type::Str => {
+            quote!(arguments.optional::<::std::string::String>(#index).as_deref())
+        }
+        _ => quote!(arguments.optional(#index)),
     }
 }
 

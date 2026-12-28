@@ -10,7 +10,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, DataKind, Handler, Handlers, Method, Methods, Type, camel_case, case_name,
+    self as syntax, Data, DataKind, Handler, Handlers, Measure, Method, Methods, Type, camel_case,
+    case_name,
 };
 
 mod kotlin;
@@ -46,8 +47,13 @@ impl Object {
     }
 }
 
+/// What a `#[measure]` takes before the space, in the order in which the runtime packs it.
+fn measured(measure: &Measure) -> impl Iterator<Item = &(Ident, Type)> {
+    measure.content.iter().chain(&measure.styles)
+}
+
 impl Contract {
-    /// The data that a `Vec` or `BTreeMap` argument contains, which the Host has to read.
+    /// The data inside packed arguments, which the Host has to read.
     fn read_data(&self) -> impl Iterator<Item = &Data> {
         let methods = self.objects.iter().map(|object| &object.methods);
         let methods =
@@ -57,6 +63,11 @@ impl Contract {
             .map(|(_, ty)| ty)
             .filter(|ty| matches!(ty, Type::List(_) | Type::Map(_)))
             .collect();
+        let measures = self
+            .objects
+            .iter()
+            .filter_map(|it| it.methods.measure.as_ref());
+        waiting.extend(measures.flat_map(measured).map(|(_, ty)| ty));
         let mut names = std::collections::BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             match ty {
@@ -499,6 +510,11 @@ mod tests {
                 #[prop(style)] fn set_font_family(&self, family: Option<&str>);
                 #[prop(style)] fn set_line_height(&self, height: Option<f64>);
                 #[prop(style)] fn set_text_align(&self, align: TextAlign);
+                #[measure] fn measure(
+                    content: Mark, #[prop(style)] color: Color, #[prop(style)] font_weight: i32,
+                    #[prop(style)] font_style: FontStyle, #[prop(style)] line_height: Option<f64>,
+                    space: MeasureSpace,
+                ) -> Size;
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }

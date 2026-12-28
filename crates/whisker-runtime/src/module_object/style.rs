@@ -27,6 +27,32 @@ pub enum ViewStyle {
 pub type ViewStyles = &'static [(ViewStyle, u32)];
 
 impl ViewStyle {
+    /// The name for a View written in C++.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::FontFamily => "font-family",
+            Self::FontSize => "font-size",
+            Self::FontWeight => "font-weight",
+            Self::FontStyle => "font-style",
+            Self::LineHeight => "line-height",
+            Self::LetterSpacing => "letter-spacing",
+            Self::TextAlign => "text-align",
+            Self::Direction => "direction",
+        }
+    }
+
+    /// Writes what [`value`](Self::value) gave as a field of packed data.
+    pub(crate) fn pack(self, value: &WhiskerValue, bytes: &mut Vec<u8>) {
+        match (self, value) {
+            (Self::Color, WhiskerValue::Int(argb)) => argb.write(bytes),
+            (_, WhiskerValue::Int(value)) => (*value as i32).write(bytes),
+            (_, WhiskerValue::Float(value)) => value.write(bytes),
+            (_, WhiskerValue::Bytes(packed)) => bytes.extend(packed),
+            _ => unreachable!("no style has another value"),
+        }
+    }
+
     /// The computed value as a frame carries it. `color` packs one without its transition.
     pub(crate) fn value(
         self,

@@ -25,7 +25,7 @@ use std::rc::Rc;
 use super::handle::Element;
 use crate::element::ElementTag;
 use crate::event::Dataset;
-use crate::module_object::ViewStyles;
+use crate::module_object::{ViewMeasure, ViewStyles};
 use crate::value::WhiskerValue;
 use whisker_engine::whisker_layout::LayoutParticipation;
 use whisker_protocol::{Accessibility, ElementSchema, LayoutGeometry};
@@ -313,6 +313,12 @@ pub trait DynRenderer {
 
     /// Sends the computed styles from now on as members of a `#[whisker::view]`.
     fn bind_view_styles(&self, _handle: Element, _styles: ViewStyles) {}
+
+    /// Lets the content of a `#[whisker::view]` decide its size.
+    fn bind_view_measure(&self, _handle: Element, _measure: ViewMeasure) {}
+
+    /// Sets the value that a `#[measure]` takes.
+    fn set_view_content(&self, _handle: Element, _content: WhiskerValue) {}
 
     /// Queues an operation of a `#[whisker::view]` until the props set by the same work are in
     /// the next frame. Returns whether the queue was empty.
@@ -1194,6 +1200,16 @@ pub fn set_view_member(handle: Element, member: u32, value: WhiskerValue) {
 #[doc(hidden)]
 pub fn bind_view_styles(handle: Element, styles: ViewStyles) {
     with_renderer(|renderer| renderer.bind_view_styles(handle, styles), ());
+}
+
+#[doc(hidden)]
+pub fn bind_view_measure(handle: Element, measure: ViewMeasure) {
+    with_renderer(|renderer| renderer.bind_view_measure(handle, measure), ());
+}
+
+#[doc(hidden)]
+pub fn set_view_content(handle: Element, content: WhiskerValue) {
+    with_renderer(|renderer| renderer.set_view_content(handle, content), ());
 }
 
 #[doc(hidden)]

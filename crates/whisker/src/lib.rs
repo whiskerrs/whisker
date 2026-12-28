@@ -93,7 +93,7 @@ pub use whisker_macros::{
 };
 
 pub use whisker_runtime::module_object::{
-    Handlers, ModuleContext, ModuleError, Shared, ViewContext,
+    Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
 };
 
 /// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)

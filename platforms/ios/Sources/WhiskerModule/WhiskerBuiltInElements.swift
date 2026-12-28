@@ -21,7 +21,9 @@ public enum WhiskerBuiltInElements {
 
     /// The scene places the View of a module instead of what this makes.
     public static func moduleView() -> WhiskerElementFactory {
-        WhiskerElementFactory(name: moduleViewName) { WhiskerPlatformView(frame: .zero) }
+        WhiskerElementFactory(name: moduleViewName, measurer: ModuleGlue.measure) {
+            WhiskerPlatformView(frame: .zero)
+        }
     }
 
     public static func text() -> WhiskerElementFactory {

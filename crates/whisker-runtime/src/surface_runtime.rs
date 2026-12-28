@@ -45,6 +45,7 @@ use whisker_engine::{
 };
 
 mod module_measurement;
+mod view_measurement;
 
 #[cfg(test)]
 mod failed_update_tests;
@@ -458,6 +459,7 @@ impl SurfaceRuntime {
                 text_layout_observed: FxHashSet::default(),
                 frame_applied_callbacks: FxHashMap::default(),
                 module_measurements: FxHashMap::default(),
+                view_measurements: FxHashMap::default(),
                 #[cfg(debug_assertions)]
                 text_style_diagnostics: RefCell::new(HashSet::new()),
                 presented_paragraphs: FxHashMap::default(),
@@ -1031,10 +1033,23 @@ impl SurfaceRuntime {
             state
                 .flush_module_measurements()
                 .map_err(RuntimeLayoutError::Binding)?;
+            state
+                .flush_view_measurements()
+                .map_err(RuntimeLayoutError::Binding)?;
             let root = state.root.ok_or(RuntimeLayoutError::MissingRoot)?;
-            let layout = state
-                .surface
-                .drive_layout(root, viewport, environment_epoch, provider, options)
+            let BindingState {
+                surface,
+                node_elements,
+                view_measurements,
+                ..
+            } = &mut *state;
+            let mut provider = view_measurement::ViewMeasurer {
+                host: provider,
+                elements: node_elements,
+                views: view_measurements,
+            };
+            let layout = surface
+                .drive_layout(root, viewport, environment_epoch, &mut provider, options)
                 .map_err(RuntimeLayoutError::Measurement)?;
             let transform_updates =
                 BindingState::active_transform_updates(&state.elements, &state.surface);
@@ -1385,10 +1400,7 @@ impl BoundElement {
         styles
             .map(|&(view_style, member)| {
                 let (property, is_cpp) = self.kind.view_property(member);
-                let color = |color: &_| {
-                    RgbaColor::from_paint(&lower_color(color)).map_or(0xff00_0000, RgbaColor::argb)
-                };
-                (property, view_style.value(style, is_cpp, color))
+                (property, view_style.value(style, is_cpp, view_color))
             })
             .collect()
     }
@@ -1398,6 +1410,10 @@ impl BoundElement {
         let (_, member) = styles.find(|(style, _)| *style == ViewStyle::Color)?;
         Some(self.kind.view_property(*member).0)
     }
+}
+
+fn view_color(color: &whisker_engine::whisker_style::ColorValue) -> i64 {
+    RgbaColor::from_paint(&lower_color(color)).map_or(0xff00_0000, RgbaColor::argb)
 }
 
 fn active_transform_origin(
@@ -1463,6 +1479,7 @@ struct BindingState {
     text_layout_observed: FxHashSet<Element>,
     frame_applied_callbacks: FxHashMap<Element, Vec<FrameAppliedCallback>>,
     module_measurements: FxHashMap<Element, module_measurement::Binding>,
+    view_measurements: FxHashMap<Element, view_measurement::Binding>,
     #[cfg(debug_assertions)]
     text_style_diagnostics: RefCell<
         HashSet<(

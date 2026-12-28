@@ -114,7 +114,7 @@ fn module_view_element_binding() -> ElementSchema {
     element_schema(
         MODULE_VIEW_ELEMENT_NAME,
         ChildPolicy::None,
-        ElementMeasurement::None,
+        ElementMeasurement::Custom,
     )
 }
 

@@ -23,6 +23,10 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import rs.whisker.runtime.WhiskerAvailableSpace
+import rs.whisker.runtime.WhiskerMeasureRequest
+import rs.whisker.runtime.WhiskerMeasuredSize
+import rs.whisker.runtime.WhiskerValue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ModuleGlueTest {
@@ -204,6 +208,38 @@ class ModuleGlueTest {
             byteArrayOf(2) + "java.io.IOException: full".toByteArray(),
             ModuleGlue.describe(java.io.IOException("full")),
         )
+    }
+
+    @Test
+    fun aViewIsMeasuredWithTheLayoutRustPacks() {
+        ModuleGlue.registerView("test:Label", 1, object : ViewGlue {
+            override fun create(context: ViewContext) = error("nothing places it")
+
+            override fun run(target: ModuleView, member: Int, arguments: ModuleReader) = Unit
+
+            override fun measure(arguments: ModuleReader, space: MeasureSpace): Size {
+                assertEquals("é", arguments.text())
+                assertEquals(0x80ff0102.toInt(), arguments.integer().toInt())
+                assertEquals(700, arguments.position())
+                assertEquals(1.5, arguments.optional { it.number() })
+                return Size(space.maxWidth ?: -1.0, space.scaleFactor)
+            }
+        })
+        val payload = ByteBuffer.allocate(39).order(ByteOrder.LITTLE_ENDIAN)
+        payload.putInt(ModuleGlue.resolve("test:Label")!!.view).putDouble(2.0)
+        payload.putInt(2).put("é".toByteArray()).putLong(0x80ff0102).putInt(700)
+        payload.put(1).putDouble(1.5)
+        fun measured(kind: WhiskerAvailableSpace, known: Float? = null) = ModuleGlue.measure(
+            WhiskerMeasureRequest(
+                if (kind == WhiskerAvailableSpace.DEFINITE) 30f else null, null,
+                kind, WhiskerAvailableSpace.MAX_CONTENT, known, null,
+                1, WhiskerValue.Bytes(payload.array()),
+            ),
+        )
+        assertEquals(WhiskerMeasuredSize(30f, 2f), measured(WhiskerAvailableSpace.DEFINITE))
+        assertEquals(WhiskerMeasuredSize(0f, 2f), measured(WhiskerAvailableSpace.MIN_CONTENT))
+        assertEquals(WhiskerMeasuredSize(-1f, 2f), measured(WhiskerAvailableSpace.MAX_CONTENT))
+        assertEquals(WhiskerMeasuredSize(7f, 2f), measured(WhiskerAvailableSpace.DEFINITE, 7f))
     }
 
     private class Clip(private val calls: MutableList<String>) : ModuleView() {

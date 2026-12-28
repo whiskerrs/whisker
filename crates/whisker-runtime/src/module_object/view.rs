@@ -13,7 +13,7 @@ use futures_channel::oneshot;
 use super::{
     CALLS, Call, Callee, Case, Collection, Field, Handled, Handlers, HostFuture, Id,
     Implementation, Live, ModuleError, OBJECTS, Object, Objects, Reader, Receiver, Receiving,
-    Returned, Route, Target, detach_calls, implementation, routes, run_body, target,
+    Returned, Route, RustMeasure, Target, detach_calls, implementation, routes, run_body, target,
 };
 use crate::reactive::{Owner, on_cleanup};
 use crate::view::{Element, run_view_member};
@@ -129,6 +129,11 @@ impl<'a> Arguments<'a> {
         T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
     }
 
+    /// The content of a `#[measure]`.
+    pub fn packed<T: Field>(&self, index: usize) -> T {
+        T::read(&mut Reader(self.bytes(index)))
+    }
+
     /// A style that can be absent.
     pub fn optional<T: Field>(&self, index: usize) -> Option<T> {
         match &self.0[index] {
@@ -214,12 +219,15 @@ pub trait ViewHost {
 pub type NewViewHost = (Rc<dyn ViewHost>, Option<Rc<dyn Any>>);
 
 #[doc(hidden)]
-pub type ViewConstructor = Rc<dyn Fn(Id) -> NewViewHost>;
+pub struct RustClass {
+    create: Box<dyn Fn(Id) -> NewViewHost>,
+    pub(super) measure: Option<RustMeasure>,
+}
 
 /// The Host side a new View of one type gets.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct ViewClass(Target);
+pub struct ViewClass(pub(super) Target);
 
 /// `None` when this platform has no implementation.
 #[doc(hidden)]
@@ -346,11 +354,11 @@ impl RustViews {
 
     fn create(&mut self, node: NodeId, object: &Arguments<'_>) -> Option<Rc<dyn Any>> {
         let id = Id(object.integer(0));
-        let constructor = OBJECTS.with_borrow(|objects| match &objects.get(id)?.target {
-            Target::Rust(constructor) => constructor.downcast_ref::<ViewConstructor>().cloned(),
+        let class = OBJECTS.with_borrow(|objects| match &objects.get(id)?.target {
+            Target::Rust(class) => Rc::clone(class).downcast::<RustClass>().ok(),
             Target::Native(_) => None,
         })?;
-        let (host, content) = constructor(id);
+        let (host, content) = (class.create)(id);
         let view = RustView {
             id,
             host,
@@ -369,9 +377,14 @@ impl RustViews {
 
 /// What `#[whisker::methods]` returns as the constructor of an implementation of a View.
 #[doc(hidden)]
-pub fn view_constructor(create: impl Fn(Id) -> NewViewHost + 'static) -> Rc<dyn Any> {
-    let constructor: ViewConstructor = Rc::new(create);
-    Rc::new(constructor)
+pub fn view_constructor(
+    create: impl Fn(Id) -> NewViewHost + 'static,
+    measure: Option<RustMeasure>,
+) -> Rc<dyn Any> {
+    Rc::new(RustClass {
+        create: Box::new(create),
+        measure,
+    })
 }
 
 #[doc(hidden)]
