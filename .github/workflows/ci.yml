@@ -93,8 +93,9 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/host-conformance.yml
 
-  test:
-    name: cargo test
+  # What the `test` job's `cargo llvm-cov` cannot run.
+  test-extras:
+    name: cargo test (extras)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -104,9 +105,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux text and GTK dependencies
         run: bash .github/scripts/install-ubuntu-packages.sh libfontconfig1-dev libgtk-4-dev
-      - run: cargo test --workspace --all-targets
-        env:
-          RUST_TEST_THREADS: 1
+      - name: Run the benchmark once
+        run: cargo test -p whisker --bench element_count
       # The receiver only exists behind the feature no workspace member
       # enables, so its tests would otherwise never run.
       - name: Test the hot-reload receiver
@@ -314,8 +314,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask rust-host-link-test linux
 
-  coverage:
-    name: coverage (cargo-llvm-cov)
+  test:
+    name: cargo test
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -339,7 +339,7 @@ jobs:
       - name: Install Linux text and GTK dependencies
         run: bash .github/scripts/install-ubuntu-packages.sh libfontconfig1-dev libgtk-4-dev
 
-      - name: Generate coverage
+      - name: Run the tests with coverage
         # `--doctests` is nightly-only; stable runs doctest-free coverage.
         # Produce LCOV (for the artifact / editor integrations) and a
         # human-readable summary in one pass.
