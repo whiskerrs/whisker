@@ -246,6 +246,16 @@ impl module_object::Object for Player {
     }
 }
 
+fn create(method: u32) -> Player {
+    module_object::create(|creator| match creator {
+        module_object::Creator::Native(id, class) => {
+            class.call(method, &[Argument::Object(id)]).map(|_| None)
+        }
+        module_object::Creator::Rust(..) => unreachable!("the class is written in JavaScript"),
+    })
+    .expect("created")
+}
+
 #[wasm_bindgen_test]
 async fn handlers_reach_the_object_that_called_them() {
     load().await;
@@ -254,11 +264,7 @@ async fn handlers_reach_the_object_that_called_them() {
         whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
     let steps = || STEPS.with_borrow(|steps| steps.iter().map(|step| step.0).collect::<Vec<_>>());
     runtime.enter(|| {
-        let Player(id) = module_object::create::<Player>(
-            |id, class| class.call(9, &[Argument::Object(id)]),
-            |_, _| unreachable!(),
-        )
-        .expect("created");
+        let Player(id) = create(9);
         assert_eq!(steps(), [1]);
         let class = JsClass(with_modules(|modules| modules.find("web:Echo")).unwrap());
         let object = Argument::Object(id);
@@ -281,11 +287,7 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(steps(), [1, i64::MIN, 1 << 40, 7]);
         assert_eq!(events(), "closed");
 
-        module_object::create::<Player>(
-            |id, class| class.call(13, &[Argument::Object(id)]),
-            |_, _| unreachable!(),
-        )
-        .expect("created");
+        create(13);
         assert_eq!(steps().last(), Some(&5));
         assert_eq!(events(), "closed");
     });
