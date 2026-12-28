@@ -1127,7 +1127,6 @@ do not depend on `gtk4` themselves.
 | [Opening another screen and waiting](#opening-another-screen-and-waiting) | Photo picker, permissions |
 | [Children laid out by the Host](#children-laid-out-by-the-host) | Platform tabs and sheets |
 | [Pointing at another View](#pointing-at-another-view) | Saving an image, anchoring a share sheet |
-| [Measurement and text style](#measurement-and-text-style) | Text input |
 | [`NativeSurface`](#nativesurface) | GPU rendering |
 | [Passing objects between modules](#passing-objects-between-modules) | Camera and image processing |
 | [App Extensions](#app-extensions) | Widgets |
