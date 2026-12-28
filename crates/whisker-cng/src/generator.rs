@@ -572,16 +572,24 @@ fn rust_element_modules(
         .modules
         .iter()
         .filter_map(|module| {
-            let contribution = module.rust_host(platform)?.clone();
-            let host_dependency = match (contribution.source, &module.git) {
-                (crate::modules::ResolvedRustHostSource::Path(_), Some(git)) => {
-                    crate::RustHostDependency::Git(git.clone())
-                }
-                (crate::modules::ResolvedRustHostSource::Path(path), None) => {
-                    crate::RustHostDependency::Path(path)
-                }
-                (crate::modules::ResolvedRustHostSource::Registry { version }, _) => {
-                    crate::RustHostDependency::Registry { version }
+            let host = if let Some(feature) = module.host_feature(platform) {
+                crate::RustElementModuleHost::Feature(feature.to_owned())
+            } else {
+                let contribution = module.rust_host(platform)?.clone();
+                let dependency = match (contribution.source, &module.git) {
+                    (crate::modules::ResolvedRustHostSource::Path(_), Some(git)) => {
+                        crate::RustHostDependency::Git(git.clone())
+                    }
+                    (crate::modules::ResolvedRustHostSource::Path(path), None) => {
+                        crate::RustHostDependency::Path(path)
+                    }
+                    (crate::modules::ResolvedRustHostSource::Registry { version }, _) => {
+                        crate::RustHostDependency::Registry { version }
+                    }
+                };
+                crate::RustElementModuleHost::Package {
+                    name: contribution.package,
+                    dependency,
                 }
             };
             Some(crate::RustElementModuleInput {
@@ -589,8 +597,7 @@ fn rust_element_modules(
                 crate_path: module.manifest_dir.clone(),
                 git: module.git.clone(),
                 registry_version: module.registry_version.clone(),
-                host_package: contribution.package,
-                host_dependency,
+                host,
             })
         })
         .collect()

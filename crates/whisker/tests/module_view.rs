@@ -113,6 +113,58 @@ impl ClipSpec for FakeClip {
     }
 }
 
+#[whisker::view]
+pub struct Canvas {}
+
+#[whisker::methods(Canvas)]
+pub trait CanvasSpec {
+    #[prop(default = vec![1])]
+    fn set_pixels(&self, pixels: &[u8]);
+    fn draw(&self, by: f64, pixels: &[u8], more: &[u8], name: &str);
+}
+
+#[derive(Default)]
+struct FakeCanvas(RefCell<Vec<String>>);
+
+impl CanvasSpec for FakeCanvas {
+    fn new(_: ViewContext<Canvas>) -> Self {
+        Self::default()
+    }
+
+    fn set_pixels(&self, pixels: &[u8]) {
+        self.0.borrow_mut().push(format!("pixels {pixels:?}"));
+    }
+
+    fn draw(&self, by: f64, pixels: &[u8], more: &[u8], name: &str) {
+        let call = format!("draw {by} {pixels:?} {more:?} {name}");
+        self.0.borrow_mut().push(call);
+    }
+}
+
+#[whisker::test]
+async fn bytes_arrive_as_a_slice() {
+    let fakes = set_host::<Canvas, FakeCanvas>();
+    let (canvas, pixels) = (ElementRef::<Canvas>::new(), signal(vec![0_u8, 255]));
+    mount(render! {
+        View {
+            Canvas(element_ref: canvas, pixels: pixels)
+            Canvas()
+            Canvas(pixels: vec![9_u8])
+        }
+    });
+    settled().await;
+    let calls = |index: usize| fakes.alive()[index].0.take();
+    assert_eq!(calls(0), ["pixels [0, 255]"]);
+    assert_eq!(
+        (calls(1), calls(2)),
+        (vec!["pixels [1]".into()], vec!["pixels [9]".into()])
+    );
+    pixels.set(Vec::new());
+    canvas.draw(0.5, &[7, 8], &[], "é");
+    settled().await;
+    assert_eq!(calls(0), ["pixels []", "draw 0.5 [7, 8] [] é"]);
+}
+
 #[whisker::test]
 async fn every_prop_arrives_before_props_applied() {
     let fakes = set_host::<Clip, FakeClip>();

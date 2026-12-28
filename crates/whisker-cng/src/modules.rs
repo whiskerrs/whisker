@@ -85,17 +85,28 @@ impl ResolvedModule {
     }
 
     pub fn rust_host(&self, platform: ModulePlatform) -> Option<&ResolvedRustModuleContribution> {
-        let implementation = match platform {
+        match self.implementation(platform)? {
+            ResolvedPlatformImplementation::RustHost(host) => Some(host),
+            _ => None,
+        }
+    }
+
+    /// Cargo feature behind which the module crate has its implementation for `platform`.
+    pub fn host_feature(&self, platform: ModulePlatform) -> Option<&str> {
+        match self.implementation(platform)? {
+            ResolvedPlatformImplementation::RustModule { feature, .. } => feature.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn implementation(&self, platform: ModulePlatform) -> Option<&ResolvedPlatformImplementation> {
+        match platform {
             ModulePlatform::Macos => self.platforms.macos.as_ref(),
             ModulePlatform::Windows => self.platforms.windows.as_ref(),
             ModulePlatform::Linux => self.platforms.linux.as_ref(),
             ModulePlatform::Android => self.platforms.android.as_ref(),
             ModulePlatform::Ios => self.platforms.ios.as_ref(),
             ModulePlatform::Web => self.platforms.web.as_ref(),
-        }?;
-        match implementation {
-            ResolvedPlatformImplementation::RustHost(host) => Some(host),
-            _ => None,
         }
     }
 
@@ -352,8 +363,12 @@ fn ensure_macro_reads(
     ]
     .into_iter()
     .filter_map(|(platform, implementation)| match implementation {
-        Some(ResolvedPlatformImplementation::RustModule(module)) => {
-            Some((platform.to_owned(), module.clone()))
+        Some(ResolvedPlatformImplementation::RustModule { module, feature }) => {
+            let module = whisker_macro_syntax::contract::RustModule {
+                module: module.clone(),
+                feature: feature.clone(),
+            };
+            Some((platform.to_owned(), module))
         }
         _ => None,
     })

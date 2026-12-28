@@ -20,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -232,7 +233,12 @@ class ModuleGlueTest {
                 when (member) {
                     1 -> calls += "src ${arguments.text()}"
                     3 -> calls += "seek ${arguments.number()}"
-                    4 -> calls += "sizes ${arguments.list { it.optional { it.f32() } }}"
+                    4 -> calls += "sizes ${arguments.packedList { it.optional { it.f32() } }}"
+                    6 -> {
+                        val bytes = List(2) { arguments.bytes() }
+                        calls += "bytes ${bytes.map { all -> List(all.remaining()) { all.get() } }} ${arguments.text()}"
+                        assertTrue(bytes.all { it.isDirect && it.isReadOnly })
+                    }
                     else -> ModuleGlue.start(target, arguments.integer()) {
                         try {
                             delay(1000)
@@ -255,7 +261,7 @@ class ModuleGlueTest {
                 placed[node] = created
             }
         }
-        val frame = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+        val frame = ByteBuffer.allocateDirect(256).order(ByteOrder.LITTLE_ENDIAN)
         fun record(node: Long, member: Int, write: ByteBuffer.() -> Unit) {
             frame.putLong(node).putInt(member).putInt(0)
             val start = frame.position()
@@ -263,7 +269,8 @@ class ModuleGlueTest {
             frame.putInt(start - 4, frame.position() - start)
         }
         fun apply() {
-            ModuleGlue.applyViews(frame.array().copyOf(frame.position()), nodes)
+            frame.flip()
+            ModuleGlue.applyViews(frame, nodes)
             frame.clear()
         }
 
@@ -275,7 +282,10 @@ class ModuleGlueTest {
         record(10, 1) { putInt(text.size).put(text) }
         apply()
         assertEquals(listOf("src é", "applied", "seek 1.5"), calls)
-        record(9, 4 or Int.MIN_VALUE) { putInt(2).put(1).putFloat(0.5f).put(0) }
+        record(9, 6 or Int.MIN_VALUE) { putInt(2).put(-1).put(7).putInt(0).putInt(text.size).put(text) }
+        apply()
+        assertEquals("bytes [[-1, 7], []] é", calls.last())
+        record(9, 4 or Int.MIN_VALUE) { putInt(10).putInt(2).put(1).putFloat(0.5f).put(0) }
         record(9, 3 or Int.MIN_VALUE) { putDouble(2.0) }
         apply()
         assertEquals(listOf("sizes [0.5, null]", "seek 2.0"), calls.takeLast(2))

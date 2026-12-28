@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 4;
+pub const GLUE_VERSION: u32 = 5;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -88,6 +88,8 @@ pub enum Type {
     F64,
     Str,
     String,
+    /// `&[u8]`, only as an argument of a synchronous method.
+    Bytes,
     Option(Box<Type>),
     /// `Vec<T>`, only as an argument.
     List(Box<Type>),
@@ -95,6 +97,11 @@ pub enum Type {
 }
 
 impl Type {
+    /// Whether it is only valid during the call, or contains such a type.
+    fn borrows(&self) -> bool {
+        contains(self, &Self::Str) || contains(self, &Self::Bytes)
+    }
+
     /// Whether a method returns it as bytes instead of as one plain value.
     pub fn is_packed(&self) -> bool {
         match self {
@@ -289,7 +296,7 @@ fn parse_struct(item: &ItemStruct) -> Result<Data> {
         .iter()
         .map(|field| {
             let ty = parse_type(&field.ty)?;
-            if contains(&ty, &Type::Str) || contains(&ty, &Type::Unit) {
+            if ty.borrows() || contains(&ty, &Type::Unit) {
                 return Err(Error::new(field.ty.span(), "a field cannot have this type"));
             }
             not_a_list(&ty, &field.ty)?;
@@ -420,7 +427,13 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
             if matches!(ty, Type::Unit | Type::String | Type::Option(_)) {
                 return Err(Error::new(
                     argument.span(),
-                    "only `bool`, numbers, `&str`, enum and `Vec` arguments are implemented so far",
+                    "only `bool`, numbers, `&str`, `&[u8]`, enum and `Vec` arguments are implemented so far",
+                ));
+            }
+            if ty == Type::Bytes && signature.asyncness.is_some() {
+                return Err(Error::new(
+                    argument.span(),
+                    "`&[u8]` is not implemented yet as an argument of an `async` method",
                 ));
             }
             Ok((name, ty))
@@ -534,6 +547,12 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
                     "a handler takes `String`, because it runs after the Host has continued",
                 ));
             }
+            if contains(&ty, &Type::Bytes) {
+                return Err(Error::new(
+                    argument.span(),
+                    "a handler cannot borrow bytes, because it runs after the Host has continued",
+                ));
+            }
             if contains(&ty, &Type::Unit) {
                 return Err(Error::new(argument.span(), "an argument cannot be `()`"));
             }
@@ -589,6 +608,12 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
     if contains(&value_type, &Type::Str) {
         return Err(Error::new(value.span(), "a method returns `String`"));
     }
+    if contains(&value_type, &Type::Bytes) {
+        return Err(Error::new(
+            value.span(),
+            "a method cannot return borrowed bytes",
+        ));
+    }
     not_a_list(&value_type, value)?;
     Ok((value_type, true))
 }
@@ -600,6 +625,11 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
             if last_segment(&reference.elem).is_some_and(|name| name == "str") {
                 return Ok(Type::Str);
             }
+            if let syn::Type::Slice(slice) = &*reference.elem
+                && plain_name(&slice.elem).is_some_and(|name| name == "u8")
+            {
+                return Ok(Type::Bytes);
+            }
         }
         _ => {}
     }
@@ -608,6 +638,10 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
         && let [inner] = &arguments[..]
     {
         return match parse_type(inner)? {
+            Type::Bytes => Err(Error::new(
+                inner.span(),
+                "an `Option` cannot contain `&[u8]`; an empty slice can stand for no value",
+            )),
             Type::Option(_) | Type::Unit => Err(Error::new(
                 inner.span(),
                 "the Host has only one empty value, so an `Option` cannot contain this type",
@@ -623,7 +657,7 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
             return Err(Error::new(ty.span(), "`Vec<u8>` is not implemented yet"));
         }
         let parsed = parse_type(item)?;
-        if contains(&parsed, &Type::Str) || contains(&parsed, &Type::Unit) {
+        if parsed.borrows() || contains(&parsed, &Type::Unit) {
             return Err(Error::new(item.span(), "a `Vec` cannot contain this type"));
         }
         not_a_list(&parsed, item)?;
@@ -720,15 +754,37 @@ fn generic(ty: &syn::Type) -> Option<(String, Vec<syn::Type>)> {
     Some((segment.ident.to_string(), arguments))
 }
 
+/// The Rust module that a platform of a module crate names, and the Cargo feature it needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RustModule {
+    pub module: String,
+    pub feature: Option<String>,
+}
+
 /// Platforms whose implementation is a Rust module of the crate itself, read from
 /// `[package.metadata.whisker.module.platforms]` of its `Cargo.toml`.
 ///
 /// It understands the two forms `linux = { module = "…" }` and
 /// `[….platforms.linux]`, which is what Cargo writes into a published package.
 /// The CLI compares the result with a real TOML parser.
-pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, String> {
+pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, RustModule> {
     const TABLE: &str = "package.metadata.whisker.module.platforms";
-    let mut modules = BTreeMap::new();
+    let mut modules = BTreeMap::<String, RustModule>::new();
+    let mut add = |platform: &str, entry: &str| {
+        let Some((key, value)) = entry.split_once('=') else {
+            return;
+        };
+        let Some(value) = value.trim().strip_prefix('"') else {
+            return;
+        };
+        let value = value.split('"').next().unwrap_or_default().to_owned();
+        let module = modules.entry(platform.trim().to_owned()).or_default();
+        match key.trim() {
+            "module" => module.module = value,
+            "feature" => module.feature = Some(value),
+            _ => {}
+        }
+    };
     let mut table = String::new();
     for line in cargo_toml.lines().map(str::trim) {
         if let Some(header) = line.strip_prefix('[') {
@@ -739,24 +795,16 @@ pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, String> {
             };
             let entries = value.trim().strip_prefix('{').unwrap_or_default();
             let entries = entries.split('}').next().unwrap_or_default();
-            if let Some(module) = entries.split(',').find_map(module_entry) {
-                modules.insert(platform.trim().to_owned(), module);
-            }
+            entries.split(',').for_each(|entry| add(platform, entry));
         } else if let Some(platform) = table
             .strip_prefix(TABLE)
             .and_then(|rest| rest.strip_prefix('.'))
-            && let Some(module) = module_entry(line)
         {
-            modules.insert(platform.to_owned(), module);
+            add(platform, line);
         }
     }
+    modules.retain(|_, module| !module.module.is_empty());
     modules
-}
-
-fn module_entry(entry: &str) -> Option<String> {
-    let (key, value) = entry.split_once('=')?;
-    let value = value.trim().strip_prefix('"')?;
-    (key.trim() == "module").then(|| value.split('"').next().unwrap_or_default().to_owned())
 }
 
 /// What the check value of an item is computed from, in order.
@@ -862,6 +910,7 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
         Type::F64 => hash_text(HASH_START, "f64"),
         Type::Str => hash_text(HASH_START, "str"),
         Type::String => hash_text(HASH_START, "String"),
+        Type::Bytes => hash_text(HASH_START, "bytes"),
         Type::Option(inner) => {
             hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
         }
@@ -976,6 +1025,22 @@ mod tests {
             (
                 format!("{new} fn all(&self) -> Result<Vec<bool>, ModuleError>;"),
                 "only as an argument",
+            ),
+            (
+                format!("{new} async fn save(&self, to: &[u8]) -> Result<(), ModuleError>;"),
+                "of an `async` method",
+            ),
+            (
+                format!("{new} fn read(&self) -> Result<&[u8], ModuleError>;"),
+                "cannot return borrowed bytes",
+            ),
+            (
+                format!("{new} fn read(&self) -> Result<Option<&[u8]>, ModuleError>;"),
+                "an empty slice",
+            ),
+            (
+                format!("{new} fn set(&self, to: Vec<&[u8]>);"),
+                "cannot contain this type",
             ),
             (
                 format!("{new} async fn load(&self);"),
@@ -1108,6 +1173,10 @@ mod tests {
                 "impl P { fn on(&self, a: Option<&str>) {} }",
                 "takes `String`",
             ),
+            (
+                "impl P { fn on(&self, a: &[u8]) {} }",
+                "cannot borrow bytes",
+            ),
             ("impl P { fn on(&self, a: ()) {} }", "cannot be `()`"),
             (
                 "impl P { fn on(&self, a: Vec<bool>) {} }",
@@ -1143,16 +1212,22 @@ mod tests {
         let written = r#"
             [package.metadata.whisker.module.platforms]
             android = { manifest = "android/build.gradle.kts", package = "a.module" }
-            linux = { module = "desktop" } # it's shared
+            linux = { module = "desktop", feature = "gtk" } # it's shared
             windows={module="desktop"}
 
             [dependencies]
             linux = { module = "no" }
         "#;
-        let published = "[package.metadata.whisker.module.platforms.linux]\nmodule = \"desktop\"\n
+        let published = "[package.metadata.whisker.module.platforms.linux]\nfeature = \"gtk\"\nmodule = \"desktop\"\n
             [package.metadata.whisker.module.platforms.windows]\nmodule = \"desktop\"\n
             [package.metadata.whisker.module.platforms.web]\nmanifest = \"web/package.json\"";
-        let expected = ["linux", "windows"].map(|name| (name.to_owned(), "desktop".to_owned()));
+        let expected = [("linux", Some("gtk")), ("windows", None)].map(|(name, feature)| {
+            let module = RustModule {
+                module: "desktop".into(),
+                feature: feature.map(str::to_owned),
+            };
+            (name.to_owned(), module)
+        });
         assert_eq!(rust_modules(written), expected.clone().into());
         assert_eq!(rust_modules(published), expected.into());
     }

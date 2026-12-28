@@ -226,9 +226,14 @@ public struct ModuleCall {
         }
     }
 
+    /// Rust's own memory, which is only valid during the call.
+    public func bytes(_ index: Int) -> UnsafeRawBufferPointer {
+        let bytes = arguments[index].text
+        return UnsafeRawBufferPointer(start: bytes.ptr, count: bytes.len)
+    }
+
     public func list<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> [T] {
-        let packed = arguments[index].text
-        var reader = ModuleReader(bytes: UnsafeRawBufferPointer(start: packed.ptr, count: packed.len))
+        var reader = ModuleReader(bytes: bytes(index))
         return reader.list(read)
     }
 
@@ -341,14 +346,14 @@ public enum ModuleResult {
 
 /// Reads what Rust packed. Used by generated code.
 public struct ModuleReader {
-    fileprivate let bytes: UnsafeRawBufferPointer
+    fileprivate let packed: UnsafeRawBufferPointer
     fileprivate var offset = 0
 
-    fileprivate init(bytes: UnsafeRawBufferPointer) { self.bytes = bytes }
+    fileprivate init(bytes: UnsafeRawBufferPointer) { packed = bytes }
 
     fileprivate mutating func read<T: FixedWidthInteger>() -> T {
         defer { offset += MemoryLayout<T>.size }
-        return T(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: T.self))
+        return T(littleEndian: packed.loadUnaligned(fromByteOffset: offset, as: T.self))
     }
 
     public mutating func bool() -> Bool { (read() as UInt8) != 0 }
@@ -369,7 +374,14 @@ public struct ModuleReader {
     public mutating func text() -> String {
         let length = Int(read() as UInt32)
         defer { offset += length }
-        return String(decoding: bytes[offset..<offset + length], as: UTF8.self)
+        return String(decoding: packed[offset..<offset + length], as: UTF8.self)
+    }
+
+    /// The memory of the frame itself, which is only valid during the call.
+    public mutating func bytes() -> UnsafeRawBufferPointer {
+        let length = Int(read() as UInt32)
+        defer { offset += length }
+        return UnsafeRawBufferPointer(rebasing: packed[offset..<offset + length])
     }
 
     public mutating func i32() -> Int32 { read() }
@@ -391,6 +403,12 @@ public struct ModuleReader {
         items.reserveCapacity(count)
         for _ in 0..<count { items.append(item(&self)) }
         return items
+    }
+
+    /// A list in a frame, where the length in bytes comes first.
+    public mutating func packedList<T>(_ item: (inout ModuleReader) -> T) -> [T] {
+        offset += 4
+        return list(item)
     }
 }
 

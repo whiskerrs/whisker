@@ -79,6 +79,11 @@ impl NotesSpec for FakeNotes {
         Ok(to)
     }
 
+    fn attach(&self, name: &str, bytes: &[u8]) -> Result<i64, ModuleError> {
+        self.calls.borrow_mut().push(format!("attach {name}"));
+        Ok(bytes.iter().map(|byte| i64::from(*byte)).sum())
+    }
+
     async fn load(&self, name: &str, order: Order, _: Format) -> Result<Note, ModuleError> {
         self.calls.borrow_mut().push(format!("load {name}"));
         let (sender, receiver) = oneshot::channel();
@@ -116,6 +121,7 @@ async fn calls_reach_the_fake_until_the_object_ends() {
         *fakes.alive()[0].calls.borrow(),
         ["rename archive", r#"tag ["a"] 0 [None, Some(0.5)]"#]
     );
+    assert_eq!(notes.attach("a", &[1, 255]), Ok(256));
     assert_eq!(notes.read("known"), Ok(Some("inbox text".into())));
     assert_eq!(notes.read("unknown"), Ok(None));
     assert!(notes.first().unwrap().pinned);

@@ -375,14 +375,17 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
 pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream> {
     let methods = contract::parse_methods(object, &item)?;
     let Some(new) = &methods.constructor else {
-        return Ok(view_methods(&methods, item));
+        return Ok(view_methods(&methods, item, &linked_hosts()?));
     };
     let object = &methods.object;
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
     let identity = identity(&methods);
 
-    let linked = linked_hosts()?.into_iter().map(|(condition, module)| {
+    let linked = linked_hosts()?.into_iter().map(|host| {
+        let RustHost {
+            condition, module, ..
+        } = host;
         quote! {
             #[cfg(#condition)]
             return ::std::option::Option::Some(
@@ -392,7 +395,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             );
         }
     });
-    let linked = quote!(#(#linked)*);
+    let linked = linked_function(linked);
 
     let documentation = |method: &Method| documentation(&item, method);
 
@@ -549,15 +552,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             impl __m::Object for #object {
                 #identity
 
-                #[allow(unreachable_code)]
-                fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
-                    // Cargo does not rebuild a crate when only its metadata changes.
-                    const _: &[u8] = ::std::include_bytes!(::std::concat!(
-                        ::std::env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"
-                    ));
-                    #linked
-                    ::std::option::Option::None
-                }
+                #linked
             }
 
             impl<__H: #trait_name + 'static> __m::Hosts<__H> for #object {
@@ -646,7 +641,8 @@ fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
 }
 
 /// A trait without `new`, which declares the props and operations of a View.
-fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
+fn view_methods(methods: &Methods, mut item: ItemTrait, hosts: &[RustHost]) -> TokenStream {
+    let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
     let builder = builder_name(object);
     let trait_name = &methods.trait_name;
@@ -664,7 +660,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
             .arguments
             .iter()
             .map(|(name, ty)| match ty {
-                Type::Str => to_value(ty, quote!(#name)),
+                Type::Str | Type::Bytes => to_value(ty, quote!(#name)),
                 _ => to_value(ty, quote!(&#name)),
             })
             .collect();
@@ -706,6 +702,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
             let (_, ty) = &method.arguments[0];
             let stored = match ty {
                 Type::Str => quote!(::std::string::String),
+                Type::Bytes => quote!(::std::vec::Vec<u8>),
                 ty => rust_type(ty),
             };
             Some((number, method, prop, ty, stored))
@@ -778,6 +775,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
                 Type::I32 | Type::I64 => quote!(arguments.integer(#index) as #ty_name),
                 Type::F32 | Type::F64 => quote!(arguments.number(#index) as #ty_name),
                 Type::Str => quote!(arguments.text(#index)),
+                Type::Bytes => quote!(arguments.bytes(#index)),
                 Type::Data(_) => quote!(arguments.case(#index)),
                 Type::List(_) => quote!(arguments.list(#index)),
                 _ => unreachable!("the parser rejects other arguments"),
@@ -856,9 +854,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
             impl __m::Object for #object {
                 #identity
 
-                fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
-                    ::std::option::Option::None
-                }
+                #linked
             }
 
             #[derive(Default)]
@@ -921,7 +917,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
                             <__H as #trait_name>::new(__m::view_context(id))
                         );
                         created(id, &host);
-                        ::std::rc::Rc::new(Host(host))
+                        (::std::rc::Rc::new(Host(host)), ::std::option::Option::None)
                     })
                 }
             }
@@ -939,6 +935,7 @@ fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
     match ty {
         Type::Data(_) => quote!(::whisker::__module::case_value(#value)),
         Type::List(_) => quote!(::whisker::__module::list_value(#value)),
+        Type::Bytes => quote!(<[u8] as ::whisker::__module::Passed>::to_value(#value)),
         _ => quote!(::whisker::__module::Passed::to_value(#value)),
     }
 }
@@ -972,7 +969,7 @@ pub(crate) fn test(mut function: ItemFn) -> Result<TokenStream> {
 }
 
 /// The `module = "…"` entries of the crate being compiled, with the target each one is for.
-fn linked_hosts() -> Result<Vec<(TokenStream, syn::Path)>> {
+fn linked_hosts() -> Result<Vec<RustHost>> {
     let Some(source) = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|directory| {
         std::fs::read_to_string(std::path::Path::new(&directory).join("Cargo.toml")).ok()
     }) else {
@@ -980,20 +977,81 @@ fn linked_hosts() -> Result<Vec<(TokenStream, syn::Path)>> {
     };
     contract::rust_modules(&source)
         .into_iter()
-        .map(|(platform, module)| {
-            let condition = match platform.as_str() {
+        .map(|(platform, contract::RustModule { module, feature })| {
+            let mut condition = match platform.as_str() {
                 "web" => quote!(target_arch = "wasm32"),
                 other => quote!(target_os = #other),
             };
+            if let Some(feature) = feature {
+                condition = quote!(all(#condition, feature = #feature));
+            }
             let module = syn::parse_str::<syn::Path>(&module).map_err(|_| {
                 syn::Error::new(
                     proc_macro2::Span::call_site(),
                     format!("`{module}`, the module for `{platform}` in Cargo.toml, is not a path"),
                 )
             })?;
-            Ok((condition, parse_quote!(crate::#module)))
+            Ok(RustHost {
+                platform,
+                condition,
+                module: parse_quote!(crate::#module),
+            })
         })
         .collect()
+}
+
+/// A Rust module that Cargo.toml names as the implementation for one platform.
+struct RustHost {
+    platform: String,
+    condition: TokenStream,
+    module: syn::Path,
+}
+
+fn linked_function(linked: impl Iterator<Item = TokenStream>) -> TokenStream {
+    quote! {
+        #[allow(unreachable_code)]
+        fn linked() -> ::std::option::Option<::std::rc::Rc<dyn ::std::any::Any>> {
+            // Cargo does not rebuild a crate when only its metadata changes.
+            const _: &[u8] = ::std::include_bytes!(::std::concat!(
+                ::std::env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"
+            ));
+            #(#linked)*
+            ::std::option::Option::None
+        }
+    }
+}
+
+/// The constructor of a View's implementation in Rust, which has to give this platform's Host
+/// something to place in the element.
+fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
+    let RustHost {
+        platform,
+        condition,
+        module,
+    } = host;
+    let (object, trait_name) = (&methods.object, &methods.trait_name);
+    if platform != "linux" {
+        let message =
+            format!("`{object}` is a View, and only Linux can have a View written in Rust");
+        return quote! {
+            #[cfg(#condition)]
+            ::std::compile_error!(#message);
+        };
+    }
+    quote! {
+        #[cfg(#condition)]
+        return ::std::option::Option::Some(__m::view_constructor(|id| {
+            let host = ::std::rc::Rc::new(
+                <#module::#object as #trait_name>::new(__m::view_context(id))
+            );
+            let view: ::std::rc::Rc<dyn ::whisker_linux::LinuxView> =
+                ::std::rc::Rc::clone(&host) as _;
+            (
+                ::std::rc::Rc::new(Host(host)),
+                ::std::option::Option::Some(::std::rc::Rc::new(view)),
+            )
+        }));
+    }
 }
 
 fn parameters(method: &Method) -> Vec<TokenStream> {
@@ -1011,6 +1069,7 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::I32 | Type::I64 => quote!(__m::Argument::Integer(::std::convert::Into::into(#name))),
         Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
+        Type::Bytes => quote!(__m::Argument::Borrowed(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
         Type::List(_) => quote!(__m::Argument::Bytes(&__m::pack(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
@@ -1029,6 +1088,7 @@ fn rust_type(ty: &Type) -> TokenStream {
         Type::F32 => quote!(f32),
         Type::F64 => quote!(f64),
         Type::Str => quote!(&str),
+        Type::Bytes => quote!(&[u8]),
         Type::String => quote!(::std::string::String),
         Type::Option(inner) => {
             let inner = rust_type(inner);
@@ -1052,6 +1112,7 @@ fn check_value(parts: &[Part]) -> TokenStream {
             Part::Type(ty) => {
                 let ty = match ty {
                     Type::Str => quote!(str),
+                    Type::Bytes => quote!([u8]),
                     ty => rust_type(ty),
                 };
                 quote!(#module::hash_number(#hash, <#ty as #module::Shape>::CHECK))

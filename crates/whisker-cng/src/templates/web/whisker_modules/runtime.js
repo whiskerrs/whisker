@@ -9,7 +9,10 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const encoder = new TextEncoder();
 let memory;
 let finish;
-let notifyRust;
+let sendToRust;
+// Handlers called while a method borrows bytes. Running Rust can grow its memory, which detaches
+// every array into it.
+let delayed;
 let view;
 
 export const context = Object.freeze({});
@@ -19,6 +22,25 @@ const CANCEL = 2;
 
 // The number that ends an object instead of calling a handler.
 const END = 0xffffffff;
+
+function notifyRust(...handler) {
+  if (delayed) delayed.push(handler);
+  else sendToRust(...handler);
+}
+
+/** Runs a method, during which `Call.bytes` can lend memory. */
+function lend(method) {
+  const outer = delayed;
+  try {
+    return method();
+  } finally {
+    if (!outer && delayed) {
+      const handlers = delayed;
+      delayed = undefined;
+      for (const handler of handlers) sendToRust(...handler);
+    }
+  }
+}
 
 class ModuleInstance {
   // The two words of the id, once Rust knows the object.
@@ -111,8 +133,18 @@ class Call {
   }
 
   text(index) {
+    return decoder.decode(this.#slice(index));
+  }
+
+  /** Rust's own memory, which is only valid during the call. */
+  bytes(index) {
+    delayed ??= [];
+    return this.#slice(index);
+  }
+
+  #slice(index) {
     const length = view.getUint32(this.at + index * 8 + 4, true);
-    return decoder.decode(new Uint8Array(memory.buffer, this.position(index), length));
+    return new Uint8Array(memory.buffer, this.position(index), length);
   }
 
   list(index, read) {
@@ -301,11 +333,11 @@ globalThis.__whisker_modules = {
   connect(from, finishCall, notifyCall) {
     memory = from;
     finish = finishCall;
-    notifyRust = notifyCall;
+    sendToRust = notifyCall;
   },
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,
-  call: (index, method, start) => classes[index].run(method, new Call(start)),
+  call: (index, method, start) => lend(() => classes[index].run(method, new Call(start))),
   isView: (index) => classes[index].create !== undefined,
   createView(index, low, high, parent) {
     const target = classes[index].create(context);
@@ -317,7 +349,7 @@ globalThis.__whisker_modules = {
   runView(index, entry, member, start) {
     const call = new Call(start, entry);
     if (member === CANCEL) call.cancel();
-    else classes[index].run(entry.host, member, call);
+    else lend(() => classes[index].run(entry.host, member, call));
   },
   propsApplied: (entry) => entry.host.propsApplied(),
   closeView(entry) {

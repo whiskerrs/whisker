@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 35;
+pub const MOBILE_ABI_MINOR: u16 = 36;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -44,6 +44,8 @@ pub const MODULE_ARGUMENT_TEXT: u32 = 2;
 pub const MODULE_ARGUMENT_NUMBER: u32 = 3;
 /// A packed `Vec`, to which `text` points.
 pub const MODULE_ARGUMENT_BYTES: u32 = 4;
+/// A `&[u8]`, to which `text` points during the call.
+pub const MODULE_ARGUMENT_BORROWED: u32 = 5;
 
 pub const MODULE_ANSWER_BYTES: u32 = 0;
 pub const MODULE_ANSWER_UTF8: u32 = 1;
@@ -91,8 +93,9 @@ pub const OP_ACCESSIBILITY: u32 = 28;
 ///
 /// A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
 /// the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
-/// a text four for its length plus its UTF-8 bytes. A `Vec` has four for the number of its items,
-/// which are packed like the fields of data. Everything is little-endian and packed.
+/// a text four for its length plus its UTF-8 bytes. A `&[u8]` is like a text. A `Vec` has four for
+/// its length in bytes and four for the number of its items, which are packed like the fields of
+/// data. Everything is little-endian and packed.
 ///
 /// The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
 pub const OP_VIEWS: u32 = 29;

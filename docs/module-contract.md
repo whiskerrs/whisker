@@ -2,7 +2,7 @@
 
 > **Status: agreed design, implemented in part.** Objects with methods, handlers,
 > `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in Rust on
-> every platform. Views work on Android, iOS, macOS, and the Web, without
+> every platform. Views work on Android, iOS, macOS, the Web, and Linux, without
 > children or measurement. `whisker-paths`, `whisker-secure-store`,
 > `whisker-haptics`, `whisker-local-store`, `whisker-web-browser`,
 > `whisker-safe-area`, `whisker-keyboard`, `whisker-audio`, `whisker-router`,
@@ -774,7 +774,8 @@ impl Drop for Player {
   synchronous method.
 - A View implements `fn new(context: ViewContext<super::Video>) -> Self`. It
   returns its widget through a `trait` other than `VideoSpec`, such as
-  `LinuxView::widget()`, so that test fakes do not depend on GTK.
+  `LinuxView::widget()`, so that test fakes do not depend on GTK. Only Linux has
+  such a `trait` so far.
 - An object the author creates is made with
   `super::Photo::from_host(|context| Photo { … })`. Only Rust needs the context
   here, because calling handlers requires `context.handlers`.
@@ -785,7 +786,7 @@ impl Drop for Player {
 |---|---|
 | Android | `val view: android.view.View` |
 | iOS, macOS | `var view: UIView` / `NSView` |
-| Web | `view: HTMLElement` |
+| Web | `view: HTMLElement \| SVGElement` |
 | Linux | `LinuxView::widget()` |
 
 Whisker sets the size and position. `propsApplied()` and `close()` are optional.
@@ -898,7 +899,8 @@ async fn shows_the_position() {
 - **Time is seconds in `f64`.** `Duration` is not a contract type. Wrap the object
   to offer it.
 - **`&[u8]` in a synchronous call is borrowed for that call only.** Whoever keeps
-  it copies it.
+  it copies it. `propsApplied` is another call.
+- **A prop of type `&[u8]` takes a `Vec<u8>`** or a signal of one in `render!`.
 - **Large data is copied as `Vec<u8>`.** If the copy ever matters, the answer is a
   type that wraps platform memory, not an attribute.
 - **`#[whisker::data]` derives nothing.** The author writes `#[derive(…)]` as in
@@ -966,6 +968,23 @@ windows = { version = "…", features = ["…"] }
 - A platform that uses a platform-independent Rust implementation also names it
   with `module`.
 - Dependencies under `target` do not enter builds for other platforms.
+- **A View on Linux needs `whisker-linux`, which a Cargo feature adds.** Without
+  it, a build script or a test that uses the crate on Linux would need GTK.
+
+  ```toml
+  [package.metadata.whisker.module.platforms]
+  linux = { module = "linux", feature = "gtk" }
+
+  [features]
+  gtk = ["dep:whisker-linux"]
+
+  [target.'cfg(target_os = "linux")'.dependencies]
+  whisker-linux = { version = "…", optional = true }
+  ```
+
+  Only the application that Whisker generates turns the feature on. In `lib.rs`,
+  the module is behind `#[cfg(all(target_os = "linux", feature = "gtk"))]`.
+  Only `linux` can have a `feature` so far.
 - App-wide settings such as permissions and Info.plist belong to a plugin.
 
 ### System libraries on Linux

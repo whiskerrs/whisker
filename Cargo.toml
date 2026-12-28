@@ -49,6 +49,7 @@ members = [
     "examples/livecities",
     "tests/mobile-link-test",
     "tests/rust-host-link-test",
+    "tests/rust-host-link-test/native-view",
     "packages/whisker-haptics",
     "packages/whisker-icons",
     "packages/whisker-icons/example",

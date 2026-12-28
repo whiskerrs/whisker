@@ -85,7 +85,7 @@ fn declarations(contract: &Contract) -> Result<String> {
         if object.is_view() {
             writeln!(
                 out,
-                "  /** What appears on screen. Whisker sets its size and position. */\n  abstract readonly view: HTMLElement;"
+                "  /** What appears on screen. Whisker sets its size and position. */\n  abstract readonly view: HTMLElement | SVGElement;"
             )?;
         }
         for (_, method) in methods.numbered() {
@@ -220,6 +220,7 @@ fn read_value(module: &str, ty: &Type) -> String {
         }
         Type::List(inner) => format!("reader.list(() => {})", read_value(module, inner)),
         Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
+        Type::Bytes => unreachable!("packed values own their bytes"),
         Type::Unit => String::new(),
     }
 }
@@ -388,7 +389,7 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
         ),
-        Type::List(_) => unreachable!("only an argument contains a `Vec`"),
+        Type::List(_) | Type::Bytes => unreachable!("only an argument contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -406,6 +407,7 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
             "call.list({index}, (reader) => {})",
             read_value("$w.", inner)
         ),
+        Type::Bytes => format!("call.bytes({index})"),
         _ => format!("call.text({index})"),
     })
 }
@@ -481,6 +483,7 @@ fn type_from(module: &str, ty: &Type) -> String {
         Type::I32 | Type::F32 | Type::F64 => "number".into(),
         Type::I64 => "bigint".into(),
         Type::Str | Type::String => "string".into(),
+        Type::Bytes => "Uint8Array".into(),
         Type::Option(inner) => format!("{} | undefined", type_from(module, inner)),
         Type::List(inner) if matches!(**inner, Type::Option(_)) => {
             format!("({})[]", type_from(module, inner))
@@ -503,10 +506,13 @@ mod tests {
             .collect();
         for (file, expected) in [
             ("whisker.d.ts", "export interface ViewContext {}"),
-            ("whisker.d.ts", "  abstract readonly view: HTMLElement;\n"),
             (
                 "whisker.d.ts",
-                "  abstract setSrc(src: string): void;\n  abstract setFit(fit: Fit): void;\n  abstract play(): void;\n  abstract seek(to: number, frame: number, in_: boolean): void;\n  abstract capture(at: number, name: string, signal: AbortSignal): Promise<Fit | undefined>;\n  abstract mark(marks: Mark[], sizes: (number | undefined)[]): void;\n",
+                "  abstract readonly view: HTMLElement | SVGElement;\n",
+            ),
+            (
+                "whisker.d.ts",
+                "  abstract setSrc(src: string): void;\n  abstract setFit(fit: Fit): void;\n  abstract play(): void;\n  abstract seek(to: number, frame: number, in_: boolean): void;\n  abstract capture(at: number, name: string, signal: AbortSignal): Promise<Fit | undefined>;\n  abstract mark(marks: Mark[], sizes: (number | undefined)[]): void;\n  abstract setPoster(poster: Uint8Array): void;\n",
             ),
             ("whisker.d.ts", "  propsApplied(): void;\n"),
             ("whisker.d.ts", "  protected ended(at: number): void;\n}"),
@@ -528,7 +534,7 @@ mod tests {
             ),
             (
                 "glue.js",
-                "      target.mark(call.list(1, (reader) => $w.$readMark(reader)), call.list(2, (reader) => reader.optional(() => reader.f32())));\n",
+                "      target.mark(call.list(1, (reader) => $w.$readMark(reader)), call.list(2, (reader) => reader.optional(() => reader.f32())));\n      return;\n    case 9:\n      target.setPoster(call.bytes(1));\n",
             ),
             (
                 "whisker.js",
@@ -569,7 +575,7 @@ mod tests {
             ),
             (
                 "whisker.d.ts",
-                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract tag(tags: string[], orders: Order[], signal: AbortSignal): Promise<void>;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract tag(tags: string[], orders: Order[], signal: AbortSignal): Promise<void>;\n  abstract attach(name: string, bytes: Uint8Array): boolean;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
             ),
             (
                 "whisker.js",

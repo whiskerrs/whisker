@@ -7,6 +7,7 @@ import android.util.Log
 import android.util.LongSparseArray
 import android.view.View
 import android.view.ViewGroup
+import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import rs.whisker.module.ModuleGlue
 import rs.whisker.module.ModuleView
@@ -78,7 +79,7 @@ internal data class HostSceneOperation(
     val text: String?,
     val names: Array<String>?,
     val value: WhiskerValue?,
-    val views: ByteArray? = null,
+    val views: ByteBuffer? = null,
     var paragraph: WhiskerParagraph? = null,
 )
 
@@ -156,6 +157,7 @@ internal class HostScene(
                 "WhiskerView",
                 "Frame validation failed: snapshot=$stagedSnapshot, revision=$stagedTargetRevision, operations=${stagedOperations.size}",
             )
+            stagedOperations.clear()
             return false
         }
         return try {
@@ -181,6 +183,8 @@ internal class HostScene(
             Log.e("WhiskerView", "Frame commit failed", error)
             false
         } finally {
+            // `views` is memory that Rust frees when the call ends.
+            stagedOperations.clear()
             eventGate.endFrame()
         }
     }

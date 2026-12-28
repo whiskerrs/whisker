@@ -104,6 +104,9 @@ static void call_module(void* data, uint32_t number,
                 if (values[i].l != NULL) (*env)->SetByteArrayRegion(env, values[i].l, 0, length, (const jbyte*)arguments[i].text.ptr);
                 break;
             }
+            case WHISKER_MODULE_ARGUMENT_BORROWED:
+                values[i].l = (*env)->NewDirectByteBuffer(env, (void*)arguments[i].text.ptr, (jlong)arguments[i].text.len);
+                break;
             case WHISKER_MODULE_ARGUMENT_NUMBER:
                 memcpy(&values[i].d, &arguments[i].integer, sizeof(jdouble));
                 break;
@@ -135,7 +138,8 @@ static void call_module(void* data, uint32_t number,
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        if (arguments[i].kind == WHISKER_MODULE_ARGUMENT_TEXT || arguments[i].kind == WHISKER_MODULE_ARGUMENT_BYTES) {
+        if (arguments[i].kind == WHISKER_MODULE_ARGUMENT_TEXT || arguments[i].kind == WHISKER_MODULE_ARGUMENT_BYTES
+            || arguments[i].kind == WHISKER_MODULE_ARGUMENT_BORROWED) {
             (*env)->DeleteLocalRef(env, values[i].l);
         }
     }

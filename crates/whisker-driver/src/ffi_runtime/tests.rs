@@ -1154,6 +1154,7 @@ fn members_of_views_come_last_with_every_prop_before_the_operations() {
                 WhiskerValue::Array(vec![WhiskerValue::Int(5), WhiskerValue::Int(1)]),
             ),
             set(2, 2, WhiskerValue::String("é".into())),
+            set(2, 4, WhiskerValue::Bytes(vec![7, 0])),
         ],
     };
     let frame = MobileFrameOwned::new(&packet).unwrap();
@@ -1177,6 +1178,7 @@ fn members_of_views_come_last_with_every_prop_before_the_operations() {
     record(1, 1, &[1]);
     record(2, 0, &[5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     record(2, 2, &[2, 0, 0, 0, 0xc3, 0xa9]);
+    record(2, 4, &[2, 0, 0, 0, 7, 0]);
     record(1, 3 | 1 << 31, &[]);
     assert_eq!(bytes, expected);
 }

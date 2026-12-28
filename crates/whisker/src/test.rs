@@ -218,6 +218,7 @@ impl FrameSink for Views {
         self.0.apply(
             &packet.operations,
             packet.header.mode == FrameMode::Snapshot,
+            |_, _| {},
         );
         Ok(ApplyResult::Accepted {
             revision: packet.header.target_revision,

@@ -2934,7 +2934,7 @@ impl FrameSink for ForgetfulViews {
             });
         }
         let is_snapshot = packet.header.mode == FrameMode::Snapshot;
-        self.views.apply(&packet.operations, is_snapshot);
+        self.views.apply(&packet.operations, is_snapshot, |_, _| {});
         Ok(ApplyResult::Accepted {
             revision: packet.header.target_revision,
         })

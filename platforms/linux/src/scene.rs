@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk4 as gtk;
+use whisker::__module::RustViews;
 use whisker::{SCROLL_BY_COMMAND, SCROLL_TO_COMMAND, SCROLL_VIEW_ELEMENT_NAME, TEXT_ELEMENT_NAME};
 use whisker_engine::FrameSink;
 use whisker_protocol::{
@@ -15,7 +16,7 @@ use whisker_protocol::{
 
 use crate::LinuxError;
 use crate::app::request_frame;
-use crate::module::{LinuxViewFactory, NativeView};
+use crate::module::{LinuxView, LinuxViewFactory, NativeView};
 use crate::node::{NodeWidget, PaintedText, ScrollState};
 use crate::text::{self, PreparedLayouts};
 
@@ -79,6 +80,7 @@ pub(crate) struct GtkFrameSink {
     texts: HashMap<NodeId, TextContent>,
     event_masks: HashMap<NodeId, u64>,
     natives: HashMap<NodeId, Box<dyn NativeView>>,
+    views: RustViews,
     prepared: PreparedLayouts,
     context: pango::Context,
     feedback: SharedScrollFeedback,
@@ -127,6 +129,7 @@ impl GtkFrameSink {
             texts: HashMap::new(),
             event_masks: HashMap::new(),
             natives: HashMap::new(),
+            views: RustViews::default(),
             prepared,
             context,
             feedback: SharedScrollFeedback::default(),
@@ -245,6 +248,7 @@ impl GtkFrameSink {
         self.texts.clear();
         self.event_masks.clear();
         self.natives.clear();
+        self.views = RustViews::default();
         *self.feedback.borrow_mut() = ScrollFeedback::default();
     }
 
@@ -588,6 +592,21 @@ impl GtkFrameSink {
         for operation in &packet.operations {
             self.apply_operation(operation)?;
         }
+        let nodes = &self.nodes;
+        let is_snapshot = packet.header.mode == FrameMode::Snapshot;
+        self.views
+            .apply(&packet.operations, is_snapshot, |node, content| {
+                let view = content.downcast::<Rc<dyn LinuxView>>();
+                let content = view.expect("a View of this Host").widget();
+                if let Some(widget) = nodes.get(&node) {
+                    content.set_parent(widget);
+                    let replaced = widget.state_mut().native.replace(content);
+                    if let Some(replaced) = replaced {
+                        replaced.unparent();
+                    }
+                    widget.queue_allocate();
+                }
+            });
         self.attach_roots();
         Ok(())
     }
