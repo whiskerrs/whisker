@@ -11,9 +11,9 @@ use whisker_engine::whisker_protocol::{NodeId, Operation, WhiskerValue};
 use futures_channel::oneshot;
 
 use super::{
-    CALLS, Call, Callee, Case, Field, Handled, Handlers, HostFuture, Id, Implementation, Live,
-    ModuleError, OBJECTS, Object, Objects, Reader, Receiver, Receiving, Returned, Route, Target,
-    detach_calls, implementation, pack, routes, run_body, target,
+    CALLS, Call, Callee, Case, Collection, Field, Handled, Handlers, HostFuture, Id,
+    Implementation, Live, ModuleError, OBJECTS, Object, Objects, Reader, Receiver, Receiving,
+    Returned, Route, Target, detach_calls, implementation, routes, run_body, target,
 };
 use crate::reactive::{Owner, on_cleanup};
 use crate::view::{Element, run_view_member};
@@ -70,8 +70,8 @@ pub fn case_value(case: &impl Case) -> WhiskerValue {
 }
 
 #[doc(hidden)]
-pub fn list_value<T: Field>(items: &[T]) -> WhiskerValue {
-    WhiskerValue::Bytes(pack(items))
+pub fn collection_value(collection: &impl Collection) -> WhiskerValue {
+    WhiskerValue::Bytes(collection.pack())
 }
 
 /// The arguments of one prop or operation as a Rust implementation reads them.
@@ -124,12 +124,11 @@ impl<'a> Arguments<'a> {
         T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
     }
 
-    pub fn list<T: Field>(&self, index: usize) -> Vec<T> {
-        let WhiskerValue::Bytes(bytes) = &self.0[index] else {
-            return Vec::new();
-        };
-        let mut reader = Reader(bytes);
-        (0..reader.length()).map(|_| T::read(&mut reader)).collect()
+    pub fn collection<T: Collection + Default>(&self, index: usize) -> T {
+        match &self.0[index] {
+            WhiskerValue::Bytes(bytes) => T::unpack(bytes),
+            _ => T::default(),
+        }
     }
 }
 

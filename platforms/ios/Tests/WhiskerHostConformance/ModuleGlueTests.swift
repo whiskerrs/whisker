@@ -236,8 +236,10 @@ final class ModuleGlueTests: XCTestCase {
             case 1: Clip.calls.append("src \(arguments.text())")
             case 3: Clip.calls.append("seek \(arguments.number() as Double)")
             case 4:
-                let sizes = arguments.packedList { $0.optional { $0.f32() } }
-                let marks = arguments.packedList { ($0.text(), $0.i32(), $0.integer() as Int64, $0.bool()) }
+                let sizes = arguments.packed { $0.list { $0.optional { $0.f32() } } }
+                let marks = arguments.packed {
+                    $0.map { ($0.i32(), $0.integer() as Int64, $0.bool()) }
+                }
                 Clip.calls.append("\(sizes.map { $0 ?? -1 }) \(marks)")
             case 6:
                 let (first, second) = (arguments.bytes(), arguments.bytes())
@@ -300,7 +302,7 @@ final class ModuleGlueTests: XCTestCase {
         record(9, 4 | operation, packed[0] + packed[1])
         record(9, 3 | operation, bytes(2.0))
         apply()
-        XCTAssertEqual(Clip.calls.suffix(2), ["[0.5, -1.0] [(\"é\", -3, -1, true)]", "seek 2.0"])
+        XCTAssertEqual(Clip.calls.suffix(2), ["[0.5, -1.0] [\"é\": (-3, -1, true)]", "seek 2.0"])
         XCTAssertEqual(heard(id), ["\(id) 1 7", "\(id) 1 7"])
 
         func waitFor(_ count: Int, _ call: String) async {

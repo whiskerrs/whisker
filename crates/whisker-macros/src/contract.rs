@@ -584,17 +584,19 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 #visibility fn new(#(#new_arguments),*)
                     -> ::std::result::Result<Self, __m::ModuleError>
                 {
-                    __m::create(
-                        |__id, __native| __native.call(#create, &[#(#new_crossing),*]),
-                        |__constructor, __context| {
+                    __m::create(|__creator| match __creator {
+                        __m::Creator::Native(__id, __native) => __native
+                            .call(#create, &[#(#new_crossing),*])
+                            .map(|_| ::std::option::Option::None),
+                        __m::Creator::Rust(__constructor, __context) => {
                             let __constructor = __constructor
                                 .downcast_ref::<Constructor>()
                                 .expect("the constructor has the type this macro gave it");
                             let implementation = __constructor(__context, #(#new_names),*)?;
-                            Ok(::std::rc::Rc::new(implementation)
-                                as ::std::rc::Rc<dyn ::std::any::Any>)
-                        },
-                    )
+                            Ok(::std::option::Option::Some(::std::rc::Rc::new(implementation)
+                                as ::std::rc::Rc<dyn ::std::any::Any>))
+                        }
+                    })
                 }
 
                 #calls
@@ -807,7 +809,7 @@ fn view_methods(
                 Type::Str => quote!(arguments.text(#index)),
                 Type::Bytes => quote!(arguments.bytes(#index)),
                 Type::Data(_) => quote!(arguments.case(#index)),
-                Type::List(_) => quote!(arguments.list(#index)),
+                Type::List(_) | Type::Map(_) => quote!(arguments.collection(#index)),
                 _ => unreachable!("the parser rejects other arguments"),
             }
         });
@@ -990,7 +992,7 @@ fn cpp_view(
 fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
     match ty {
         Type::Data(_) => quote!(::whisker::__module::case_value(#value)),
-        Type::List(_) => quote!(::whisker::__module::list_value(#value)),
+        Type::List(_) | Type::Map(_) => quote!(::whisker::__module::collection_value(#value)),
         Type::Bytes => quote!(<[u8] as ::whisker::__module::Passed>::to_value(#value)),
         _ => quote!(::whisker::__module::Passed::to_value(#value)),
     }
@@ -1131,7 +1133,9 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::Str => quote!(__m::Argument::Text(#name)),
         Type::Bytes => quote!(__m::Argument::Borrowed(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
-        Type::List(_) => quote!(__m::Argument::Bytes(&__m::pack(&#name))),
+        Type::List(_) | Type::Map(_) => {
+            quote!(__m::Argument::Bytes(&__m::Collection::pack(&#name)))
+        }
         _ => unreachable!("the parser rejects other arguments"),
     });
     std::iter::once(quote!(__m::Argument::Object(#id)))
@@ -1157,6 +1161,10 @@ fn rust_type(ty: &Type) -> TokenStream {
         Type::List(inner) => {
             let inner = rust_type(inner);
             quote!(::std::vec::Vec<#inner>)
+        }
+        Type::Map(inner) => {
+            let inner = rust_type(inner);
+            quote!(::std::collections::BTreeMap<::std::string::String, #inner>)
         }
         Type::Data(name) => quote!(#name),
     }

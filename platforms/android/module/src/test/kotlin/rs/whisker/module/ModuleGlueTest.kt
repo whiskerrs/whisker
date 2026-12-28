@@ -233,7 +233,8 @@ class ModuleGlueTest {
                 when (member) {
                     1 -> calls += "src ${arguments.text()}"
                     3 -> calls += "seek ${arguments.number()}"
-                    4 -> calls += "sizes ${arguments.packedList { it.optional { it.f32() } }}"
+                    4 -> calls += "sizes ${arguments.packed().list { it.optional { it.f32() } }} " +
+                        arguments.packed().map { it.bool() }
                     6 -> {
                         val bytes = List(2) { arguments.bytes() }
                         calls += "bytes ${bytes.map { all -> List(all.remaining()) { all.get() } }} ${arguments.text()}"
@@ -285,10 +286,13 @@ class ModuleGlueTest {
         record(9, 6 or Int.MIN_VALUE) { putInt(2).put(-1).put(7).putInt(0).putInt(text.size).put(text) }
         apply()
         assertEquals("bytes [[-1, 7], []] é", calls.last())
-        record(9, 4 or Int.MIN_VALUE) { putInt(10).putInt(2).put(1).putFloat(0.5f).put(0) }
+        record(9, 4 or Int.MIN_VALUE) {
+            putInt(10).putInt(2).put(1).putFloat(0.5f).put(0)
+            putInt(15).putInt(2).putInt(text.size).put(text).put(1).putInt(0).put(0)
+        }
         record(9, 3 or Int.MIN_VALUE) { putDouble(2.0) }
         apply()
-        assertEquals(listOf("sizes [0.5, null]", "seek 2.0"), calls.takeLast(2))
+        assertEquals(listOf("sizes [0.5, null] {é=true, =false}", "seek 2.0"), calls.takeLast(2))
         assertEquals(List(2) { "${id(60, 1)} 1 7" }, sent)
 
         for (call in 1L..2L) record(9, 5 or Int.MIN_VALUE) { putLong(call) }

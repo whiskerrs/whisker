@@ -232,9 +232,7 @@ extern "C" fn glue(
 }
 
 async fn load() {
-    let Slow(id) =
-        module_object::create::<Slow>(|_, _| Ok(Default::default()), |_, _| unreachable!())
-            .unwrap();
+    let Slow(id) = module_object::create::<Slow>(|_| Ok(None)).unwrap();
     SLOW.set(id.number());
     let arguments = &mut [Argument::Object(id), Argument::Call(0)];
     let answer = module_object::wait::<(), bool>(id, LOAD, arguments, |()| unreachable!()).await;

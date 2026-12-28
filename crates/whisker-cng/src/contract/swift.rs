@@ -102,6 +102,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("{from}text()"),
         Type::Option(inner) => format!("{from}optional {{ {} }}", read_value("$0.", inner)),
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("$0.", inner)),
+        Type::Map(inner) => format!("{from}map {{ {} }}", read_value("$0.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
         Type::Bytes => unreachable!("packed values own their bytes"),
         Type::Unit => String::new(),
@@ -120,7 +121,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Option(inner) => {
             format!("optional({value}) {{ $0.{} }}", write_value("$1", inner))
         }
-        Type::List(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -237,8 +238,8 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
                 Type::I32 | Type::I64 => "arguments.integer()".into(),
                 Type::F32 | Type::F64 => "arguments.number()".into(),
                 Type::Data(_) => "arguments.position()".into(),
-                Type::List(item) => {
-                    format!("arguments.packedList {{ {} }}", read_value("$0.", item))
+                Type::List(_) | Type::Map(_) => {
+                    format!("arguments.packed {{ {} }}", read_value("$0.", ty))
                 }
                 Type::Bytes => "arguments.bytes()".into(),
                 _ => "arguments.text()".into(),
@@ -384,12 +385,8 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
             Type::I32 | Type::I64 => format!("call.integer({})", index + 1),
             Type::F32 | Type::F64 => format!("call.number({})", index + 1),
             Type::Data(_) => format!("call.position({})", index + 1),
-            Type::List(inner) => {
-                format!(
-                    "call.list({}) {{ {} }}",
-                    index + 1,
-                    read_value("$0.", inner)
-                )
+            Type::List(_) | Type::Map(_) => {
+                format!("call.packed({}) {{ {} }}", index + 1, read_value("$0.", ty))
             }
             Type::Bytes => format!("call.bytes({})", index + 1),
             _ => format!("call.text({})", index + 1),
@@ -408,6 +405,7 @@ fn swift_type(ty: &Type) -> String {
         Type::Bytes => "UnsafeRawBufferPointer".into(),
         Type::Option(inner) => format!("{}?", swift_type(inner)),
         Type::List(inner) => format!("[{}]", swift_type(inner)),
+        Type::Map(inner) => format!("[String: {}]", swift_type(inner)),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -486,11 +484,11 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let glue = render(&clip(), "whisker-clip", "WhiskerClip").unwrap();
         for expected in [
-            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
+            "protocol ClipMethods: ModuleViewMethods {\n    init(context: ViewContext)\n    func setSrc(_ src: String)\n    func setFit(_ fit: Fit)\n    func play()\n    func seek(_ to: Float, _ frame: Int32, _ `in`: Bool)\n    @MainActor func capture(_ at: Float, _ name: String) async throws -> Fit?\n    func mark(_ marks: [Mark], _ sizes: [Float?])\n    func setPoster(_ poster: UnsafeRawBufferPointer)\n    func setFits(_ fits: [String: Fit?])\n}\n\nclass ClipBase: ModuleView {\n    final func ended(_ at: Double) {\n",
             "    ModuleGlue.registerView(\"whisker-clip:Clip\", check: 0x",
             "        let host: ClipSpec.Type = Clip.self\n        return host.init(context: context)\n    } run: { view, member, arguments in\n        let target = unsafeDowncast(view, to: Clip.self) as any ClipMethods\n",
             "            let a1: String = arguments.text()\n            ModuleGlue.start(view, arguments.integer()) { _ in\n                let value = try await target.capture(a0, a1)\n",
-            "        case 8: target.mark(arguments.packedList { $0.readMark() }, arguments.packedList { $0.optional { $0.f32() } })\n        case 9: target.setPoster(arguments.bytes())\n",
+            "        case 8: target.mark(arguments.packed { $0.list { $0.readMark() } }, arguments.packed { $0.list { $0.optional { $0.f32() } } })\n        case 9: target.setPoster(arguments.bytes())\n        case 10: target.setFits(arguments.packed { $0.map { $0.optional { $0.readFit() } } })\n",
             "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
         ] {
@@ -504,13 +502,13 @@ mod tests {
         for expected in [
             "struct Author: Equatable {\n    var `class`: String\n    var known: Bool?\n}",
             "        optional(value.known) { $0.bool($1) }\n",
-            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func width() throws -> Float?\n    @MainActor func next() async throws -> Note?\n    @MainActor func tag(_ tags: [String], _ orders: [Order]) async throws\n    func attach(_ name: String, _ bytes: UnsafeRawBufferPointer) throws -> Bool\n    func close()\n",
+            "    init(context: ModuleContext, folder: String, `in`: Bool) throws\n    func stop()\n    func isOpen() throws -> Bool\n    func lastTitle() throws -> String?\n    func firstNote(_ findAll: String) throws -> Note\n    func sort(_ order: Order)\n    func order() throws -> Order\n    @MainActor func find(_ signal: String, _ order: Order) async throws -> Note\n    @MainActor func sync() async throws\n    func seek(_ to: Int64, _ by: Float) throws -> Int32\n    @MainActor func length(_ line: Int32) async throws -> Double\n    func width() throws -> Float?\n    @MainActor func next() async throws -> Note?\n    @MainActor func tag(_ tags: [String], _ orders: [String: Order]) async throws\n    func attach(_ name: String, _ bytes: UnsafeRawBufferPointer) throws -> Bool\n    func close()\n",
             "            let value = try (call.object(Notes.self) as any NotesMethods).width()\n            var writer = ModuleWriter()\n            writer.optional(value) { $0.f32($1) }\n            call.answer(writer)\n",
             "                writer.optional(value) { $0.put($1) }\n                return .data(writer)\n",
             "class NotesBase: ModuleObject {\n    final func onChange(_ note: Note?, _ by: Order) {\n        ModuleGlue.notify(self, 0) {\n            $0.optional(note) { $0.put($1) }\n            $0.put(by)\n        }\n    }\n",
             "    final func onEnd() {\n        ModuleGlue.notify(self, 2) { _ in }\n    }\n}\n",
             ".seek(call.integer(1), call.number(2)))",
-            "            let a0: [String] = call.list(1) { $0.text() }\n            let a1: [Order] = call.list(2) { $0.readOrder() }\n            call.start(Notes.self, 3) {\n",
+            "            let a0: [String] = call.packed(1) { $0.list { $0.text() } }\n            let a1: [String: Order] = call.packed(2) { $0.map { $0.readOrder() } }\n            call.start(Notes.self, 3) {\n",
             "return .number(Double(try await ($0 as any NotesMethods).length(a0)))",
             ".attach(call.text(1), call.bytes(2)))",
             "enum Order: UInt32 {\n    case newest, title\n}",

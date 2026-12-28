@@ -232,9 +232,9 @@ public struct ModuleCall {
         return UnsafeRawBufferPointer(start: bytes.ptr, count: bytes.len)
     }
 
-    public func list<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> [T] {
+    public func packed<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> T {
         var reader = ModuleReader(bytes: bytes(index))
-        return reader.list(read)
+        return read(&reader)
     }
 
     public func attach(_ created: ModuleObject) {
@@ -405,10 +405,21 @@ public struct ModuleReader {
         return items
     }
 
-    /// A list in a frame, where the length in bytes comes first.
-    public mutating func packedList<T>(_ item: (inout ModuleReader) -> T) -> [T] {
+    public mutating func map<T>(_ value: (inout ModuleReader) -> T) -> [String: T] {
+        let count = Int(read() as UInt32)
+        var items: [String: T] = [:]
+        items.reserveCapacity(count)
+        for _ in 0..<count {
+            let key = text()
+            items.updateValue(value(&self), forKey: key)
+        }
+        return items
+    }
+
+    /// A collection in a frame, where the length in bytes comes first.
+    public mutating func packed<T>(_ read: (inout ModuleReader) -> T) -> T {
         offset += 4
-        return list(item)
+        return read(&self)
     }
 }
 

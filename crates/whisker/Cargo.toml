@@ -64,6 +64,10 @@ name = "host_async"
 required-features = ["test-util"]
 
 [[test]]
+name = "module_new_arguments"
+required-features = ["test-util"]
+
+[[test]]
 name = "module_contract"
 required-features = ["test-util"]
 

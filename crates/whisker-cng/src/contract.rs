@@ -47,7 +47,7 @@ impl Object {
 }
 
 impl Contract {
-    /// The data that a `Vec` argument contains, which the Host has to read.
+    /// The data that a `Vec` or `BTreeMap` argument contains, which the Host has to read.
     fn read_data(&self) -> impl Iterator<Item = &Data> {
         let methods = self.objects.iter().map(|object| &object.methods);
         let methods =
@@ -55,12 +55,12 @@ impl Contract {
         let mut waiting: Vec<&Type> = methods
             .flat_map(|method| &method.arguments)
             .map(|(_, ty)| ty)
-            .filter(|ty| matches!(ty, Type::List(_)))
+            .filter(|ty| matches!(ty, Type::List(_) | Type::Map(_)))
             .collect();
         let mut names = std::collections::BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             match ty {
-                Type::List(inner) | Type::Option(inner) => waiting.push(inner),
+                Type::List(inner) | Type::Map(inner) | Type::Option(inner) => waiting.push(inner),
                 Type::Data(name) if names.insert(name.unraw().to_string()) => {
                     let data = self
                         .data
@@ -494,7 +494,7 @@ mod tests {
             async fn length(&self, line: i32) -> Result<f64, ModuleError>;
             fn width(&self) -> Result<Option<f32>, ModuleError>;
             async fn next(&self) -> Result<Option<Note>, ModuleError>;
-            async fn tag(&self, tags: Vec<String>, orders: Vec<Order>) -> Result<(), ModuleError>;
+            async fn tag(&self, tags: Vec<String>, orders: BTreeMap<String, Order>) -> Result<(), ModuleError>;
             fn attach(&self, name: &str, bytes: &[u8]) -> Result<bool, ModuleError>;
         }
         #[whisker::handlers] impl Notes {
@@ -518,6 +518,7 @@ mod tests {
                 async fn capture(&self, at: f32, name: &str) -> Result<Option<Fit>, ModuleError>;
                 fn mark(&self, marks: Vec<Mark>, sizes: Vec<Option<f32>>);
                 #[prop] fn set_poster(&self, poster: &[u8]);
+                #[prop(default = BTreeMap::new())] fn set_fits(&self, fits: BTreeMap<String, Option<Fit>>);
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }

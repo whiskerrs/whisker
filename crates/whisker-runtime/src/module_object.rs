@@ -252,7 +252,7 @@ pub enum Argument<'a> {
     Number(f64),
     Case(u32),
     Text(&'a str),
-    /// What [`pack`] made of a `Vec`.
+    /// What [`Collection::pack`] made of a `Vec` or `BTreeMap`.
     Bytes(&'a [u8]),
     /// A `&[u8]`, which the Host reads without a copy and only during the call.
     Borrowed(&'a [u8]),
@@ -457,11 +457,18 @@ fn native_class<T: Object>(resolve: ResolveNative) -> Option<&'static dyn Native
     Some(class)
 }
 
-/// Creates an object that ends with the current Owner.
+/// What creates the Host's half of an object.
+#[doc(hidden)]
+pub enum Creator<'a, T: Object> {
+    Native(Id, &'a dyn NativeClass),
+    Rust(&'a dyn Any, ModuleContext<T>),
+}
+
+/// Creates an object that ends with the current Owner. `run` returns the object of a Rust
+/// implementation.
 #[doc(hidden)]
 pub fn create<T: Object + Module>(
-    arguments: impl FnOnce(Id, &dyn NativeClass) -> Result<Answer, ModuleError>,
-    rust: impl FnOnce(&dyn Any, ModuleContext<T>) -> Result<Rc<dyn Any>, ModuleError>,
+    run: impl FnOnce(Creator<'_, T>) -> Result<Option<Rc<dyn Any>>, ModuleError>,
 ) -> Result<T, ModuleError> {
     assert!(
         crate::runtime_dispatcher().is_some(),
@@ -502,15 +509,16 @@ pub fn create<T: Object + Module>(
         || {
             Ok(match implementation {
                 Implementation::Native(class) => {
-                    arguments(id, class)?;
+                    run(Creator::Native(id, class))?;
                     Target::Native(class)
                 }
-                Implementation::Rust(constructor) => Target::Rust(rust(
-                    &*constructor,
-                    ModuleContext {
+                Implementation::Rust(constructor) => {
+                    let context = ModuleContext {
                         handlers: Handlers::of(id),
-                    },
-                )?),
+                    };
+                    let created = run(Creator::Rust(&*constructor, context))?;
+                    Target::Rust(created.expect("a Rust implementation is an object"))
+                }
             })
         },
     )?;
@@ -1371,6 +1379,10 @@ impl<T: Shape> Shape for Vec<T> {
     const CHECK: u64 = hash_number(hash_text(HASH_START, "Vec"), T::CHECK);
 }
 
+impl<T: Shape> Shape for BTreeMap<String, T> {
+    const CHECK: u64 = hash_number(hash_text(HASH_START, "BTreeMap"), T::CHECK);
+}
+
 impl Field for bool {
     fn read(reader: &mut Reader<'_>) -> Self {
         reader.flag()
@@ -1502,15 +1514,46 @@ fn write_length(length: usize, bytes: &mut Vec<u8>) {
     bytes.extend(length.to_le_bytes());
 }
 
-/// The items of a `Vec` after their number.
+/// A collection, which crosses the boundary as one packed buffer that starts with its length.
 #[doc(hidden)]
-pub fn pack<T: Field>(items: &[T]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    write_length(items.len(), &mut bytes);
-    for item in items {
-        item.write(&mut bytes);
+pub trait Collection {
+    fn pack(&self) -> Vec<u8>;
+    fn unpack(bytes: &[u8]) -> Self;
+}
+
+impl<T: Field> Collection for Vec<T> {
+    fn pack(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_length(self.len(), &mut bytes);
+        for item in self {
+            item.write(&mut bytes);
+        }
+        bytes
     }
-    bytes
+
+    fn unpack(bytes: &[u8]) -> Self {
+        let mut reader = Reader(bytes);
+        (0..reader.length()).map(|_| T::read(&mut reader)).collect()
+    }
+}
+
+impl<T: Field> Collection for BTreeMap<String, T> {
+    fn pack(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_length(self.len(), &mut bytes);
+        for (key, value) in self {
+            key.write(&mut bytes);
+            value.write(&mut bytes);
+        }
+        bytes
+    }
+
+    fn unpack(bytes: &[u8]) -> Self {
+        let mut reader = Reader(bytes);
+        (0..reader.length())
+            .map(|_| (String::read(&mut reader), T::read(&mut reader)))
+            .collect()
+    }
 }
 
 #[doc(hidden)]
@@ -1595,11 +1638,18 @@ mod tests {
 
     #[test]
     fn a_vec_is_packed_like_the_fields_of_data() {
-        let packed = pack(&[Some(String::from("é")), None]);
+        let packed = vec![Some(String::from("é")), None].pack();
         assert_eq!(packed, [2, 0, 0, 0, 1, 2, 0, 0, 0, 0xC3, 0xA9, 0]);
-        assert_eq!(pack(&[-2_i32]), [1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF]);
-        assert_eq!(pack(&[0.5_f32]), [1, 0, 0, 0, 0, 0, 0, 0x3F]);
-        assert_eq!(pack::<bool>(&[]), [0; 4]);
+        assert_eq!(vec![-2_i32].pack(), [1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(vec![0.5_f32].pack(), [1, 0, 0, 0, 0, 0, 0, 0x3F]);
+        let map = BTreeMap::from([(String::from("b"), true), (String::from("a"), false)]);
+        let packed = map.pack();
+        assert_eq!(
+            packed,
+            [2, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 1, 0, 0, 0, b'b', 1]
+        );
+        assert_eq!(BTreeMap::unpack(&packed), map);
+        assert_eq!(Vec::<bool>::new().pack(), [0; 4]);
     }
 
     #[test]

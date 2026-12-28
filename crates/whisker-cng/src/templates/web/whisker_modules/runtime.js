@@ -147,10 +147,8 @@ class Call {
     return new Uint8Array(memory.buffer, this.position(index), length);
   }
 
-  list(index, read) {
-    const start = this.position(index);
-    const reader = new Reader(start);
-    return reader.list(() => read(reader));
+  packed(index, read) {
+    return read(new Reader(this.position(index)));
   }
 
   attach(created) {
@@ -258,6 +256,10 @@ class Reader {
 
   list(read) {
     return Array.from({ length: this.position() }, read);
+  }
+
+  map(read) {
+    return new Map(this.list(() => [this.text(), read()]));
   }
 }
 

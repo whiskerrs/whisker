@@ -1,6 +1,7 @@
 //! `async` methods of a Rust Host when the platform runs their bodies.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
@@ -59,7 +60,7 @@ impl NotesSpec for FakeNotes {
         unimplemented!()
     }
 
-    fn tag(&self, _: Vec<String>, _: Vec<Note>, _: Vec<Option<f32>>) {}
+    fn tag(&self, _: Vec<String>, _: Vec<Note>, _: BTreeMap<String, Option<f32>>) {}
 
     fn width(&self) -> Result<Option<f64>, ModuleError> {
         unreachable!()

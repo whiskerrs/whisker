@@ -219,6 +219,7 @@ fn read_value(module: &str, ty: &Type) -> String {
             format!("reader.optional(() => {})", read_value(module, inner))
         }
         Type::List(inner) => format!("reader.list(() => {})", read_value(module, inner)),
+        Type::Map(inner) => format!("reader.map(() => {})", read_value(module, inner)),
         Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
         Type::Bytes => unreachable!("packed values own their bytes"),
         Type::Unit => String::new(),
@@ -389,7 +390,7 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
         ),
-        Type::List(_) | Type::Bytes => unreachable!("only an argument contains it"),
+        Type::List(_) | Type::Map(_) | Type::Bytes => unreachable!("only an argument contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -403,9 +404,9 @@ fn passed(method: &Method) -> impl Iterator<Item = String> {
         Type::I64 => format!("call.i64({index})"),
         Type::F32 | Type::F64 => format!("call.f64({index})"),
         Type::Data(name) => format!("$w.$cases{}[call.position({index})]", name.unraw()),
-        Type::List(inner) => format!(
-            "call.list({index}, (reader) => {})",
-            read_value("$w.", inner)
+        Type::List(_) | Type::Map(_) => format!(
+            "call.packed({index}, (reader) => {})",
+            read_value("$w.", ty)
         ),
         Type::Bytes => format!("call.bytes({index})"),
         _ => format!("call.text({index})"),
@@ -489,6 +490,7 @@ fn type_from(module: &str, ty: &Type) -> String {
             format!("({})[]", type_from(module, inner))
         }
         Type::List(inner) => format!("{}[]", type_from(module, inner)),
+        Type::Map(inner) => format!("Map<string, {}>", type_from(module, inner)),
         Type::Data(data) => format!("{module}{}", data.unraw()),
     }
 }
@@ -534,7 +536,7 @@ mod tests {
             ),
             (
                 "glue.js",
-                "      target.mark(call.list(1, (reader) => $w.$readMark(reader)), call.list(2, (reader) => reader.optional(() => reader.f32())));\n      return;\n    case 9:\n      target.setPoster(call.bytes(1));\n",
+                "      target.mark(call.packed(1, (reader) => reader.list(() => $w.$readMark(reader))), call.packed(2, (reader) => reader.list(() => reader.optional(() => reader.f32()))));\n      return;\n    case 9:\n      target.setPoster(call.bytes(1));\n",
             ),
             (
                 "whisker.js",
@@ -575,7 +577,7 @@ mod tests {
             ),
             (
                 "whisker.d.ts",
-                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract tag(tags: string[], orders: Order[], signal: AbortSignal): Promise<void>;\n  abstract attach(name: string, bytes: Uint8Array): boolean;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
+                "  abstract seek(to: bigint, by: number): number;\n  abstract length(line: number, signal: AbortSignal): Promise<number>;\n  abstract width(): number | undefined;\n  abstract next(signal: AbortSignal): Promise<Note | undefined>;\n  abstract tag(tags: string[], orders: Map<string, Order>, signal: AbortSignal): Promise<void>;\n  abstract attach(name: string, bytes: Uint8Array): boolean;\n  abstract close(): void;\n  protected end(): void;\n  protected onChange(note: Note | undefined, by: Order): void;\n  protected onMoved(writer: number, in_: bigint): void;\n  protected onEnd(): void;\n}",
             ),
             (
                 "whisker.js",
