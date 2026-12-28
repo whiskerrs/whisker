@@ -664,7 +664,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
             .arguments
             .iter()
             .map(|(name, ty)| match ty {
-                Type::Str => to_value(ty, quote!(#name)),
+                Type::Str | Type::Bytes => to_value(ty, quote!(#name)),
                 _ => to_value(ty, quote!(&#name)),
             })
             .collect();
@@ -706,6 +706,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
             let (_, ty) = &method.arguments[0];
             let stored = match ty {
                 Type::Str => quote!(::std::string::String),
+                Type::Bytes => quote!(::std::vec::Vec<u8>),
                 ty => rust_type(ty),
             };
             Some((number, method, prop, ty, stored))
@@ -778,6 +779,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
                 Type::I32 | Type::I64 => quote!(arguments.integer(#index) as #ty_name),
                 Type::F32 | Type::F64 => quote!(arguments.number(#index) as #ty_name),
                 Type::Str => quote!(arguments.text(#index)),
+                Type::Bytes => quote!(arguments.bytes(#index)),
                 Type::Data(_) => quote!(arguments.case(#index)),
                 Type::List(_) => quote!(arguments.list(#index)),
                 _ => unreachable!("the parser rejects other arguments"),
@@ -939,6 +941,7 @@ fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
     match ty {
         Type::Data(_) => quote!(::whisker::__module::case_value(#value)),
         Type::List(_) => quote!(::whisker::__module::list_value(#value)),
+        Type::Bytes => quote!(<[u8] as ::whisker::__module::Passed>::to_value(#value)),
         _ => quote!(::whisker::__module::Passed::to_value(#value)),
     }
 }
@@ -1011,6 +1014,7 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::I32 | Type::I64 => quote!(__m::Argument::Integer(::std::convert::Into::into(#name))),
         Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
+        Type::Bytes => quote!(__m::Argument::Borrowed(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
         Type::List(_) => quote!(__m::Argument::Bytes(&__m::pack(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
@@ -1029,6 +1033,7 @@ fn rust_type(ty: &Type) -> TokenStream {
         Type::F32 => quote!(f32),
         Type::F64 => quote!(f64),
         Type::Str => quote!(&str),
+        Type::Bytes => quote!(&[u8]),
         Type::String => quote!(::std::string::String),
         Type::Option(inner) => {
             let inner = rust_type(inner);
@@ -1052,6 +1057,7 @@ fn check_value(parts: &[Part]) -> TokenStream {
             Part::Type(ty) => {
                 let ty = match ty {
                     Type::Str => quote!(str),
+                    Type::Bytes => quote!([u8]),
                     ty => rust_type(ty),
                 };
                 quote!(#module::hash_number(#hash, <#ty as #module::Shape>::CHECK))

@@ -5,9 +5,9 @@ use std::sync::OnceLock;
 
 use whisker_driver_sys::{
     CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_NONE, MODULE_ANSWER_UTF8,
-    MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_BYTES, MODULE_ARGUMENT_NUMBER,
-    MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MobileModuleAnswer, MobileModuleArgument,
-    MobileModuleClass, ResolveModuleCallback, WhiskerStringRef,
+    MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_BORROWED, MODULE_ARGUMENT_BYTES,
+    MODULE_ARGUMENT_NUMBER, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MobileModuleAnswer,
+    MobileModuleArgument, MobileModuleClass, ResolveModuleCallback, WhiskerStringRef,
 };
 use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
 
@@ -178,8 +178,11 @@ fn encode(argument: &Argument<'_>) -> MobileModuleArgument {
             },
             ..EMPTY
         },
-        Argument::Bytes(value) => MobileModuleArgument {
-            kind: MODULE_ARGUMENT_BYTES,
+        Argument::Bytes(value) | Argument::Borrowed(value) => MobileModuleArgument {
+            kind: match argument {
+                Argument::Bytes(_) => MODULE_ARGUMENT_BYTES,
+                _ => MODULE_ARGUMENT_BORROWED,
+            },
             text: WhiskerStringRef {
                 ptr: value.as_ptr().cast(),
                 len: value.len(),

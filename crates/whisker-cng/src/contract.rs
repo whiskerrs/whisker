@@ -495,6 +495,7 @@ mod tests {
             fn width(&self) -> Result<Option<f32>, ModuleError>;
             async fn next(&self) -> Result<Option<Note>, ModuleError>;
             async fn tag(&self, tags: Vec<String>, orders: Vec<Order>) -> Result<(), ModuleError>;
+            fn attach(&self, name: &str, bytes: &[u8]) -> Result<bool, ModuleError>;
         }
         #[whisker::handlers] impl Notes {
             fn on_change(&self, note: Option<Note>, by: Order) {}
@@ -516,6 +517,7 @@ mod tests {
                 fn seek(&self, to: f32, frame: i32, r#in: bool);
                 async fn capture(&self, at: f32, name: &str) -> Result<Option<Fit>, ModuleError>;
                 fn mark(&self, marks: Vec<Mark>, sizes: Vec<Option<f32>>);
+                #[prop] fn set_poster(&self, poster: &[u8]);
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }

@@ -69,7 +69,7 @@ public object ModuleGlue {
 
     /** Applies the `OP_VIEWS` of a frame, whose format `mobile.rs` describes. */
     @JvmStatic
-    public fun applyViews(frame: ByteArray, nodes: ViewNodes): Unit = orCrash {
+    public fun applyViews(frame: ByteBuffer, nodes: ViewNodes): Unit = orCrash {
         val reader = ModuleReader(frame)
         val changed = ArrayList<ModuleView>()
         var hasAppliedProps = false
@@ -287,8 +287,11 @@ public object ModuleGlue {
 }
 
 /** Reads what Rust packed. Used by generated code. */
-public class ModuleReader(private val bytes: ByteArray) {
-    private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+public class ModuleReader internal constructor(bytes: ByteBuffer) {
+    public constructor(bytes: ByteArray) : this(ByteBuffer.wrap(bytes))
+
+    private val buffer = bytes.order(ByteOrder.LITTLE_ENDIAN)
+    private var scratch = ByteArray(64)
 
     internal var offset: Int
         get() = buffer.position()
@@ -311,14 +314,31 @@ public class ModuleReader(private val bytes: ByteArray) {
 
     public fun text(): String {
         val length = position()
-        val start = offset
-        offset = start + length
-        return String(bytes, start, length, Charsets.UTF_8)
+        if (length > scratch.size) scratch = ByteArray(length)
+        buffer.get(scratch, 0, length)
+        return String(scratch, 0, length, Charsets.UTF_8)
+    }
+
+    /** The memory of the frame itself, which is only valid during the call. */
+    public fun bytes(): ByteBuffer {
+        val end = position().let { offset + it }
+        val all = buffer.limit()
+        buffer.limit(end)
+        val taken = buffer.slice().asReadOnlyBuffer()
+        buffer.limit(all)
+        offset = end
+        return taken
     }
 
     public inline fun <T : Any> optional(read: (ModuleReader) -> T): T? = if (bool()) read(this) else null
 
     public inline fun <T> list(read: (ModuleReader) -> T): List<T> = List(position()) { read(this) }
+
+    /** A list in a frame, where the length in bytes comes first. */
+    public inline fun <T> packedList(read: (ModuleReader) -> T): List<T> {
+        position()
+        return list(read)
+    }
 }
 
 /** Packs values for Rust. Used by generated code. */

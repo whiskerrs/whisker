@@ -41,6 +41,7 @@ pub trait NotesSpec {
     fn width(&self) -> Result<Option<f64>, ModuleError>;
     fn last(&self) -> Result<Option<Note>, ModuleError>;
     fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: Vec<Option<f32>>);
+    fn attach(&self, name: &str, bytes: &[u8]) -> Result<i64, ModuleError>;
     async fn load(&self, name: &str, order: Order, format: Format) -> Result<Note, ModuleError>;
 }
 

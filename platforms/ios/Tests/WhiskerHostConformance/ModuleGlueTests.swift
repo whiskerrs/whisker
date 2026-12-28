@@ -232,9 +232,12 @@ final class ModuleGlueTests: XCTestCase {
             case 1: Clip.calls.append("src \(arguments.text())")
             case 3: Clip.calls.append("seek \(arguments.number() as Double)")
             case 4:
-                let sizes = arguments.list { $0.optional { $0.f32() } }
-                let marks = arguments.list { ($0.text(), $0.i32(), $0.integer() as Int64, $0.bool()) }
+                let sizes = arguments.packedList { $0.optional { $0.f32() } }
+                let marks = arguments.packedList { ($0.text(), $0.i32(), $0.integer() as Int64, $0.bool()) }
                 Clip.calls.append("\(sizes.map { $0 ?? -1 }) \(marks)")
+            case 6:
+                let (first, second) = (arguments.bytes(), arguments.bytes())
+                Clip.calls.append("bytes \(Array(first)) \(second.count) \(first[0]) \(arguments.text())")
             default:
                 ModuleGlue.start(view, arguments.integer()) { _ in
                     Clip.calls.append("started")
@@ -286,7 +289,12 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(Clip.calls, ["src é", "applied", "seek 1.5"])
         let sizes = bytes(UInt32(2)) + [1] + bytes(Float(0.5)) + [0]
         let marks = bytes(UInt32(1)) + text + bytes(Int32(-3)) + bytes(Int64(-1)) + [1]
-        record(9, 4 | operation, sizes + marks)
+        let pixels = bytes(UInt32(2)) + [255, 7] + bytes(UInt32(0)) + text
+        record(9, 6 | operation, pixels)
+        apply()
+        XCTAssertEqual(Clip.calls.last, "bytes [255, 7] 0 255 é")
+        let packed = [sizes, marks].map { bytes(UInt32($0.count)) + $0 }
+        record(9, 4 | operation, packed[0] + packed[1])
         record(9, 3 | operation, bytes(2.0))
         apply()
         XCTAssertEqual(Clip.calls.suffix(2), ["[0.5, -1.0] [(\"é\", -3, -1, true)]", "seek 2.0"])

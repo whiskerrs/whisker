@@ -216,7 +216,9 @@ fn encode(argument: &Argument<'_>) -> Words {
         Argument::Number(value) => words(value.to_bits() as i64),
         Argument::Case(position) => [*position, 0],
         Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
-        Argument::Bytes(bytes) => [bytes.as_ptr() as u32, bytes.len() as u32],
+        Argument::Bytes(bytes) | Argument::Borrowed(bytes) => {
+            [bytes.as_ptr() as u32, bytes.len() as u32]
+        }
     }
 }
 

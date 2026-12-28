@@ -47,6 +47,7 @@ async fn load() {
           else if (member === 4) events.push(JSON.stringify(call.list(1, (reader) => [
             reader.text(), reader.i32(), reader.optional(() => reader.f32()) ?? null, reader.i64() + '', reader.f64(), reader.bool(),
           ])));
+          else if (member === 6) events.push(`bytes ${{call.bytes(1)}} ${{call.bytes(2).length}}`);
           else call.start(1, 'capture', [], (value) => value);
         }});
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
@@ -402,9 +403,16 @@ async fn views_receive_every_prop_before_the_operations() {
         vec![
             run(4, WhiskerValue::Bytes(packed)),
             run(4, WhiskerValue::Bytes(vec![0; 4])),
+            run(
+                6,
+                WhiskerValue::Array([vec![255, 7], Vec::new()].map(WhiskerValue::Bytes).to_vec()),
+            ),
         ],
     );
-    assert_eq!(events(), r#"[["é",-3,null,"-1",1.5,true]],[]"#);
+    assert_eq!(
+        events(),
+        r#"[["é",-3,null,"-1",1.5,true]],[],bytes 255,7 0"#
+    );
 
     let [first, second, third] = [1, 2, 3].map(|call| WhiskerValue::Int((1 << 32) + call));
     present(

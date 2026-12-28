@@ -293,7 +293,7 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
     jobjectArray name_batches = (*env)->NewObjectArray(env, operation_count, g_string_array_class, NULL);
     jobjectArray values = (*env)->NewObjectArray(env, operation_count, g_value_class, NULL);
     jlongArray result = (*env)->NewLongArray(env, 2);
-    jbyteArray views = NULL;
+    jobject views = NULL;
     jlong* metadata_values = malloc(
         (metadata_count > 0 ? (size_t)metadata_count : 1) * sizeof(jlong));
     bool ok = true;
@@ -607,9 +607,8 @@ static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMo
                 value = raw_to_value(env, op->payload); break;
             case WHISKER_OP_VIEWS: {
                 if (views != NULL || op->payload == NULL || op->payload_count > INT32_MAX) { ok = false; break; }
-                views = (*env)->NewByteArray(env, (jsize)op->payload_count);
+                views = (*env)->NewDirectByteBuffer(env, (void*)op->payload, (jlong)op->payload_count);
                 if (views == NULL) { ok = false; break; }
-                (*env)->SetByteArrayRegion(env, views, 0, (jsize)op->payload_count, op->payload);
                 break;
             }
         }
@@ -1255,7 +1254,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_begin_bootstrap,"beginBootstrapFromNative","()V")
     METHOD(g_register_element,"registerElementFromNative","(ILjava/lang/String;III[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;)V")
     METHOD(g_finish_bootstrap,"finishBootstrapFromNative","()Z")
-    METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[B[J)Z")
+    METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;Ljava/nio/ByteBuffer;[J)Z")
     METHOD(g_current_revision,"currentRevisionFromNative","()J")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")

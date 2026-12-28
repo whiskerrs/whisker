@@ -61,6 +61,7 @@ passed! {
     f64 => |value| WhiskerValue::Float(*value);
     str => |value| WhiskerValue::String(value.to_owned());
     String => |value| WhiskerValue::String(value.clone());
+    [u8] => |value| WhiskerValue::Bytes(value.to_vec());
 }
 
 #[doc(hidden)]
@@ -109,6 +110,13 @@ impl<'a> Arguments<'a> {
         match &self.0[index] {
             WhiskerValue::String(value) => value,
             _ => "",
+        }
+    }
+
+    pub fn bytes(&self, index: usize) -> &'a [u8] {
+        match &self.0[index] {
+            WhiskerValue::Bytes(value) => value,
+            _ => &[],
         }
     }
 

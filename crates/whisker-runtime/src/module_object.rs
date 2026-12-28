@@ -254,6 +254,8 @@ pub enum Argument<'a> {
     Text(&'a str),
     /// What [`pack`] made of a `Vec`.
     Bytes(&'a [u8]),
+    /// A `&[u8]`, which the Host reads without a copy and only during the call.
+    Borrowed(&'a [u8]),
     /// The number of an `async` call, which the Host gives back to [`finish`].
     Call(i64),
 }
@@ -1351,6 +1353,10 @@ impl Shape for f64 {
 
 impl Shape for str {
     const CHECK: u64 = hash_text(HASH_START, "str");
+}
+
+impl Shape for [u8] {
+    const CHECK: u64 = hash_text(HASH_START, "bytes");
 }
 
 impl Shape for String {

@@ -78,7 +78,7 @@ internal data class HostSceneOperation(
     val text: String?,
     val names: Array<String>?,
     val value: WhiskerValue?,
-    val views: ByteArray? = null,
+    val views: ByteBuffer? = null,
     var paragraph: WhiskerParagraph? = null,
 )
 

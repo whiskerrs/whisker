@@ -243,8 +243,10 @@ fn push_view_value(into: &mut Vec<u8>, value: &WhiskerValue) {
             into.extend((value.len() as u32).to_le_bytes());
             into.extend(value.as_bytes());
         }
-        // A packed `Vec`, which starts with the number of its items.
-        WhiskerValue::Bytes(value) => into.extend(value),
+        WhiskerValue::Bytes(value) => {
+            into.extend((value.len() as u32).to_le_bytes());
+            into.extend(value);
+        }
         WhiskerValue::Array(values) => {
             for value in values {
                 push_view_value(into, value);

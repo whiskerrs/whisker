@@ -111,8 +111,13 @@ class Call {
   }
 
   text(index) {
+    return decoder.decode(this.bytes(index));
+  }
+
+  /** Rust's own memory, which is only valid during the call. */
+  bytes(index) {
     const length = view.getUint32(this.at + index * 8 + 4, true);
-    return decoder.decode(new Uint8Array(memory.buffer, this.position(index), length));
+    return new Uint8Array(memory.buffer, this.position(index), length);
   }
 
   list(index, read) {
