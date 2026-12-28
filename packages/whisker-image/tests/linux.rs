@@ -126,6 +126,7 @@ fn an_image_is_loaded_with_its_headers_and_drawn_in_its_mode() {
                     let open = BTreeMap::from([("X-Key".to_owned(), "open".to_owned())]);
                     prefetch(vec![warm.clone()], open.clone());
                     sleep(Duration::from_millis(500)).await;
+                    assert_eq!(REQUESTS.lock().unwrap().last().unwrap(), "/warm.png");
                     src.set(warm);
                     headers.set(open);
                     wait_for_events(3).await;

@@ -421,7 +421,7 @@ class ImageModule : public whisker::Module {
  public:
   whisker::ModuleDefinition Definition() override {
     return whisker::ModuleDefinition()
-        .Name("Image")
+        .Name("whisker-image:Image")
         .AsyncFunction("prefetch",
                        [](const whisker::Arguments& args, whisker::Promise promise) {
                          auto urls = args.empty() ? nullptr : args[0].AsArray();
