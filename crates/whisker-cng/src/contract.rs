@@ -10,7 +10,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Data, DataKind, Handler, Handlers, Method, Methods, Type, camel_case, case_name,
+    self as syntax, Data, DataKind, Handler, Handlers, Measure, Method, Methods, Type, camel_case,
+    case_name,
 };
 
 mod kotlin;
@@ -46,8 +47,17 @@ impl Object {
     }
 }
 
+/// What a `#[measure]` takes before the space, in the order in which the runtime packs it.
+fn measured(measure: &Measure) -> impl Iterator<Item = &(Ident, Type)> {
+    measure.content.iter().chain(&measure.styles)
+}
+
 impl Contract {
-    /// The data that a `Vec` or `BTreeMap` argument contains, which the Host has to read.
+    fn is_measured(&self) -> bool {
+        self.objects.iter().any(|it| it.methods.measure.is_some())
+    }
+
+    /// The data inside packed arguments, which the Host has to read.
     fn read_data(&self) -> impl Iterator<Item = &Data> {
         let methods = self.objects.iter().map(|object| &object.methods);
         let methods =
@@ -57,6 +67,11 @@ impl Contract {
             .map(|(_, ty)| ty)
             .filter(|ty| matches!(ty, Type::List(_) | Type::Map(_)))
             .collect();
+        let measures = self
+            .objects
+            .iter()
+            .filter_map(|it| it.methods.measure.as_ref());
+        waiting.extend(measures.flat_map(measured).map(|(_, ty)| ty));
         let mut names = std::collections::BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             match ty {
@@ -204,9 +219,15 @@ impl Reader {
         Ok(())
     }
 
-    fn finish(self) -> Result<Option<Contract>> {
+    fn finish(mut self) -> Result<Option<Contract>> {
         if self.modules.is_empty() && self.views.is_empty() && self.methods.is_empty() {
             return Ok(None);
+        }
+        let types: Vec<_> = self.methods.iter().flat_map(Methods::style_types).collect();
+        for data in syntax::style_data() {
+            if types.contains(&&Type::Data(data.name.clone())) {
+                self.data.push(data);
+            }
         }
         let declared: Vec<Ident> = self.modules.iter().chain(&self.views).cloned().collect();
         let mut names = std::collections::BTreeSet::new();
@@ -376,7 +397,13 @@ fn ensure_distinct<'a>(
 
 impl Contract {
     fn ensure_host_names(&self) -> Result<()> {
+        let is_measured = self.is_measured();
         for data in &self.data {
+            ensure!(
+                !is_measured || !["MeasureSpace", "Size"].iter().any(|it| data.name == it),
+                "`{}` has the name of a type that `#[measure]` gives the Host",
+                data.name
+            );
             let what = format!("`{}`", data.name);
             match &data.kind {
                 DataKind::Struct(fields) => {
@@ -489,6 +516,15 @@ mod tests {
                 fn mark(&self, marks: Vec<Mark>, sizes: Vec<Option<f32>>);
                 #[prop] fn set_poster(&self, poster: &[u8]);
                 #[prop(default = BTreeMap::new())] fn set_fits(&self, fits: BTreeMap<String, Option<Fit>>);
+                #[prop(style)] fn set_color(&self, color: Color);
+                #[prop(style)] fn set_font_family(&self, family: Option<&str>);
+                #[prop(style)] fn set_line_height(&self, height: Option<f64>);
+                #[prop(style)] fn set_text_align(&self, align: TextAlign);
+                #[measure] fn measure(
+                    content: Mark, #[prop(style)] color: Color, #[prop(style)] font_weight: i32,
+                    #[prop(style)] font_style: FontStyle, #[prop(style)] line_height: Option<f64>,
+                    space: MeasureSpace,
+                ) -> Size;
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }
@@ -499,6 +535,23 @@ mod tests {
 
     pub(super) fn notes() -> Contract {
         read(&[("lib.rs", NOTES)]).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_measured_view_keeps_the_names_of_its_types() {
+        let read = |member: &str| {
+            let source = format!(
+                "#[whisker::view] struct Clip {{}}
+                 #[whisker::methods(Clip)] trait ClipSpec {{ {member} }}
+                 #[whisker::data] struct Size {{ width: f64 }}"
+            );
+            read(&[("lib.rs", &source)]).unwrap().unwrap()
+        };
+        assert!(read("").ensure_host_names().is_ok());
+        let error = read("#[measure] fn measure(space: MeasureSpace) -> Size;")
+            .ensure_host_names()
+            .unwrap_err();
+        assert!(error.to_string().contains("`Size` has the name"), "{error}");
     }
 
     #[test]

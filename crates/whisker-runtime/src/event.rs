@@ -417,6 +417,12 @@ pub struct Size {
     pub height: f64,
 }
 
+impl Size {
+    pub const fn new(width: f64, height: f64) -> Self {
+        Self { width, height }
+    }
+}
+
 // scroll_view events.
 
 /// `<scroll_view>` scroll events — `scroll`, `scrolltoupper`,

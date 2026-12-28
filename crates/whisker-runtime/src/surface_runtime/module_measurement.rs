@@ -85,7 +85,7 @@ impl BindingState {
     }
 }
 
-fn hash_value(value: &WhiskerValue, hash: &mut impl Hasher) {
+pub(super) fn hash_value(value: &WhiskerValue, hash: &mut impl Hasher) {
     std::mem::discriminant(value).hash(hash);
     match value {
         WhiskerValue::Null => {}

@@ -8,6 +8,9 @@ use whisker::__module::{
     set_native_resolver,
 };
 use whisker::WhiskerValue;
+use whisker_engine::whisker_protocol::AvailableSpace;
+
+use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize};
 
 #[wasm_bindgen]
 extern "C" {
@@ -62,6 +65,22 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = "closeView")]
     fn close_view(this: &Modules, view: &JsValue) -> Result<(), JsValue>;
 
+    /// `bytes` and what follows them is what the runtime packed. `NaN` is no limit.
+    #[wasm_bindgen(method, catch, js_name = "measureView")]
+    fn measure_view(
+        this: &Modules,
+        bytes: *const u8,
+        max_width: f64,
+    ) -> Result<MeasuredView, JsValue>;
+
+    type MeasuredView;
+
+    #[wasm_bindgen(method, getter)]
+    fn width(this: &MeasuredView) -> f64;
+
+    #[wasm_bindgen(method, getter)]
+    fn height(this: &MeasuredView) -> f64;
+
     #[wasm_bindgen(method)]
     fn describe(this: &Modules, error: &JsValue) -> String;
 }
@@ -109,6 +128,25 @@ fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
 }
 
 struct JsClass(i32);
+
+/// The size of a View that may not exist yet.
+pub(crate) fn measure(request: &WhiskerMeasureRequest) -> Option<WhiskerMeasuredSize> {
+    let WhiskerValue::Bytes(bytes) = &request.payload else {
+        return None;
+    };
+    let available = match request.available_space[0] {
+        AvailableSpace::Definite(width) => Some(width.max(0.0)),
+        AvailableSpace::MinContent => Some(0.0),
+        AvailableSpace::MaxContent => None,
+    };
+    let max_width = request.known_dimensions[0].or(available);
+    let max_width = max_width.map_or(f64::NAN, f64::from);
+    let size = or_stop(|modules| modules.measure_view(bytes.as_ptr(), max_width));
+    Some(WhiskerMeasuredSize::new(
+        size.width() as f32,
+        size.height() as f32,
+    ))
+}
 
 /// The object of one View on screen. Dropping it closes the object.
 pub(crate) struct JsView {

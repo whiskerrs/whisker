@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import rs.whisker.module.ModuleGlue
 
 /** Hand-written Android implementations matched to Rust registrations by name. */
 public object WhiskerBuiltInElements {
@@ -23,6 +24,7 @@ public object WhiskerBuiltInElements {
     @JvmStatic
     public fun moduleView(): WhiskerElementFactory = WhiskerElementFactory(
         name = MODULE_VIEW,
+        measurer = ModuleGlue::measure,
         makeView = ::View,
     )
 

@@ -12,6 +12,17 @@ public class ModuleContext(public val applicationContext: Context) {
         get() = WhiskerAppContext.shared.currentActivity
 }
 
+/** The space that layout has for the content of a View, in dp. */
+public class MeasureSpace(
+    /** `null` without a limit. `0.0` asks for the narrowest width the content can have. */
+    public val maxWidth: Double?,
+    /** The pixels of one dp. */
+    public val scaleFactor: Double,
+)
+
+/** In dp. */
+public data class Size(public val width: Double, public val height: Double)
+
 /** What a View's class receives when Whisker places it. */
 public class ViewContext(
     /** The Context of the screen, for creating Android views. */

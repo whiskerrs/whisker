@@ -30,7 +30,7 @@ impl Parse for ViewArguments {
         Err(syn::Error::new(
             setting.span(),
             match setting.to_string().as_str() {
-                "children" | "text_style" => format!("`{setting}` is not implemented yet"),
+                "children" => "`children` is not implemented yet".to_owned(),
                 _ => format!("a View has no setting `{setting}`"),
             },
         ))
@@ -196,14 +196,16 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
         const _: () = {
             use ::whisker::__view as __v;
 
-            impl __v::View for #name {
+            impl __v::Named for #name {
                 fn create() -> Self {
                     Self {
                         #(#created,)*
                         __link: __v::Link::create(),
                     }
                 }
+            }
 
+            impl __v::View for #name {
                 fn link(self) -> __v::Link {
                     self.__link
                 }
@@ -418,12 +420,12 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     let methods = contract::parse_methods(object, &item)?;
     let Some(new) = &methods.constructor else {
         let cargo_toml = cargo_toml();
-        return Ok(view_methods(
+        return view_methods(
             &methods,
             item,
             &linked_hosts(&cargo_toml)?,
             contract::has_windows_sources(&cargo_toml),
-        ));
+        );
     };
     let object = &methods.object;
     let trait_name = &methods.trait_name;
@@ -445,7 +447,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     });
     let linked = linked_function(linked);
 
-    let documentation = |method: &Method| documentation(&item, method);
+    let documentation = |method: &Method| documentation(&item, &method.name);
 
     let new_documentation = documentation(new);
     let new_arguments = parameters(new);
@@ -675,9 +677,9 @@ fn identity(methods: &Methods) -> TokenStream {
     }
 }
 
-fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
+fn documentation(item: &ItemTrait, name: &Ident) -> Vec<syn::Attribute> {
     let source = item.items.iter().find_map(|item| match item {
-        TraitItem::Fn(function) if function.sig.ident == method.name => Some(function),
+        TraitItem::Fn(function) if function.sig.ident == *name => Some(function),
         _ => None,
     });
     let attributes = source
@@ -685,7 +687,7 @@ fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
         .attrs
         .iter();
     attributes
-        .filter(|attribute| !attribute.path().is_ident("prop"))
+        .filter(|it| !it.path().is_ident("prop") && !contract::is_measure(it))
         .cloned()
         .collect()
 }
@@ -696,7 +698,14 @@ fn view_methods(
     mut item: ItemTrait,
     hosts: &[RustHost],
     has_cpp_view: bool,
-) -> TokenStream {
+) -> Result<TokenStream> {
+    let is_async = methods.methods.iter().find(|method| method.is_async);
+    if let Some(method) = is_async.filter(|_| has_cpp_view) {
+        return Err(syn::Error::new_spanned(
+            &method.name,
+            "a View in a crate with C++ for Windows cannot have an `async` operation",
+        ));
+    }
     let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
     let builder = builder_name(object);
@@ -708,15 +717,15 @@ fn view_methods(
         .numbered()
         .filter(|(_, method)| method.prop.is_none());
     let operations = operations.map(|(number, method)| {
-        let documentation = documentation(&item, method);
+        let documentation = documentation(&item, &method.name);
         let name = &method.name;
         let arguments = parameters(method);
         let values: Vec<_> = method
             .arguments
             .iter()
             .map(|(name, ty)| match ty {
-                Type::Str | Type::Bytes => to_value(ty, quote!(#name)),
-                _ => to_value(ty, quote!(&#name)),
+                Type::Str | Type::Bytes => sent_value(ty, quote!(#name), has_cpp_view),
+                _ => sent_value(ty, quote!(&#name), has_cpp_view),
             })
             .collect();
         if method.is_async {
@@ -753,7 +762,7 @@ fn view_methods(
     let props: Vec<_> = methods
         .numbered()
         .filter_map(|(number, method)| {
-            let prop = method.prop.as_ref()?;
+            let prop = method.prop.as_ref().filter(|prop| !prop.is_style)?;
             let (_, ty) = &method.arguments[0];
             let stored = match ty {
                 Type::Str => quote!(::std::string::String),
@@ -763,13 +772,27 @@ fn view_methods(
             Some((number, method, prop, ty, stored))
         })
         .collect();
-    let names: Vec<_> = props.iter().map(|(_, _, prop, ..)| &prop.name).collect();
-    let stored: Vec<_> = props.iter().map(|(.., stored)| stored).collect();
+    let measure = methods.measure.as_ref();
+    let content = measure
+        .and_then(|measure| measure.content.as_ref())
+        .map(|(name, ty)| (name, rust_type(ty)));
+    let content_name = content.iter().map(|(name, _)| *name);
+    let names: Vec<_> = props
+        .iter()
+        .map(|(_, _, prop, ..)| &prop.name)
+        .chain(content_name.clone())
+        .collect();
+    let stored: Vec<_> = props
+        .iter()
+        .map(|(.., stored)| stored)
+        .chain(content.iter().map(|(_, stored)| stored))
+        .collect();
 
     let required: Vec<_> = props
         .iter()
         .filter(|(_, _, prop, ..)| prop.default.is_none())
         .map(|(_, _, prop, ..)| &prop.name)
+        .chain(content_name)
         .collect();
     let states: Vec<_> = (0..required.len())
         .map(|index| quote::format_ident!("__S{index}"))
@@ -783,27 +806,33 @@ fn view_methods(
         .map(|name| format!("`{object}` needs `{}`", name.unraw()));
 
     let setters = props.iter().map(|(_, method, prop, _, stored)| {
-        let documentation = documentation(&item, method);
-        let name = &prop.name;
-        let position = required.iter().position(|required| *required == name);
-        let after = states.iter().enumerate().map(|(index, state)| {
-            if Some(index) == position {
-                quote!(__v::Present)
-            } else {
-                quote!(#state)
+        (documentation(&item, &method.name), &prop.name, stored)
+    });
+    let content_setter = measure.zip(content.as_ref());
+    let content_setter = content_setter
+        .map(|(measure, (name, stored))| (documentation(&item, &measure.name), *name, stored));
+    let setters = setters
+        .chain(content_setter)
+        .map(|(documentation, name, stored)| {
+            let position = required.iter().position(|required| *required == name);
+            let after = states.iter().enumerate().map(|(index, state)| {
+                if Some(index) == position {
+                    quote!(__v::Present)
+                } else {
+                    quote!(#state)
+                }
+            });
+            quote! {
+                #(#documentation)*
+                #visibility fn #name(
+                    mut self,
+                    value: impl ::std::convert::Into<::whisker::Signal<#stored>>,
+                ) -> #builder<(#(#after,)*)> {
+                    self.__props.#name = ::std::option::Option::Some(value.into());
+                    self.__with_state()
+                }
             }
         });
-        quote! {
-            #(#documentation)*
-            #visibility fn #name(
-                mut self,
-                value: impl ::std::convert::Into<::whisker::Signal<#stored>>,
-            ) -> #builder<(#(#after,)*)> {
-                self.__props.#name = ::std::option::Option::Some(value.into());
-                self.__with_state()
-            }
-        }
-    });
     let setters = quote!(#(#setters)*);
 
     let sent = props.iter().map(|(number, _, prop, ty, stored)| {
@@ -816,42 +845,72 @@ fn view_methods(
             },
             None => quote!(props.#name.expect("the type of the builder has it")),
         };
-        let mut to_value = to_value(ty, quote!(value));
-        if has_cpp_view && let Some(cpp) = to_cpp_value(ty) {
-            to_value = quote! {{
-                #[cfg(target_os = "windows")]
-                { #cpp }
-                #[cfg(not(target_os = "windows"))]
-                { #to_value }
-            }};
-        }
+        let to_value = sent_value(ty, quote!(value), has_cpp_view);
         quote!(placed.prop(#number, #value, |value| #to_value);)
     });
-    let sent = quote!(#(#sent)*);
+    let content_sent = content.iter().map(
+        |(name, _)| quote!(placed.content(props.#name.expect("the type of the builder has it"));),
+    );
+    let sent = quote!(#(#sent)* #(#content_sent)*);
 
-    let (cpp_props, cpp_element) = has_cpp_view
+    let (cpp_members, cpp_element) = has_cpp_view
         .then(|| {
-            let props = props.iter().map(|(number, _, prop, ty, _)| {
-                let name = member_name(&prop.name);
-                let kind = match ty {
-                    Type::Bool => "Bool",
-                    Type::I32 | Type::I64 => "Int",
-                    Type::F32 | Type::F64 => "Float",
-                    Type::Str | Type::Data(_) => "String",
-                    Type::List(_) => "Array",
-                    Type::Map(_) => "Map",
-                    Type::Bytes => "Bytes",
-                    _ => return quote!(compile_error!("a View in C++ cannot have this prop yet")),
-                };
-                let kind = quote::format_ident!("{kind}");
-                quote!((#number, #name, ::whisker::ElementValueKind::#kind))
+            let props = methods.numbered().filter_map(|(number, method)| {
+                let prop = method.prop.as_ref()?;
+                Some(cpp_member(
+                    number,
+                    &prop.name,
+                    value_kind(&method.arguments[0].1),
+                ))
             });
-            cpp_view(object, props)
+            let operations = methods.numbered().filter_map(|(number, method)| {
+                let kind = match &method.arguments[..] {
+                    _ if method.prop.is_some() => return None,
+                    [] => "Null",
+                    [(_, ty)] => value_kind(ty),
+                    _ => "Array",
+                };
+                Some(cpp_member(number, &method.name, kind))
+            });
+            cpp_view(object, props, operations)
         })
         .unzip();
 
+    let view_style = |name: &Ident| {
+        let style = Ident::new(&contract::pascal_case(name), name.span());
+        quote!(__m::ViewStyle::#style)
+    };
+    let styles = methods.numbered().filter_map(|(number, method)| {
+        let prop = method.prop.as_ref().filter(|prop| prop.is_style)?;
+        let style = view_style(&prop.name);
+        Some(quote!((#style, #number)))
+    });
+    let styles = quote!(&[#(#styles),*]);
+    let measured = match measure {
+        Some(measure) => {
+            let content = match &measure.content {
+                Some((name, _)) => {
+                    let name = member_name(name);
+                    quote!(::std::option::Option::Some(#name))
+                }
+                None => quote!(::std::option::Option::None),
+            };
+            let styles = measure.styles.iter().map(|(name, _)| view_style(name));
+            quote!(::std::option::Option::Some(__m::Measured {
+                content: #content,
+                styles: &[#(#styles),*],
+            }))
+        }
+        None => quote!(::std::option::Option::None),
+    };
+    let rust_measure = rust_measure(methods, quote!(__H));
+
     let received = methods.numbered().map(|(number, method)| {
         let name = &method.name;
+        if method.prop.as_ref().is_some_and(|prop| prop.is_style) {
+            let read = read_style(&method.arguments[0].1, 0);
+            return quote!(#number => <__H as #trait_name>::#name(&self.0, #read));
+        }
         let read = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
             let ty_name = rust_type(ty);
             match ty {
@@ -903,9 +962,14 @@ fn view_methods(
 
     for trait_item in &mut item.items {
         if let TraitItem::Fn(function) = trait_item {
-            function
-                .attrs
-                .retain(|attribute| !attribute.path().is_ident("prop"));
+            function.attrs.retain(|attribute| {
+                !attribute.path().is_ident("prop") && !contract::is_measure(attribute)
+            });
+            for argument in &mut function.sig.inputs {
+                if let syn::FnArg::Typed(argument) = argument {
+                    argument.attrs.retain(|it| !it.path().is_ident("prop"));
+                }
+            }
         }
     }
     item.items.insert(
@@ -927,7 +991,7 @@ fn view_methods(
         .any(|(_, method)| method.is_async)
         .then(|| quote!(#[allow(async_fn_in_trait)]));
 
-    quote! {
+    Ok(quote! {
         #allow
         #item
 
@@ -950,7 +1014,9 @@ fn view_methods(
             impl __v::Declared for #object {
                 type Props = Props;
                 type Missing = (#(#missing,)*);
-                #cpp_props
+                const STYLES: __m::ViewStyles = #styles;
+                const MEASURED: ::std::option::Option<__m::Measured> = #measured;
+                #cpp_members
             }
 
             #cpp_element
@@ -1005,7 +1071,7 @@ fn view_methods(
                         );
                         created(id, &host);
                         (::std::rc::Rc::new(Host(host)), ::std::option::Option::None)
-                    })
+                    }, #rust_measure)
                 }
             }
 
@@ -1014,19 +1080,23 @@ fn view_methods(
                 #operations
             }
         };
-    }
+    })
 }
 
-/// The constant and the item of a View written in C++. The Windows Host finds an element and its
-/// props by name.
+/// The constants and the item of a View written in C++. The Windows Host finds an element, its
+/// props and its operations by name.
 fn cpp_view(
     object: &Ident,
     props: impl Iterator<Item = TokenStream>,
+    operations: impl Iterator<Item = TokenStream>,
 ) -> (TokenStream, TokenStream) {
     let constant = quote! {
         #[cfg(target_os = "windows")]
-        const CPP_PROPS: ::std::option::Option<&'static [__v::CppProp]> =
-            ::std::option::Option::Some(&[#(#props),*]);
+        const CPP: ::std::option::Option<__v::CppMembers> =
+            ::std::option::Option::Some(__v::CppMembers {
+                props: &[#(#props),*],
+                operations: &[#(#operations),*],
+            });
     };
     let element = quote! {
         #[cfg(target_os = "windows")]
@@ -1040,20 +1110,49 @@ fn cpp_view(
     (constant, element)
 }
 
-/// The name of a prop or a handler in C++.
+fn cpp_member(number: u32, name: &Ident, kind: &str) -> TokenStream {
+    let name = member_name(name);
+    let kind = quote::format_ident!("{kind}");
+    quote!((#number, #name, ::whisker::ElementValueKind::#kind))
+}
+
+/// The `ElementValueKind` of an argument.
+fn value_kind(ty: &Type) -> &'static str {
+    match ty {
+        Type::Option(inner) => value_kind(inner),
+        Type::Bool => "Bool",
+        Type::I32 | Type::I64 | Type::Color => "Int",
+        Type::F32 | Type::F64 => "Float",
+        Type::Str | Type::Data(_) => "String",
+        Type::List(_) => "Array",
+        Type::Map(_) => "Map",
+        Type::Bytes => "Bytes",
+        _ => unreachable!("the parser rejects other arguments"),
+    }
+}
+
+/// The name of a prop, an operation or a handler in C++.
 fn member_name(name: &Ident) -> String {
     name.unraw().to_string().replace('_', "-")
 }
 
-/// The value of a prop for a View in C++ where it is not what [`to_value`] gives.
-fn to_cpp_value(ty: &Type) -> Option<TokenStream> {
-    match ty {
-        Type::Data(_) => Some(quote!(::whisker::__module::Field::to_value(value))),
+/// What a View receives for an argument. C++ gets names where others get packed data.
+fn sent_value(ty: &Type, value: TokenStream, has_cpp_view: bool) -> TokenStream {
+    let packed = to_value(ty, value.clone());
+    let named = match ty {
+        _ if !has_cpp_view => return packed,
+        Type::Data(_) => quote!(::whisker::__module::Field::to_value(#value)),
         Type::List(_) | Type::Map(_) => {
-            Some(quote!(::whisker::__module::Collection::to_value(value)))
+            quote!(::whisker::__module::Collection::to_value(#value))
         }
-        _ => None,
-    }
+        _ => return packed,
+    };
+    quote! {{
+        #[cfg(target_os = "windows")]
+        { #named }
+        #[cfg(not(target_os = "windows"))]
+        { #packed }
+    }}
 }
 
 /// The value a frame carries for an argument. `value` is a reference.
@@ -1168,6 +1267,7 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
             ::std::compile_error!(#message);
         };
     }
+    let measure = rust_measure(methods, quote!(#module::#object));
     quote! {
         #[cfg(#condition)]
         return ::std::option::Option::Some(__m::view_constructor(|id| {
@@ -1180,7 +1280,38 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
                 ::std::rc::Rc::new(Host(host)),
                 ::std::option::Option::Some(::std::rc::Rc::new(view)),
             )
-        }));
+        }, #measure));
+    }
+}
+
+/// The `#[measure]` of `host` as the runtime calls it. Argument 0 is the scale factor.
+fn rust_measure(methods: &Methods, host: TokenStream) -> TokenStream {
+    let Some(measure) = &methods.measure else {
+        return quote!(::std::option::Option::None);
+    };
+    let (trait_name, name) = (&methods.trait_name, &measure.name);
+    let content = measure.content.iter().map(|_| quote!(arguments.packed(1)));
+    let first = 1 + measure.content.iter().len();
+    let styles = (first..).zip(&measure.styles);
+    let styles = styles.map(|(index, (_, ty))| read_style(ty, index));
+    let values = content.chain(styles);
+    quote! {
+        ::std::option::Option::Some(|arguments, space| {
+            <#host as #trait_name>::#name(#(#values,)* space)
+        })
+    }
+}
+
+fn read_style(ty: &Type, index: usize) -> TokenStream {
+    match ty {
+        Type::Color => quote!(__v::color(arguments.integer(#index))),
+        Type::F64 => quote!(arguments.number(#index)),
+        Type::I32 => quote!(arguments.integer(#index) as i32),
+        Type::Data(_) => quote!(__v::style_case(arguments.integer(#index))),
+        Type::Option(inner) if **inner == Type::Str => {
+            quote!(arguments.optional::<::std::string::String>(#index).as_deref())
+        }
+        _ => quote!(arguments.optional(#index)),
     }
 }
 
@@ -1234,6 +1365,7 @@ fn rust_type(ty: &Type) -> TokenStream {
             let inner = rust_type(inner);
             quote!(::std::collections::BTreeMap<::std::string::String, #inner>)
         }
+        Type::Color => quote!(::whisker::css::Color),
         Type::Data(name) => quote!(#name),
     }
 }
@@ -1254,4 +1386,41 @@ fn check_value(parts: &[Part]) -> TokenStream {
                 quote!(#module::hash_number(#hash, <#ty as #module::Shape>::CHECK))
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(operation: &str, has_cpp_view: bool) -> Result<String> {
+        let source =
+            format!("trait VideoSpec {{ #[prop] fn set_src(&self, src: &str); {operation} }}");
+        let item: ItemTrait = syn::parse_str(&source)?;
+        let methods = contract::parse_methods(parse_quote!(Video), &item)?;
+        view_methods(&methods, item, &[], has_cpp_view).map(|tokens| tokens.to_string())
+    }
+
+    #[test]
+    fn a_view_in_cpp_has_operations_by_name() {
+        let source = "fn play(&self); fn seek_to(&self, at: f64); fn scale(&self, x: f64, y: f64);";
+        let expanded = view(source, true).unwrap();
+        let operations = quote!(operations: &[
+            (4u32, "play", ::whisker::ElementValueKind::Null),
+            (5u32, "seek-to", ::whisker::ElementValueKind::Float),
+            (6u32, "scale", ::whisker::ElementValueKind::Array)
+        ]);
+        assert!(expanded.contains(&operations.to_string()), "{expanded}");
+        assert!(!view(source, false).unwrap().contains("CppMembers"));
+    }
+
+    #[test]
+    fn a_view_in_cpp_cannot_have_an_async_operation() {
+        let source = "async fn capture(&self) -> Result<String, ModuleError>;";
+        assert!(view(source, false).is_ok());
+        let error = view(source, true).unwrap_err().to_string();
+        assert!(
+            error.contains("cannot have an `async` operation"),
+            "{error}"
+        );
+    }
 }

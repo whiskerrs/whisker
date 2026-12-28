@@ -5,6 +5,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import rs.whisker.runtime.WhiskerApplication
+import rs.whisker.runtime.WhiskerAvailableSpace
+import rs.whisker.runtime.WhiskerMeasureRequest
+import rs.whisker.runtime.WhiskerMeasuredSize
+import rs.whisker.runtime.WhiskerValue
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -23,6 +27,10 @@ public interface ViewGlue {
 
     /** Sets a prop or runs an operation by its number. */
     public fun run(target: ModuleView, member: Int, arguments: ModuleReader)
+
+    /** Only called when the contract has `#[measure]`. */
+    public fun measure(arguments: ModuleReader, space: MeasureSpace): Size =
+        error("the contract has no `#[measure]`")
 }
 
 /** Used by generated code. Not an API for module authors. */
@@ -97,6 +105,25 @@ public object ModuleGlue {
             reader.offset = end
         }
         if (!hasAppliedProps) finishProps(changed)
+    }
+
+    /** The size of a View that may not exist yet. */
+    internal fun measure(request: WhiskerMeasureRequest): WhiskerMeasuredSize {
+        val reader = ModuleReader((request.payload as WhiskerValue.Bytes).value)
+        val glue = synchronized(classes) { views[reader.position() - 1] }
+        val available = when (request.availableWidthKind) {
+            WhiskerAvailableSpace.DEFINITE -> request.availableWidth?.coerceAtLeast(0f)
+            WhiskerAvailableSpace.MIN_CONTENT -> 0f
+            WhiskerAvailableSpace.MAX_CONTENT -> null
+        }
+        val scaleFactor = reader.number()
+        val space = MeasureSpace((request.knownWidth ?: available)?.toDouble(), scaleFactor)
+        val size = try {
+            glue.measure(reader, space)
+        } catch (thrown: Throwable) {
+            crash(thrown)
+        }
+        return WhiskerMeasuredSize(size.width.toFloat(), size.height.toFloat())
     }
 
     private fun finishProps(changed: List<ModuleView>) {

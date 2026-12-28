@@ -54,6 +54,12 @@ async fn load() {
             events.push(`bytes ${{first}} ${{second.length}}`);
           }}
           else call.start(1, 'capture', [], (value) => value);
+        }}, (reader, space) => {{
+          events.push([
+            reader.text(), reader.color(), reader.i32(), reader.optional(() => reader.f64()),
+            space.maxWidth, space.scaleFactor,
+          ].join(' '));
+          return {{ width: 12.5, height: 3 }};
         }});
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
           switch (method) {{
@@ -291,6 +297,49 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(steps().last(), Some(&5));
         assert_eq!(events(), "closed");
     });
+}
+
+#[wasm_bindgen_test]
+async fn a_view_is_measured_with_the_layout_the_runtime_packs() {
+    load().await;
+    let find = |name| JsClass(with_modules(|modules| modules.find(name)).unwrap());
+    let (echo, clip) = (find("web:Echo"), find("web:Clip"));
+    let events = || echo.call(8, &[]).unwrap().text.unwrap();
+    events();
+    let mut bytes = (clip.view() as i32).to_le_bytes().to_vec();
+    bytes.extend(2_f64.to_le_bytes());
+    bytes.extend([2, 0, 0, 0, 0xc3, 0xa9]);
+    bytes.extend(0x80ff_0102_i64.to_le_bytes());
+    bytes.extend(700_i32.to_le_bytes());
+    bytes.push(1);
+    bytes.extend(1.5_f64.to_le_bytes());
+    let measured = |width, known| {
+        let request = WhiskerMeasureRequest {
+            known_dimensions: [known, None],
+            available_space: [width, AvailableSpace::MaxContent],
+            payload_version: 1,
+            payload: WhiskerValue::Bytes(bytes.clone()),
+        };
+        assert_eq!(measure(&request), Some(WhiskerMeasuredSize::new(12.5, 3.0)));
+        events()
+    };
+    let values = "é #ff010280 700 1.5";
+    assert_eq!(
+        measured(AvailableSpace::Definite(30.0), None),
+        format!("{values} 30 2")
+    );
+    assert_eq!(
+        measured(AvailableSpace::MinContent, None),
+        format!("{values} 0 2")
+    );
+    assert_eq!(
+        measured(AvailableSpace::MaxContent, None),
+        format!("{values}  2")
+    );
+    assert_eq!(
+        measured(AvailableSpace::MaxContent, Some(7.0)),
+        format!("{values} 7 2")
+    );
 }
 
 #[wasm_bindgen_test]

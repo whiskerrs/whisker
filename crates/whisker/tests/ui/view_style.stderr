@@ -1,0 +1,8 @@
+error[E0599]: no method named `color` found for struct `LabelBuilder<__S>` in the current scope
+  --> tests/ui/view_style.rs:13:30
+   |
+ 3 | #[whisker::view]
+   | ---------------- method `color` not found for this struct
+...
+13 |     let _ = Label::builder().color(Color::rgb(0, 0, 0)).build();
+   |                              ^^^^^ method not found in `LabelBuilder<()>`

@@ -5,20 +5,21 @@ use std::rc::Rc;
 
 use whisker_runtime::event::BindType;
 use whisker_runtime::module_object::{
-    Arguments, Id, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent, attach_view,
-    view_class, wait_view, warn_missing_view,
+    Arguments, Field, Id, Measured, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent,
+    ViewMeasure, ViewStyles, attach_view, view_class, wait_view, warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
-    Element, create_element, create_element_by_name, run_view_member, set_event_listener,
-    set_view_member,
+    Element, bind_view_measure, bind_view_styles, create_element, create_element_by_name,
+    run_view_member, set_event_listener, set_view_content, set_view_member,
 };
 use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
 
+use crate::css::{Color, Direction, FontStyle, TextAlign};
 use crate::{
-    ChildPolicy, ElementEventSchema, ElementMeasurement, ElementPropertySchema, ElementRef,
-    ElementSchema, ElementValueKind, EventId, PropertyId,
+    ChildPolicy, CommandId, ElementCommandSchema, ElementEventSchema, ElementMeasurement,
+    ElementPropertySchema, ElementRef, ElementSchema, ElementValueKind, EventId, PropertyId,
 };
 
 /// Implemented by `#[whisker::view]`.
@@ -26,9 +27,7 @@ use crate::{
     message = "`{Self}` is not a View",
     label = "a trait without `new` belongs to a struct with `#[whisker::view]`"
 )]
-pub trait View: Copy + 'static {
-    /// Creates the fields, which belong to the current Owner.
-    fn create() -> Self;
+pub trait View: Named {
     fn link(self) -> Link;
     /// Gives the signals their starting values and removes the app's closures.
     fn reset(self);
@@ -45,24 +44,40 @@ pub trait Declared: View + Object {
     type Props: Default;
     /// One [`Missing`] for each required prop.
     type Missing;
-    /// The props of an implementation in C++, which only Windows can have.
-    const CPP_PROPS: Option<&'static [CppProp]> = None;
+    /// The styles that the View applies itself.
+    const STYLES: ViewStyles;
+    /// `None` when the size of the content does not matter to layout.
+    const MEASURED: Option<Measured>;
+    /// For an implementation in C++, which only Windows can have.
+    const CPP: Option<CppMembers> = None;
 }
 
-/// The number, the name, and the type of a prop.
-pub type CppProp = (u32, &'static str, ElementValueKind);
+/// What a View in C++ registers handlers for.
+#[derive(Clone, Copy, Default)]
+pub struct CppMembers {
+    pub props: &'static [CppMember],
+    pub operations: &'static [CppMember],
+}
+
+/// The number, the name, and the type of what it receives.
+pub type CppMember = (u32, &'static str, ElementValueKind);
 
 /// The element that the Windows Host creates for `T`.
 pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
-    let props = T::CPP_PROPS.unwrap_or_default().iter();
+    let members = T::CPP.unwrap_or_default();
     ElementProviderMetadata::named(ElementSchema {
         name: T::NAME.to_owned(),
         child_policy: ChildPolicy::None,
-        measurement: ElementMeasurement::None,
+        measurement: match T::MEASURED {
+            Some(_) => ElementMeasurement::Custom,
+            None => ElementMeasurement::None,
+        },
         text_style: false,
-        properties: props
+        properties: members
+            .props
+            .iter()
             .map(|&(member, name, value)| ElementPropertySchema {
-                property: PropertyId::new(member).expect("props are numbered from FIRST_METHOD"),
+                property: PropertyId::new(member).expect("members are numbered from FIRST_METHOD"),
                 name: name.to_owned(),
                 value,
             })
@@ -76,7 +91,15 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
                 detail: None,
             })
             .collect(),
-        commands: Vec::new(),
+        commands: members
+            .operations
+            .iter()
+            .map(|&(member, name, arguments)| ElementCommandSchema {
+                command: CommandId::new(member).expect("members are numbered from FIRST_METHOD"),
+                name: name.to_owned(),
+                arguments,
+            })
+            .collect(),
     })
 }
 
@@ -93,7 +116,7 @@ pub struct Present;
 /// What an [`ElementRef`] can point at.
 #[diagnostic::on_unimplemented(
     message = "an `ElementRef` cannot point at `{Self}`",
-    label = "only a struct with `#[whisker::view]` works here"
+    label = "this is neither a `#[whisker::view]` nor a component with an `element_ref: ElementRef<Self>`"
 )]
 pub trait Referent: Copy + 'static {
     fn create() -> Self;
@@ -103,10 +126,30 @@ impl Referent for () {
     fn create() -> Self {}
 }
 
-impl<T: View> Referent for T {
+/// A View, or a component whose author wrote its struct.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is neither a View nor a component that a reference can point at"
+)]
+pub trait Named: Copy + 'static {
+    /// Creates the fields, which belong to the current Owner.
+    fn create() -> Self;
+}
+
+impl<T: Named> Referent for T {
     fn create() -> Self {
-        <T as View>::create()
+        <T as Named>::create()
     }
+}
+
+/// Lets `reference` point at `element` until the current Owner ends.
+pub fn bind(reference: impl Into<ElementRef>, element: Element) {
+    let reference = reference.into();
+    reference.__bind(element);
+    on_cleanup(move || {
+        if reference.element() == Some(element) {
+            reference.__unbind();
+        }
+    });
 }
 
 /// A reference that the builder of `T` accepts.
@@ -213,9 +256,18 @@ pub struct Link(StoredValue<Rc<RefCell<Uses>>>);
 
 #[derive(Default)]
 struct Uses {
-    /// The last one is current. It has no [`Id`] without a Host object.
-    elements: Vec<(Element, Option<Id>)>,
+    /// The last one is current.
+    elements: Vec<(Element, Target)>,
     was_attached: bool,
+}
+
+/// What receives the operations of a View.
+#[derive(Clone, Copy)]
+enum Target {
+    Object(Id),
+    Cpp,
+    /// This platform has no implementation.
+    Missing,
 }
 
 impl Link {
@@ -223,14 +275,15 @@ impl Link {
         Self(StoredValue::new(Rc::default()))
     }
 
-    fn current(self) -> Option<(Element, Option<Id>)> {
+    fn current(self) -> Option<(Element, Target)> {
         self.0.try_get()?.borrow().elements.last().copied()
     }
 
     /// Queues an operation. Does nothing while the View is not on screen.
     pub fn run(self, member: u32, arguments: impl FnOnce() -> WhiskerValue) {
-        if let Some((element, Some(_))) = self.current() {
-            run_view_member(element, member, arguments());
+        match self.current() {
+            None | Some((_, Target::Missing)) => {}
+            Some((element, _)) => run_view_member(element, member, arguments()),
         }
     }
 
@@ -240,9 +293,10 @@ impl Link {
         member: u32,
         arguments: impl FnOnce(i64) -> WhiskerValue,
     ) -> Result<R, ModuleError> {
-        let (element, id) = self.current().ok_or(ModuleError::Detached)?;
-        let id = id.ok_or(ModuleError::Unavailable)?;
-        wait_view(id, element, member, arguments).await
+        match self.current().ok_or(ModuleError::Detached)? {
+            (element, Target::Object(id)) => wait_view(id, element, member, arguments).await,
+            _ => Err(ModuleError::Unavailable),
+        }
     }
 }
 
@@ -259,7 +313,7 @@ pub struct Placed<T> {
 impl<T: Declared> Placed<T> {
     pub fn create() -> Self {
         let class = view_class::<T>();
-        let is_cpp = class.is_none() && T::CPP_PROPS.is_some();
+        let is_cpp = class.is_none() && T::CPP.is_some();
         let element = if class.is_some() {
             create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
         } else if is_cpp {
@@ -287,16 +341,26 @@ impl<T: Declared> Placed<T> {
         let view = self
             .reference
             .and_then(|(_, view)| view)
-            .unwrap_or_else(<T as View>::create);
+            .unwrap_or_else(<T as Named>::create);
         let link = view.link();
-        let id = self.class.take().map(|class| {
-            let (id, object) = attach_view(view, class);
-            set_view_member(element, OBJECT, object);
-            id
-        });
+        if let Some(measured) = T::MEASURED.filter(|_| self.has_host) {
+            bind_view_measure(element, ViewMeasure::of::<T>(self.class.as_ref(), measured));
+        }
+        let target = match self.class.take() {
+            Some(class) => {
+                let (id, object) = attach_view(view, class);
+                set_view_member(element, OBJECT, object);
+                Target::Object(id)
+            }
+            None if self.is_cpp => Target::Cpp,
+            None => Target::Missing,
+        };
+        if self.has_host && !T::STYLES.is_empty() {
+            bind_view_styles(element, T::STYLES);
+        }
         let was_attached = link.0.try_get().is_some_and(|uses| {
             let mut uses = uses.borrow_mut();
-            uses.elements.push((element, id));
+            uses.elements.push((element, target));
             std::mem::replace(&mut uses.was_attached, true)
         });
         if was_attached {
@@ -360,17 +424,33 @@ impl<T: Declared> Placed<T> {
         }
     }
 
-    pub fn finish(self) -> Element {
-        let element = self.element;
-        if let Some((reference, _)) = self.reference {
-            reference.__bind(element);
-            on_cleanup(move || {
-                if reference.element() == Some(element) {
-                    reference.__unbind();
-                }
-            });
+    /// Passes the content to `#[measure]` now and whenever its signal changes.
+    pub fn content<V: Field + 'static>(&self, value: Signal<V>) {
+        if !self.has_host {
+            return;
         }
-        element
+        let (element, is_cpp) = (self.element, self.is_cpp);
+        let to_value = move |value: &V| {
+            if is_cpp {
+                return value.to_value();
+            }
+            let mut bytes = Vec::new();
+            value.write(&mut bytes);
+            WhiskerValue::Bytes(bytes)
+        };
+        match value {
+            Signal::Stored(value) => set_view_content(element, value.with(to_value)),
+            Signal::Dynamic(signal) => {
+                effect(move || set_view_content(element, signal.with(to_value)));
+            }
+        }
+    }
+
+    pub fn finish(self) -> Element {
+        if let Some((reference, _)) = self.reference {
+            bind(reference, self.element);
+        }
+        self.element
     }
 }
 
@@ -388,4 +468,38 @@ fn receive<T: Object>(view: T, event: &ViewEvent<T>, body: &WhiskerValue) {
             event.name
         );
     }
+}
+
+/// `0xAARRGGBB`
+pub fn color(argb: i64) -> Color {
+    let [alpha, red, green, blue] = (argb as u32).to_be_bytes();
+    Color::Rgba(red, green, blue, f32::from(alpha) / 255.0)
+}
+
+/// An enum of `whisker::css` by the position of its case.
+pub fn style_case<T: StyleCase>(position: i64) -> T {
+    T::CASES[position as usize]
+}
+
+/// Has the cases in the order in which `whisker_macro_syntax` declares them for the Hosts.
+pub trait StyleCase: Copy + 'static {
+    const CASES: &'static [Self];
+}
+
+impl StyleCase for FontStyle {
+    const CASES: &'static [Self] = &[Self::Normal, Self::Italic, Self::Oblique];
+}
+
+impl StyleCase for TextAlign {
+    const CASES: &'static [Self] = &[
+        Self::Left,
+        Self::Right,
+        Self::Center,
+        Self::Start,
+        Self::End,
+    ];
+}
+
+impl StyleCase for Direction {
+    const CASES: &'static [Self] = &[Self::Ltr, Self::Rtl];
 }

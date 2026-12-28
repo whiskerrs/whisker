@@ -1,4 +1,5 @@
 use super::*;
+use crate::module_object::ViewMeasure;
 
 impl DynRenderer for SurfaceRuntime {
     fn create_element(&self, tag: ElementTag) -> Element {
@@ -62,6 +63,7 @@ impl DynRenderer for SurfaceRuntime {
             state.text_layout_observed.remove(&handle);
             state.frame_applied_callbacks.remove(&handle);
             state.module_measurements.remove(&handle);
+            state.view_measurements.remove(&handle);
             #[cfg(debug_assertions)]
             state
                 .text_style_diagnostics
@@ -492,10 +494,7 @@ impl DynRenderer for SurfaceRuntime {
         let result = (|| {
             let entry = state.element(handle)?;
             if let Some(node) = entry.node {
-                let registration = entry.kind.registration();
-                let property = PropertyId::new(member)
-                    .filter(|id| registration.is_some_and(|it| it.property(*id).is_some()))
-                    .unwrap_or(PropertyId::view_member(member));
+                let (property, _) = entry.kind.view_property(member);
                 state.surface.set_property(node, property, value)?;
             }
             Ok(())
@@ -503,9 +502,30 @@ impl DynRenderer for SurfaceRuntime {
         state.record(result);
     }
 
+    fn bind_view_styles(&self, handle: Element, styles: ViewStyles) {
+        let mut state = self.state.borrow_mut();
+        let result = state
+            .element_mut(handle)
+            .map(|entry| {
+                entry.view_styles = styles;
+                // An unchanged style is not sent, and this one never was.
+                entry.resolved = None;
+            })
+            .and_then(|()| state.apply_subtree(handle));
+        state.record(result);
+    }
+
+    fn bind_view_measure(&self, handle: Element, measure: ViewMeasure) {
+        self.state.borrow_mut().bind_view_measure(handle, measure);
+    }
+
+    fn set_view_content(&self, handle: Element, content: WhiskerValue) {
+        self.state.borrow_mut().set_view_content(handle, content);
+    }
+
     fn run_view_member(&self, handle: Element, member: u32, value: WhiskerValue) -> bool {
         let waiting = &mut self.state.borrow_mut().view_operations;
-        waiting.push((handle, CommandId::view_member(member), value));
+        waiting.push((handle, member, value));
         waiting.len() == 1
     }
 

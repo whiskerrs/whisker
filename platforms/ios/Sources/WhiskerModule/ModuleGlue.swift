@@ -11,6 +11,9 @@ public enum ModuleGlue {
     /// Sets a prop or runs an operation by its number.
     public typealias RunMember = (ModuleView, UInt32, inout ModuleReader) -> Void
 
+    /// The size of a View's content.
+    public typealias MeasureView = (inout ModuleReader, MeasureSpace) -> CGSize
+
     fileprivate final class Class {
         let check: UInt64
         let call: Call
@@ -24,7 +27,7 @@ public enum ModuleGlue {
         }
     }
 
-    private static var views: [(create: CreateView, run: RunMember)] = []
+    private static var views: [(create: CreateView, run: RunMember, measure: MeasureView?)] = []
 
     fileprivate static var classes: [String: Class] = [:]
 
@@ -64,9 +67,13 @@ public enum ModuleGlue {
     }
 
     public static func registerView(
-        _ name: String, check: UInt64, create: @escaping CreateView, run: @escaping RunMember
+        _ name: String,
+        check: UInt64,
+        create: @escaping CreateView,
+        run: @escaping RunMember,
+        measure: MeasureView? = nil
     ) {
-        views.append((create, run))
+        views.append((create, run, measure))
         classes[name] = Class(check: check, view: UInt32(views.count)) { _, _ in
             preconditionFailure("a frame carries the members of a View")
         }
@@ -111,6 +118,26 @@ public enum ModuleGlue {
             reader.offset = end
         }
         finishProps(&changed)
+    }
+
+    /// The size of a View that may not exist yet.
+    public static func measure(_ request: WhiskerMeasureRequest) -> WhiskerMeasuredSize? {
+        guard case .bytes(let payload) = request.payload else { return nil }
+        let available: CGFloat? =
+            switch request.availableWidthKind {
+            case .definite: max(0, request.availableWidth ?? 0)
+            case .minContent: 0
+            case .maxContent: nil
+            }
+        let size: CGSize? = payload.withUnsafeBytes {
+            var reader = ModuleReader(bytes: $0)
+            let measure = views[Int(reader.i32()) - 1].measure
+            let scaleFactor: CGFloat = reader.number()
+            let space = MeasureSpace(
+                maxWidth: request.knownWidth ?? available, scaleFactor: scaleFactor)
+            return measure?(&reader, space)
+        }
+        return size.map { WhiskerMeasuredSize(width: $0.width, height: $0.height) }
     }
 
     private static func finishProps(_ changed: inout [ModuleView & ModuleViewMethods]) {
@@ -369,6 +396,14 @@ public struct ModuleReader {
     /// An enum by the position of its case.
     public mutating func position<T: RawRepresentable>() -> T where T.RawValue == UInt32 {
         T(rawValue: integer())!
+    }
+
+    /// `0xAARRGGBB`
+    public mutating func color() -> WhiskerPlatformColor {
+        let value = UInt32(truncatingIfNeeded: read() as Int64)
+        let channel = { (shift: UInt32) in CGFloat(value >> shift & 0xff) / 255 }
+        return WhiskerPlatformColor(
+            red: channel(16), green: channel(8), blue: channel(0), alpha: channel(24))
     }
 
     public mutating func text() -> String {
