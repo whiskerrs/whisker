@@ -1032,9 +1032,9 @@ mod tests {
     #[test]
     fn git_modules_link_their_crate_and_host_from_git() {
         let module = crate::ResolvedModule {
-            package: "whisker-svg".into(),
+            package: "whisker-example".into(),
             manifest_dir: PathBuf::from(
-                "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-svg",
+                "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-example",
             ),
             ios_swift_sources: Vec::new(),
             android_kotlin_sources: Vec::new(),
@@ -1042,9 +1042,9 @@ mod tests {
             platforms: crate::modules::ResolvedModulePlatforms {
                 web: Some(crate::ResolvedPlatformImplementation::RustHost(
                     crate::ResolvedRustModuleContribution {
-                        package: "whisker-svg-web".into(),
+                        package: "whisker-example-web".into(),
                         source: crate::ResolvedRustHostSource::Path(PathBuf::from(
-                            "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-svg/web",
+                            "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-example/web",
                         )),
                     },
                 )),
@@ -1062,10 +1062,10 @@ mod tests {
         ));
         let git = r#"git = "https://github.com/whiskerrs/whisker", branch = "next""#;
         assert!(dependencies.contains(&format!(
-            r#"whisker-svg = {{ package = "whisker-svg", {git}, default-features = false }}"#
+            r#"whisker-example = {{ package = "whisker-example", {git}, default-features = false }}"#
         )));
         assert!(dependencies.contains(&format!(
-            r#"whisker-svg-web = {{ package = "whisker-svg-web", {git} }}"#
+            r#"whisker-example-web = {{ package = "whisker-example-web", {git} }}"#
         )));
         assert!(!dependencies.contains("/cargo/git/checkouts"));
     }

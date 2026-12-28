@@ -193,7 +193,7 @@ jobs:
       # preferred spelling. Correctness and all other warnings remain denied.
       - run: >-
           cargo +${{ steps.msrv.outputs.version }} clippy --workspace --all-targets
-          --features native-view-test/gtk --
+          --features native-view-test/gtk,whisker-svg/gtk --
           -D warnings
           -A clippy::collapsible-if
           -A clippy::uninlined-format-args
@@ -394,7 +394,7 @@ jobs:
       - name: Install GTK, fonts, and a virtual display
         run: bash .github/scripts/install-ubuntu-packages.sh libgtk-4-dev libgl1-mesa-dri xvfb fonts-dejavu-core fonts-noto-core
       - run: xvfb-run -a cargo xtask host-conformance linux
-      - run: xvfb-run -a cargo test -p native-view-test --features gtk
+      - run: xvfb-run -a cargo test -p native-view-test -p whisker-svg --features native-view-test/gtk,whisker-svg/gtk
       - name: Build the Host with Hot Reload
         run: cargo check -p whisker-linux --features hot-reload
 

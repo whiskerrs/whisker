@@ -7,32 +7,18 @@ use crate::{Color, LineCap, LineJoin, Transform, Visitor, replay};
 /// Renders `display_list` into `width`×`height` premultiplied RGBA8 pixels.
 ///
 /// `tint` paints `currentColor`; `None` means the list is empty or invalid.
-pub fn rasterize(display_list: &[u8], tint: Color, width: u32, height: u32) -> Option<Vec<u8>> {
+pub(crate) fn rasterize(
+    display_list: &[u8],
+    tint: Color,
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
     if display_list.is_empty() {
         return None;
     }
     let mut visitor = RasterVisitor::new(width, height, tint)?;
     replay(display_list, &mut visitor).ok()?;
     Some(visitor.pixmap.take())
-}
-
-/// Decodes the base64 `display-list` property, empty when malformed.
-pub fn decode_display_list(encoded: &str) -> Vec<u8> {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .unwrap_or_default()
-}
-
-/// Parses a CSS color for `currentColor`, falling back to black.
-pub fn parse_color(value: &str) -> Color {
-    value
-        .parse::<csscolorparser::Color>()
-        .map(|color| {
-            let [r, g, b, a] = color.to_rgba8();
-            Color::rgba(r, g, b, a)
-        })
-        .unwrap_or(Color::BLACK)
 }
 
 #[derive(Clone, Copy)]

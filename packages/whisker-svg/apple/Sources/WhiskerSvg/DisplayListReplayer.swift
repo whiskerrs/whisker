@@ -2,9 +2,9 @@
 // `packages/whisker-svg/SPEC.md` and dispatches each opcode to a
 // [`DLVisitor`].
 //
-// The same `replay` function powers `WhiskerSvgViewTests` (with a
+// The same `replay` function powers the tests (with a
 // `TraceVisitor` that records every dispatched call as a text line)
-// and `WhiskerSvgView` (with `CGContextVisitor` that actually paints
+// and `SvgView` (with `CGContextVisitor` that actually paints
 // to a `CGContext`). Both visitors implement the same protocol;
 // neither knows about the other.
 
@@ -227,7 +227,7 @@ private struct Cursor {
 // ---- helpers ---------------------------------------------------------------
 
 /// `DLVisitor` that records every dispatched call as a text line.
-/// Used by `WhiskerSvgViewTests` to assert the Swift replayer
+/// Used by the tests to assert the Swift replayer
 /// produces the same trace as the Rust `TraceVisitor` does for
 /// identical input bytes — the cross-platform conformance check.
 ///

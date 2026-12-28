@@ -4,7 +4,7 @@
 //
 // The same `dlReplay` function powers `DisplayListReplayerTests`
 // (with a `DLTraceVisitor` that records every dispatched call as a
-// text line) and `WhiskerSvgView` (with `CanvasVisitor` that
+// text line) and `SvgView` (with `CanvasVisitor` that
 // actually paints to an `android.graphics.Canvas`). Both visitors
 // implement the same interface; neither knows about the other.
 

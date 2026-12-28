@@ -490,8 +490,12 @@ impl DynRenderer for SurfaceRuntime {
     fn set_view_member(&self, handle: Element, member: u32, value: WhiskerValue) {
         let mut state = self.state.borrow_mut();
         let result = (|| {
-            if let Some(node) = state.element(handle)?.node {
-                let property = PropertyId::view_member(member);
+            let entry = state.element(handle)?;
+            if let Some(node) = entry.node {
+                let registration = entry.kind.registration();
+                let property = PropertyId::new(member)
+                    .filter(|id| registration.is_some_and(|it| it.property(*id).is_some()))
+                    .unwrap_or(PropertyId::view_member(member));
                 state.surface.set_property(node, property, value)?;
             }
             Ok(())

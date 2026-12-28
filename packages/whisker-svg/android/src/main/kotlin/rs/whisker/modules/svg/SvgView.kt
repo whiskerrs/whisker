@@ -1,74 +1,31 @@
-// Whisker module view hosting a `WhiskerSvgDrawingView`. Registration is
-// driven by `SvgModule`'s `definition()`, not by annotations here.
-
 package rs.whisker.modules.svg
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.util.Log
 import android.view.View
-import rs.whisker.runtime.WhiskerContext
-import rs.whisker.runtime.WhiskerUI
+import java.nio.ByteBuffer
+import rs.whisker.module.ViewContext
 
-open class WhiskerSvgView(context: WhiskerContext) : WhiskerUI<WhiskerSvgDrawingView>(context) {
+class SvgView(context: ViewContext) : SvgViewSpec() {
+    override val view = DrawingView(context.context)
 
-    override fun createView(context: Context): WhiskerSvgDrawingView =
-        WhiskerSvgDrawingView(context).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-        }
-
-    /**
-     * Backing of the `_display_list` Prop. The value is the
-     * Rust producer's `whisker_svg::compile()` output,
-     * base64-encoded. Empty string clears the cached bytes
-     * (renders nothing).
-     */
-    fun setDisplayList(value: String) {
-        val v = view()
-        if (value.isEmpty()) {
-            v.displayListBytes = null
-            v.invalidate()
-            return
-        }
-        val decoded = try {
-            android.util.Base64.decode(value, android.util.Base64.DEFAULT)
-        } catch (e: IllegalArgumentException) {
-            Log.w("WhiskerSvg", "invalid base64 display list: ${e.message}")
-            null
-        }
-        v.displayListBytes = decoded
-        v.invalidate()
+    override fun setDisplayList(displayList: ByteBuffer) {
+        view.displayList = ByteArray(displayList.remaining()).also(displayList::get)
     }
 
-    /**
-     * Backing of the `color` Prop. The resolved ARGB int is substituted
-     * wherever the source SVG used `fill="currentColor"` /
-     * `stroke="currentColor"` — the `FILL_TINT` / `STROKE_TINT` opcodes.
-     */
-    fun setColor(value: String) {
-        val v = view()
-        v.tintArgb = parseCssColor(value)
-        v.invalidate()
+    override fun setColor(color: String) {
+        view.tintArgb = parseCssColor(color)
     }
 }
 
-/**
- * `View` that paints the cached display-list bytes inside its own bounds,
- * kept separate from the WhiskerUI bookkeeping because Whisker's UI owner
- * expects a single `view` accessor.
- */
-class WhiskerSvgDrawingView(context: Context) : View(context) {
+class DrawingView(context: Context) : View(context) {
 
-    /** Display-list payload set by [WhiskerSvgView.setDisplayList]. */
-    var displayListBytes: ByteArray? = null
-        set(v) { field = v; invalidate() }
+    var displayList = ByteArray(0)
+        set(value) { field = value; invalidate() }
 
-    /** Tint substitute for the `FILL_TINT` / `STROKE_TINT` opcodes.
-     *  Defaults to opaque black so an unstyled `<Svg>` lands on a sane
-     *  neutral. */
-    var tintArgb: Int = 0xFF000000.toInt()
-        set(v) { field = v; invalidate() }
+    var tintArgb = 0xFF000000.toInt()
+        set(value) { field = value; invalidate() }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -81,8 +38,7 @@ class WhiskerSvgDrawingView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val bytes = displayListBytes ?: return
-        if (width <= 0 || height <= 0) return
+        if (displayList.isEmpty() || width <= 0 || height <= 0) return
         val visitor = CanvasVisitor(
             canvas = canvas,
             tintArgb = tintArgb,
@@ -90,7 +46,7 @@ class WhiskerSvgDrawingView(context: Context) : View(context) {
             viewHeight = height.toFloat(),
         )
         try {
-            dlReplay(bytes, visitor)
+            dlReplay(displayList, visitor)
         } catch (e: DLReplayError) {
             // Fail closed by drawing nothing: the framework doesn't
             // propagate a throw out of onDraw, and the Rust producer's

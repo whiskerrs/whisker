@@ -1,10 +1,3 @@
-// Whisker module view hosting a `WhiskerSvgDrawingView`. Registration is
-// driven by `SvgModule`'s `definition()`, not by annotations here.
-//
-// `WhiskerSvgDrawingView` is a plain view rather than an image view:
-// the draw loop is small, and this keeps invalidation under exact
-// control instead of behind layer caching.
-
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -17,64 +10,49 @@ private let defaultTint = NSColor.labelColor
 #endif
 import WhiskerModule
 
-@objc(WhiskerSvgView)
-public final class WhiskerSvgView: WhiskerUI<WhiskerSvgDrawingView> {
+final class SvgView: SvgViewSpec {
+    private let drawing = DrawingView()
 
-    @objc public override func createView() -> WhiskerSvgDrawingView {
-        let v = WhiskerSvgDrawingView()
+    #if canImport(UIKit)
+    var view: UIView { drawing }
+    #else
+    var view: NSView { drawing }
+    #endif
+
+    init(context: ViewContext) {
+        super.init()
         #if canImport(UIKit)
-        v.backgroundColor = .clear
-        // Repaint on bounds change rather than scaling cached content.
-        // The default `.scaleToFill` scales whatever was drawn at the
-        // view's FIRST layout, and whisker-router mounts every Switch
-        // branch `display:none` before toggling visibility — so that first
-        // layout is at zero size, and the empty raster would stay empty
-        // forever once the branch is shown (#306).
-        v.contentMode = .redraw
+        drawing.backgroundColor = .clear
+        // The default scales what was drawn at the first size, which is zero in a hidden branch (#306).
+        drawing.contentMode = .redraw
         #endif
-        return v
     }
 
-    /// Backing of the `_display_list` Prop. The value is the
-    /// Rust producer's `whisker_svg::compile()` output, base64
-    /// encoded. Empty string → clear the cached bytes (renders
-    /// nothing).
-    public func setDisplayList(_ base64: String) {
-        let v: WhiskerSvgDrawingView = self.view()
-        v.displayListBytes = base64.isEmpty ? nil : Data(base64Encoded: base64)
+    func setDisplayList(_ displayList: UnsafeRawBufferPointer) {
+        drawing.displayList = Data(displayList)
     }
 
-    /// Backing of the `color` Prop. The resolved colour is what the
-    /// replayer substitutes wherever the source SVG used
-    /// `fill="currentColor"` / `stroke="currentColor"` — the `FILL_TINT` /
-    /// `STROKE_TINT` opcodes.
-    public func setColor(_ css: String) {
-        let v: WhiskerSvgDrawingView = self.view()
-        v.tintColorOverride = parseCssColor(css)
+    func setColor(_ color: String) {
+        drawing.tint = parseCssColor(color)
     }
 }
 
 #if canImport(UIKit)
-/// `UIView` that paints the cached display-list bytes inside its own
-/// bounds, kept separate from the WhiskerUI bookkeeping because Whisker's UI
-/// owner expects a single `view()` accessor.
-@objc(WhiskerSvgDrawingView)
-public final class WhiskerSvgDrawingView: UIView {
+private final class DrawingView: UIView {
 
-    // Props are re-sent with unchanged values; re-rasterizing then costs a full CPU redraw for nothing.
-    var displayListBytes: Data? {
-        didSet { if displayListBytes != oldValue { setNeedsDisplay() } }
+    var displayList = Data() {
+        didSet { if displayList != oldValue { setNeedsDisplay() } }
     }
 
     /// `.label` puts an unstyled `<Svg>` on the system's primary text colour.
-    var tintColorOverride: SvgColor = defaultTint {
-        didSet { if !tintColorOverride.isEqual(oldValue) { setNeedsDisplay() } }
+    var tint: SvgColor = defaultTint {
+        didSet { if !tint.isEqual(oldValue) { setNeedsDisplay() } }
     }
 
     /// The size the current raster was laid out at.
     private var rasterSize: CGSize?
 
-    public override func layoutSubviews() {
+    override func layoutSubviews() {
         super.layoutSubviews()
         // A display:none branch is first laid out at zero size, so the raster must redraw at real bounds (#306).
         // Layout passes that keep the size (an ancestor moving or re-laying out) reuse the raster.
@@ -83,40 +61,39 @@ public final class WhiskerSvgDrawingView: UIView {
         setNeedsDisplay()
     }
 
-    public override func draw(_ rect: CGRect) {
+    override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        drawDisplayList(displayListBytes, into: ctx, tint: tintColorOverride, size: bounds.size)
+        drawDisplayList(displayList, into: ctx, tint: tint, size: bounds.size)
     }
 }
 #else
-@objc(WhiskerSvgDrawingView)
-public final class WhiskerSvgDrawingView: NSView {
+private final class DrawingView: NSView {
 
-    var displayListBytes: Data? {
+    var displayList = Data() {
         didSet { needsDisplay = true }
     }
 
-    var tintColorOverride: SvgColor = defaultTint {
+    var tint: SvgColor = defaultTint {
         didSet { needsDisplay = true }
     }
 
     // The display list is authored top-down like UIKit.
-    public override var isFlipped: Bool { true }
+    override var isFlipped: Bool { true }
 
-    public override func setFrameSize(_ newSize: NSSize) {
+    override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         needsDisplay = true
     }
 
-    public override func draw(_ dirtyRect: NSRect) {
+    override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        drawDisplayList(displayListBytes, into: ctx, tint: tintColorOverride, size: bounds.size)
+        drawDisplayList(displayList, into: ctx, tint: tint, size: bounds.size)
     }
 }
 #endif
 
-private func drawDisplayList(_ bytes: Data?, into ctx: CGContext, tint: SvgColor, size: CGSize) {
-    guard let bytes else { return }
+private func drawDisplayList(_ bytes: Data, into ctx: CGContext, tint: SvgColor, size: CGSize) {
+    if bytes.isEmpty { return }
     var visitor = CGContextVisitor(context: ctx, tintColor: tint.cgColor, viewSize: size)
     do {
         try dlReplay(bytes, into: &visitor)

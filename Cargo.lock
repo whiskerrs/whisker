@@ -7628,11 +7628,11 @@ dependencies = [
 name = "whisker-svg"
 version = "0.14.11"
 dependencies = [
- "base64 0.22.1",
  "csscolorparser 0.7.2",
  "roxmltree",
  "tiny-skia",
  "whisker",
+ "whisker-linux",
 ]
 
 [[package]]
@@ -7642,24 +7642,6 @@ dependencies = [
  "whisker",
  "whisker-cng",
  "whisker-svg",
-]
-
-[[package]]
-name = "whisker-svg-linux"
-version = "0.14.11"
-dependencies = [
- "whisker",
- "whisker-linux",
- "whisker-svg",
-]
-
-[[package]]
-name = "whisker-svg-web"
-version = "0.14.11"
-dependencies = [
- "base64 0.22.1",
- "whisker-svg",
- "whisker-web",
 ]
 
 [[package]]

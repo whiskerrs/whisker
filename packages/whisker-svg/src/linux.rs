@@ -1,15 +1,12 @@
-//! Linux Host implementation for `whisker-svg`.
-
-#![cfg(target_os = "linux")]
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use whisker::platform_module::WhiskerValue;
+use whisker::ViewContext;
+use whisker_linux::LinuxView;
 use whisker_linux::gtk4::{self as gtk, cairo, prelude::*};
-use whisker_linux::{LinuxModuleDefinition, LinuxView, LinuxViewDefinition};
-use whisker_svg::Color;
-use whisker_svg::raster::{decode_display_list, parse_color, rasterize};
+
+use crate::raster::rasterize;
+use crate::{Color, SvgViewSpec};
 
 struct SvgState {
     display_list: Vec<u8>,
@@ -17,7 +14,7 @@ struct SvgState {
     cache: Option<(i32, i32, cairo::ImageSurface)>,
 }
 
-struct SvgView {
+pub struct SvgView {
     area: gtk::DrawingArea,
     state: Rc<RefCell<SvgState>>,
 }
@@ -28,8 +25,8 @@ impl LinuxView for SvgView {
     }
 }
 
-impl SvgView {
-    fn new() -> Self {
+impl SvgViewSpec for SvgView {
+    fn new(_context: ViewContext<super::SvgView>) -> Self {
         let area = gtk::DrawingArea::new();
         let state = Rc::new(RefCell::new(SvgState {
             display_list: Vec::new(),
@@ -55,6 +52,16 @@ impl SvgView {
         Self { area, state }
     }
 
+    fn set_display_list(&self, display_list: &[u8]) {
+        self.update(|state| state.display_list = display_list.to_vec());
+    }
+
+    fn set_color(&self, color: &str) {
+        self.update(|state| state.tint = parse_color(color));
+    }
+}
+
+impl SvgView {
     fn update(&self, change: impl FnOnce(&mut SvgState)) {
         let mut state = self.state.borrow_mut();
         change(&mut state);
@@ -79,38 +86,13 @@ fn surface(state: &SvgState, width: i32, height: i32, scale: i32) -> Option<cair
     Some(surface)
 }
 
-fn string(value: &WhiskerValue) -> &str {
-    match value {
-        WhiskerValue::String(value) => value,
-        _ => "",
-    }
-}
-
-struct SvgModule;
-
-#[whisker::WhiskerModule]
-impl whisker::WhiskerModule for SvgModule {
-    type Definition = LinuxModuleDefinition;
-
-    fn definition() -> Self::Definition {
-        LinuxModuleDefinition::new().name("whisker-svg:Svg").view(
-            LinuxViewDefinition::new("whisker-svg:Svg", |_| SvgView::new())
-                .prop(
-                    "display-list",
-                    |view, value| {
-                        let decoded = decode_display_list(string(value));
-                        view.update(|state| state.display_list = decoded);
-                    },
-                    |view| view.update(|state| state.display_list.clear()),
-                )
-                .prop(
-                    "color",
-                    |view, value| {
-                        let tint = parse_color(string(value));
-                        view.update(|state| state.tint = tint);
-                    },
-                    |view| view.update(|state| state.tint = Color::BLACK),
-                ),
-        )
-    }
+/// Parses a CSS color for `currentColor`, falling back to black.
+fn parse_color(value: &str) -> Color {
+    value
+        .parse::<csscolorparser::Color>()
+        .map(|color| {
+            let [r, g, b, a] = color.to_rgba8();
+            Color::rgba(r, g, b, a)
+        })
+        .unwrap_or(Color::BLACK)
 }

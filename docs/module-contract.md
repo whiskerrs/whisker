@@ -78,9 +78,13 @@ player.play();
 ```
 
 Host code is Kotlin on Android, Swift on iOS and macOS, TypeScript on the Web,
-and Rust on Linux and Windows. Windows Views stay in C++ until the Windows Host is
-rewritten in Rust. A rule stated for Kotlin and Swift also holds for TypeScript
-unless it says otherwise.
+and Rust on Linux and Windows. A rule stated for Kotlin and Swift also holds for
+TypeScript unless it says otherwise.
+
+Windows Views stay in C++ until the Windows Host is rewritten in Rust. With
+`windows = { sources = "…" }` in the module's metadata, a `whisker::ModuleDefinition`
+defines a view named `<crate>:<Struct>`. Its `Prop`s have the names of the contract
+without `set_` and with `-` for `_`. So far, such a View can only have props.
 
 Whisker generates the code in between. Modules and plugins divide the work:
 

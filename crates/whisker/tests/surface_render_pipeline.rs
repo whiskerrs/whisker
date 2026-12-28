@@ -4091,6 +4091,73 @@ fn external_element_properties_events_and_commands_share_the_retained_frame_path
 }
 
 #[test]
+fn a_view_member_that_the_element_declares_is_an_ordinary_property() {
+    __reset_for_tests();
+    let owner = Owner::new(None);
+    let declared = PropertyId::new(3).unwrap();
+    let registry = ElementRegistry::standard_builder()
+        .register_provider(ElementProviderMetadata::named(ElementSchema {
+            name: "whisker.test:Cpp".into(),
+            child_policy: whisker::ChildPolicy::None,
+            measurement: ElementMeasurement::None,
+            text_style: false,
+            properties: vec![ElementPropertySchema {
+                property: declared,
+                name: "data".into(),
+                value: ElementValueKind::Bytes,
+            }],
+            events: Vec::new(),
+            commands: Vec::new(),
+        }))
+        .build()
+        .unwrap();
+    let surface = SurfaceRuntime::with_element_registry(
+        SurfaceId::new(17).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
+        registry,
+    );
+
+    with_installed_renderer(surface.renderer(), || {
+        let root = owner.with(|| create_element_by_name("whisker.test:Cpp"));
+        whisker_runtime::view::set_view_member(root, 3, WhiskerValue::Bytes(vec![1, 2]));
+        whisker_runtime::view::set_view_member(root, 4, WhiskerValue::Bool(true));
+        set_root(root);
+    });
+    assert_eq!(surface.binding_error(), None);
+
+    let mut renderer = RecordingRenderer::new(surface.surface());
+    surface
+        .render_frame(
+            LayoutSize::new(100.0, 100.0),
+            1,
+            1,
+            &mut TextHost::default(),
+            &mut renderer,
+            LayoutOptions::default(),
+        )
+        .unwrap();
+    let properties: Vec<_> = renderer.frames()[0]
+        .packet
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::SetProperty {
+                property, value, ..
+            } => Some((*property, value.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        properties,
+        [
+            (declared, WhiskerValue::Bytes(vec![1, 2])),
+            (PropertyId::view_member(4), WhiskerValue::Bool(true)),
+        ]
+    );
+    with_installed_renderer(surface.renderer(), || owner.dispose());
+}
+
+#[test]
 fn text_accepts_logical_inline_views_before_frame_generation() {
     __reset_for_tests();
     let owner = Owner::new(None);
