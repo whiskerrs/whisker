@@ -127,4 +127,12 @@ mod tests {
         let id = NodeId::new(42).expect("non-zero ID");
         assert_eq!(id.get(), 42);
     }
+
+    #[test]
+    fn view_members_are_told_from_the_members_of_a_schema() {
+        assert_eq!(PropertyId::view_member(3).as_view_member(), Some(3));
+        assert_eq!(CommandId::view_member(0).as_view_member(), Some(0));
+        assert_eq!(PropertyId::new(3).unwrap().as_view_member(), None);
+        assert_eq!(CommandId::new(3).unwrap().as_view_member(), None);
+    }
 }

@@ -85,8 +85,10 @@ pub(crate) fn install() {
 fn connect() {
     let finish = Closure::<dyn Fn(f64, bool, JsValue)>::new(|call, failed, value: JsValue| {
         let result = if failed {
-            Err(ModuleError::Host {
-                message: value.as_string().unwrap_or_default(),
+            // Without a message the View is gone.
+            Err(match value.as_string() {
+                Some(message) => ModuleError::Host { message },
+                None => ModuleError::Detached,
             })
         } else {
             Ok(decode(&value))
@@ -172,6 +174,7 @@ fn encode_value(value: &WhiskerValue) -> Words {
         WhiskerValue::Int(value) => words(*value),
         WhiskerValue::Float(value) => words(value.to_bits() as i64),
         WhiskerValue::String(text) => [text.as_ptr() as u32, text.len() as u32],
+        WhiskerValue::Bytes(bytes) => [bytes.as_ptr() as u32, bytes.len() as u32],
         _ => [0, 0],
     }
 }
@@ -213,6 +216,7 @@ fn encode(argument: &Argument<'_>) -> Words {
         Argument::Number(value) => words(value.to_bits() as i64),
         Argument::Case(position) => [*position, 0],
         Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
+        Argument::Bytes(bytes) => [bytes.as_ptr() as u32, bytes.len() as u32],
     }
 }
 

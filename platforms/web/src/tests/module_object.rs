@@ -33,12 +33,21 @@ async fn load() {
         }}
         class Clip extends ModuleView {{
           view = document.createElement('video');
+          async capture(signal) {{
+            events.push('capture');
+            await new Promise((resolve) => signal.addEventListener('abort', resolve));
+            events.push('aborted');
+          }}
           propsApplied() {{ events.push(`applied ${{this.view.offsetWidth}}`); }}
           close() {{ events.push(`close ${{this.view.isConnected}}`); }}
         }}
         registerView('web:Clip', 1n, () => new Clip(), (target, member, call) => {{
           if (member === 1) events.push(`src ${{call.text(1)}}`);
-          else events.push(`seek ${{call.f64(1)}} ${{call.bool(2)}}`);
+          else if (member === 3) events.push(`seek ${{call.f64(1)}} ${{call.bool(2)}}`);
+          else if (member === 4) events.push(JSON.stringify(call.list(1, (reader) => [
+            reader.text(), reader.i32(), reader.optional(() => reader.f32()) ?? null, reader.i64() + '', reader.f64(), reader.bool(),
+          ])));
+          else call.start(1, 'capture', [], (value) => value);
         }});
         register('web:Echo', 0xfedcba9876543210n, (method, call) => {{
           switch (method) {{
@@ -100,6 +109,16 @@ async fn load() {
     let loaded = import.call1(&JsValue::NULL, &url.into()).unwrap();
     JsFuture::from(js_sys::Promise::from(loaded)).await.unwrap();
     connect();
+}
+
+async fn later() {
+    let later = js_sys::Promise::new(&mut |resolve, _| {
+        web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback(&resolve)
+            .unwrap();
+    });
+    JsFuture::from(later).await.unwrap();
 }
 
 #[wasm_bindgen_test]
@@ -164,13 +183,7 @@ async fn async_methods_start_after_the_call_and_delay_close() {
     class
         .call(7, &[object, Argument::Call((1 << 32) + 1)])
         .unwrap();
-    let later = js_sys::Promise::new(&mut |resolve, _| {
-        web_sys::window()
-            .unwrap()
-            .set_timeout_with_callback(&resolve)
-            .unwrap();
-    });
-    JsFuture::from(later).await.unwrap();
+    later().await;
     assert_eq!(events(), "aborted,close");
 }
 
@@ -326,10 +339,14 @@ async fn views_receive_every_prop_before_the_operations() {
         property: whisker_protocol::PropertyId::view_member(member),
         value,
     };
-    let seek = |to| Operation::InvokeCommand {
+    let run = |member, arguments| Operation::InvokeCommand {
         node,
-        command: whisker_protocol::CommandId::view_member(2),
-        arguments: WhiskerValue::Array(vec![WhiskerValue::Float(to), WhiskerValue::Bool(true)]),
+        command: whisker_protocol::CommandId::view_member(member),
+        arguments,
+    };
+    let seek = |to| {
+        let arguments = vec![WhiskerValue::Float(to), WhiskerValue::Bool(true)];
+        run(3, WhiskerValue::Array(arguments))
     };
     let object = [1 << 32 | 60, i64::from(clip.view())].map(WhiskerValue::Int);
     let create = || {
@@ -374,6 +391,43 @@ async fn views_receive_every_prop_before_the_operations() {
 
     present(FrameMode::Delta, vec![seek(2.0)]);
     assert_eq!(events(), "seek 2 true");
+    let mut packed = vec![1, 0, 0, 0, 2, 0, 0, 0, 0xC3, 0xA9];
+    packed.extend((-3_i32).to_le_bytes());
+    packed.extend([0]);
+    packed.extend((-1_i64).to_le_bytes());
+    packed.extend(1.5_f64.to_le_bytes());
+    packed.extend([1]);
+    present(
+        FrameMode::Delta,
+        vec![
+            run(4, WhiskerValue::Bytes(packed)),
+            run(4, WhiskerValue::Bytes(vec![0; 4])),
+        ],
+    );
+    assert_eq!(events(), r#"[["é",-3,null,"-1",1.5,true]],[]"#);
+
+    let [first, second, third] = [1, 2, 3].map(|call| WhiskerValue::Int((1 << 32) + call));
+    present(
+        FrameMode::Delta,
+        vec![
+            run(5, first.clone()),
+            run(5, second.clone()),
+            run(5, third),
+            run(2, second),
+        ],
+    );
+    assert_eq!(events(), "");
+    later().await;
+    assert_eq!(events(), "capture,capture");
+    present(FrameMode::Delta, vec![run(2, first)]);
+    later().await;
+    assert_eq!(events(), "aborted");
+    present(FrameMode::Delta, vec![Operation::DeleteNode { node }]);
+    assert_eq!(events(), "");
+    later().await;
+    assert_eq!(events(), "aborted,close false");
+    present(FrameMode::Snapshot, create());
+    events();
     present(FrameMode::Snapshot, create());
     assert_eq!(events(), "close false,src é,applied 32,seek 1.5 true");
     assert_eq!(videos(), 1);

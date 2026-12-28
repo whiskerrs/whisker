@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 3;
+pub const GLUE_VERSION: u32 = 4;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -89,6 +89,8 @@ pub enum Type {
     Str,
     String,
     Option(Box<Type>),
+    /// `Vec<T>`, only as an argument.
+    List(Box<Type>),
     Data(Ident),
 }
 
@@ -290,6 +292,7 @@ fn parse_struct(item: &ItemStruct) -> Result<Data> {
             if contains(&ty, &Type::Str) || contains(&ty, &Type::Unit) {
                 return Err(Error::new(field.ty.span(), "a field cannot have this type"));
             }
+            not_a_list(&ty, &field.ty)?;
             Ok((field.ident.clone().expect("named field"), ty))
         })
         .collect::<Result<_>>()?;
@@ -341,12 +344,12 @@ fn in_view(method: &Method) -> Result<()> {
     if RESERVED_IN_VIEWS.contains(&name.unraw().to_string().as_str()) {
         return error(format!("`{name}` is reserved for every View"));
     }
-    if method.is_async {
-        return error("an `async` operation is not implemented yet".into());
+    if method.is_async && method.prop.is_some() {
+        return error("a prop cannot be `async`".into());
     }
-    if method.fallible {
+    if method.fallible && !method.is_async {
         return error(
-            "an operation returns nothing, because it runs with the next frame. A trait for `#[whisker::module]` needs `new`"
+            "an operation returns nothing unless it is `async`, because it runs with the next frame. A trait for `#[whisker::module]` needs `new`"
                 .into(),
         );
     }
@@ -417,7 +420,7 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
             if matches!(ty, Type::Unit | Type::String | Type::Option(_)) {
                 return Err(Error::new(
                     argument.span(),
-                    "only `bool`, numbers, `&str` and enum arguments are implemented so far",
+                    "only `bool`, numbers, `&str`, enum and `Vec` arguments are implemented so far",
                 ));
             }
             Ok((name, ty))
@@ -534,6 +537,7 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             if contains(&ty, &Type::Unit) {
                 return Err(Error::new(argument.span(), "an argument cannot be `()`"));
             }
+            not_a_list(&ty, argument)?;
             Ok((name, ty))
         })
         .collect::<Result<_>>()?;
@@ -585,6 +589,7 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
     if contains(&value_type, &Type::Str) {
         return Err(Error::new(value.span(), "a method returns `String`"));
     }
+    not_a_list(&value_type, value)?;
     Ok((value_type, true))
 }
 
@@ -609,6 +614,20 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
             )),
             inner => Ok(Type::Option(Box::new(inner))),
         };
+    }
+    if let Some((name, arguments)) = generic(ty)
+        && name == "Vec"
+        && let [item] = &arguments[..]
+    {
+        if plain_name(item).is_some_and(|name| name == "u8") {
+            return Err(Error::new(ty.span(), "`Vec<u8>` is not implemented yet"));
+        }
+        let parsed = parse_type(item)?;
+        if contains(&parsed, &Type::Str) || contains(&parsed, &Type::Unit) {
+            return Err(Error::new(item.span(), "a `Vec` cannot contain this type"));
+        }
+        not_a_list(&parsed, item)?;
+        return Ok(Type::List(Box::new(parsed)));
     }
     let Some(name) = plain_name(ty) else {
         return Err(Error::new(
@@ -640,7 +659,22 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
 }
 
 fn contains(ty: &Type, wanted: &Type) -> bool {
-    ty == wanted || matches!(ty, Type::Option(inner) if contains(inner, wanted))
+    ty == wanted || matches!(ty, Type::Option(inner) | Type::List(inner) if contains(inner, wanted))
+}
+
+fn not_a_list(ty: &Type, at: &impl Spanned) -> Result<()> {
+    let is_list = match ty {
+        Type::List(_) => true,
+        Type::Option(inner) => matches!(**inner, Type::List(_)),
+        _ => false,
+    };
+    if is_list {
+        return Err(Error::new(
+            at.span(),
+            "`Vec` is implemented only as an argument of a method so far",
+        ));
+    }
+    Ok(())
 }
 
 fn no_generics(generics: &syn::Generics) -> Result<()> {
@@ -831,6 +865,7 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
         Type::Option(inner) => {
             hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
         }
+        Type::List(inner) => hash_number(hash_text(HASH_START, "Vec"), type_value(inner, data)?),
         Type::Data(name) => {
             let name = name.unraw().to_string();
             let found = data
@@ -923,6 +958,26 @@ mod tests {
                 "cannot be generic",
             ),
             (
+                format!("{new} fn set(&self, to: Vec<u8>);"),
+                "`Vec<u8>` is not implemented yet",
+            ),
+            (
+                format!("{new} fn set(&self, to: Vec<&str>);"),
+                "cannot contain this type",
+            ),
+            (
+                format!("{new} fn set(&self, to: Vec<Vec<bool>>);"),
+                "only as an argument",
+            ),
+            (
+                format!("{new} fn at(&self) -> Result<Option<Vec<bool>>, ModuleError>;"),
+                "only as an argument",
+            ),
+            (
+                format!("{new} fn all(&self) -> Result<Vec<bool>, ModuleError>;"),
+                "only as an argument",
+            ),
+            (
                 format!("{new} async fn load(&self);"),
                 "must return `Result`",
             ),
@@ -973,9 +1028,10 @@ mod tests {
                 "fn at(&self) -> Result<f64, ModuleError>;",
                 "returns nothing",
             ),
+            ("async fn at(&self);", "must return `Result`"),
             (
-                "async fn at(&self) -> Result<f64, ModuleError>;",
-                "not implemented yet",
+                "#[prop] async fn set_a(&self, a: i32) -> Result<(), ModuleError>;",
+                "cannot be `async`",
             ),
             (
                 "fn new() -> Result<Self, ModuleError>; #[prop] fn set_a(&self, a: i32);",
@@ -1053,6 +1109,10 @@ mod tests {
                 "takes `String`",
             ),
             ("impl P { fn on(&self, a: ()) {} }", "cannot be `()`"),
+            (
+                "impl P { fn on(&self, a: Vec<bool>) {} }",
+                "only as an argument of a method",
+            ),
             ("impl P { fn on(&self) -> bool {} }", "not implemented yet"),
             ("impl P { async fn on(&self) {} }", "not implemented yet"),
             ("impl P { fn on() {} }", "not implemented yet"),

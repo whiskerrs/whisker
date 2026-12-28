@@ -55,6 +55,8 @@ impl NotesSpec for FakeNotes {
 
     fn rename(&self, _: &str) {}
 
+    fn tag(&self, _: Vec<String>, _: Vec<Note>, _: Vec<Option<f32>>) {}
+
     fn width(&self) -> Result<Option<f64>, ModuleError> {
         unreachable!()
     }

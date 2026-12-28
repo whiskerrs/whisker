@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use whisker_runtime::module_object::{
-    OBJECT, Object, ViewClass, attach_view, view_class, warn_missing_view,
+    Id, ModuleError, OBJECT, Object, Returned, ViewClass, attach_view, view_class, wait_view,
+    warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
@@ -170,8 +171,8 @@ pub struct Link(StoredValue<Rc<RefCell<Uses>>>);
 
 #[derive(Default)]
 struct Uses {
-    /// The last one is current. `false` marks one without a Host object.
-    elements: Vec<(Element, bool)>,
+    /// The last one is current. It has no [`Id`] without a Host object.
+    elements: Vec<(Element, Option<Id>)>,
     was_attached: bool,
 }
 
@@ -180,15 +181,26 @@ impl Link {
         Self(StoredValue::new(Rc::default()))
     }
 
-    fn current(self) -> Option<(Element, bool)> {
+    fn current(self) -> Option<(Element, Option<Id>)> {
         self.0.try_get()?.borrow().elements.last().copied()
     }
 
     /// Queues an operation. Does nothing while the View is not on screen.
     pub fn run(self, member: u32, arguments: impl FnOnce() -> WhiskerValue) {
-        if let Some((element, true)) = self.current() {
+        if let Some((element, Some(_))) = self.current() {
             run_view_member(element, member, arguments());
         }
+    }
+
+    /// Runs an `async` operation, whose last argument is the number `arguments` receives.
+    pub async fn wait<R: Returned + 'static>(
+        self,
+        member: u32,
+        arguments: impl FnOnce(i64) -> WhiskerValue,
+    ) -> Result<R, ModuleError> {
+        let (element, id) = self.current().ok_or(ModuleError::Detached)?;
+        let id = id.ok_or(ModuleError::Unavailable)?;
+        wait_view(id, element, member, arguments).await
     }
 }
 
@@ -230,10 +242,14 @@ impl<T: Declared> Placed<T> {
             .and_then(|(_, view)| view)
             .unwrap_or_else(<T as View>::create);
         let link = view.link();
-        let has_host = self.has_host;
+        let id = self.class.take().map(|class| {
+            let (id, object) = attach_view(view, class);
+            set_view_member(element, OBJECT, object);
+            id
+        });
         let was_attached = link.0.try_get().is_some_and(|uses| {
             let mut uses = uses.borrow_mut();
-            uses.elements.push((element, has_host));
+            uses.elements.push((element, id));
             std::mem::replace(&mut uses.was_attached, true)
         });
         if was_attached {
@@ -263,10 +279,6 @@ impl<T: Declared> Placed<T> {
                 T::NAME
             );
         });
-        if let Some(class) = self.class.take() {
-            let (_, object) = attach_view(view, class);
-            set_view_member(element, OBJECT, object);
-        }
         view
     }
 

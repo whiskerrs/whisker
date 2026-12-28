@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -228,7 +229,19 @@ class ModuleGlueTest {
             override fun create(context: ViewContext) = Clip(calls).apply { moved() }
 
             override fun run(target: ModuleView, member: Int, arguments: ModuleReader) {
-                calls += if (member == 1) "src ${arguments.text()}" else "seek ${arguments.number()}"
+                when (member) {
+                    1 -> calls += "src ${arguments.text()}"
+                    3 -> calls += "seek ${arguments.number()}"
+                    4 -> calls += "sizes ${arguments.list { it.optional { it.f32() } }}"
+                    else -> ModuleGlue.start(target, arguments.integer()) {
+                        try {
+                            delay(1000)
+                        } finally {
+                            withContext(NonCancellable) { delay(10) }
+                            calls += "stopped"
+                        }
+                    }
+                }
             }
         })
         val number = ModuleGlue.resolve("test:Clip")!!.view.toLong()
@@ -257,18 +270,37 @@ class ModuleGlueTest {
         val text = "é".encodeToByteArray()
         record(9, 0) { putLong(id(60, 1)).putLong(number) }
         record(9, 1) { putInt(text.size).put(text) }
-        record(9, 2 or Int.MIN_VALUE) { putDouble(1.5) }
+        record(9, 3 or Int.MIN_VALUE) { putDouble(1.5) }
         // Its element is gone.
         record(10, 1) { putInt(text.size).put(text) }
         apply()
         assertEquals(listOf("src é", "applied", "seek 1.5"), calls)
-        record(9, 2 or Int.MIN_VALUE) { putDouble(2.0) }
+        record(9, 4 or Int.MIN_VALUE) { putInt(2).put(1).putFloat(0.5f).put(0) }
+        record(9, 3 or Int.MIN_VALUE) { putDouble(2.0) }
         apply()
-        assertEquals("seek 2.0", calls.last())
+        assertEquals(listOf("sizes [0.5, null]", "seek 2.0"), calls.takeLast(2))
         assertEquals(List(2) { "${id(60, 1)} 1 7" }, sent)
 
+        for (call in 1L..2L) record(9, 5 or Int.MIN_VALUE) { putLong(call) }
+        record(9, 2 or Int.MIN_VALUE) { putLong(2) }
+        apply()
+        main.scheduler.runCurrent()
+        record(9, 2 or Int.MIN_VALUE) { putLong(1) }
+        apply()
+        main.scheduler.advanceUntilIdle()
+        assertEquals("only the call that had started has to stop", "stopped", calls.last())
+        assertEquals(1, calls.count { it == "stopped" })
+
+        finished.clear()
+        for (call in 4L..5L) record(9, 5 or Int.MIN_VALUE) { putLong(call) }
+        apply()
+        main.scheduler.runCurrent()
         ModuleGlue.closeView(placed.getValue(9))
+        assertEquals(listOf("4 true 0 ", "5 true 0 "), finished.sorted())
+        assertFalse("close" in calls)
+        main.scheduler.advanceUntilIdle()
         assertEquals("close", calls.last())
+        assertEquals(1, calls.count { it == "close" })
         assertEquals("a closed View is not heard", 2, sent.size)
     }
 }

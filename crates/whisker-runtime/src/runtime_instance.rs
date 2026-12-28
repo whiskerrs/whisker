@@ -368,6 +368,50 @@ mod tests {
     }
 
     #[test]
+    fn one_drive_alternates_between_posted_closures_and_the_tasks_they_wake() {
+        __reset_for_tests();
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(81).unwrap(),
+            StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
+        );
+        let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        runtime.mount(|| create_element(ElementTag::View)).unwrap();
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runtime.context.enter(|| {
+            let dispatcher = crate::runtime_dispatcher().unwrap();
+            for step in 0..3 {
+                let (sender, receiver) = futures_channel::oneshot::channel();
+                let seen = Arc::clone(&order);
+                crate::task::spawn_local(async move {
+                    let _ = receiver.await;
+                    seen.lock().unwrap().push(format!("task {step}"));
+                });
+                let seen = Arc::clone(&order);
+                dispatcher.post(move || {
+                    seen.lock().unwrap().push(format!("closure {step}"));
+                    let _ = sender.send(());
+                });
+                dispatcher.post_tasks();
+                dispatcher.post_tasks();
+            }
+        });
+
+        runtime.drive_background().unwrap();
+
+        assert_eq!(
+            *order.lock().unwrap(),
+            [
+                "closure 0",
+                "task 0",
+                "closure 1",
+                "task 1",
+                "closure 2",
+                "task 2"
+            ]
+        );
+    }
+
+    #[test]
     fn reentrant_host_events_are_queued_and_drained_in_fifo_order() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
@@ -940,6 +984,19 @@ enum PendingHostEvent {
     },
     Measurement(MeasurementReady),
     Resource(ResourceEvent),
+}
+
+/// Runs effects and ready tasks, and the `waiting` posted closures that come after them.
+fn run_tasks(mut waiting: usize) {
+    loop {
+        reactive::flush();
+        crate::task::run_until_stalled();
+        if waiting == 0 {
+            break;
+        }
+        waiting = crate::dispatch::continue_dispatches(waiting);
+    }
+    reactive::flush();
 }
 
 const HOST_EVENT_QUEUE_CAP: usize = 4096;
@@ -1647,12 +1704,10 @@ impl RuntimeInstance {
             view::with_installed_renderer(surface.renderer(), || {
                 self.activations.borrow_mut().clear();
                 surface.clear_active_pointers();
-                crate::drain_runtime_dispatches();
+                let waiting = crate::dispatch::start_dispatches();
                 self.drain_pending_host_events()?;
                 surface.begin_mutation_batch();
-                reactive::flush();
-                crate::task::run_until_stalled();
-                reactive::flush();
+                run_tasks(waiting);
                 reactive::flush_mounts();
                 surface
                     .finish_mutation_batch()
@@ -1691,7 +1746,7 @@ impl RuntimeInstance {
                     .update_environment(environment)
                     .map_err(RuntimeDriveError::Environment)?;
                 crate::viewport::publish(environment);
-                crate::drain_runtime_dispatches();
+                let waiting = crate::dispatch::start_dispatches();
                 self.drain_pending_host_events()
                     .map_err(RuntimeDriveError::HostEvent)?;
                 // Use the Host frame clock so idle, stationary pointers also
@@ -1707,9 +1762,7 @@ impl RuntimeInstance {
                 }
                 surface.begin_mutation_batch();
                 crate::anim_hook::step(timestamp_ms);
-                reactive::flush();
-                crate::task::run_until_stalled();
-                reactive::flush();
+                run_tasks(waiting);
                 reactive::flush_mounts();
                 surface
                     .finish_mutation_batch()

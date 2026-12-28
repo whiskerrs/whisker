@@ -38,6 +38,11 @@ impl NotesSpec for FakeNotes {
         self.calls.borrow_mut().push(format!("rename {to}"));
     }
 
+    fn tag(&self, tags: Vec<String>, notes: Vec<Note>, widths: Vec<Option<f32>>) {
+        let call = format!("tag {tags:?} {} {widths:?}", notes.len());
+        self.calls.borrow_mut().push(call);
+    }
+
     fn read(&self, name: &str) -> Result<Option<String>, ModuleError> {
         Ok((name == "known").then(|| format!("{} text", self.folder)))
     }
@@ -106,7 +111,11 @@ async fn calls_reach_the_fake_until_the_object_ends() {
     let fakes = whisker::test::set_host::<Notes, FakeNotes>();
     let notes = Notes::new("inbox", false).unwrap();
     notes.rename("archive");
-    assert_eq!(*fakes.alive()[0].calls.borrow(), ["rename archive"]);
+    notes.tag(vec!["a".into()], Vec::new(), vec![None, Some(0.5)]);
+    assert_eq!(
+        *fakes.alive()[0].calls.borrow(),
+        ["rename archive", r#"tag ["a"] 0 [None, Some(0.5)]"#]
+    );
     assert_eq!(notes.read("known"), Ok(Some("inbox text".into())));
     assert_eq!(notes.read("unknown"), Ok(None));
     assert!(notes.first().unwrap().pinned);

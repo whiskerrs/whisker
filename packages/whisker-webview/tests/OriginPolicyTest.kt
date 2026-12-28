@@ -1,6 +1,6 @@
 // Run from packages/whisker-webview:
-// mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/elements/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar && java -jar build/origin-policy.jar tests
-package rs.whisker.elements.webview
+// mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/modules/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar && java -jar build/origin-policy.jar tests
+package rs.whisker.modules.webview
 
 import java.io.File
 

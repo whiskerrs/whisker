@@ -67,6 +67,10 @@ open class ModuleInstance: NSObject {
     var waiting: [(handler: UInt32, arguments: ModuleWriter)] = []
     /// Handlers do nothing from then on.
     var ended = false
+    /// How many `async` methods run.
+    var running = 0
+    /// Set when the object has ended while its `async` methods still run.
+    var closeWhenIdle: (() -> Void)?
 
     func connect(_ id: Int64) {
         lock.lock()
@@ -85,7 +89,8 @@ public protocol ModuleViewMethods: AnyObject {
     /// Runs after all props of one frame.
     func propsApplied()
 
-    /// Releases what the object holds. Runs once, when the View leaves the screen.
+    /// Releases what the object holds. Runs once, when the View has left the screen and its
+    /// `async` operations, which that cancels, have finished.
     func close()
 }
 
@@ -102,10 +107,6 @@ open class ModuleView: ModuleInstance {
 
 /// The base of every class generated for a `#[whisker::module]`.
 open class ModuleObject: ModuleInstance {
-    var running = 0
-    /// Set when the object has ended while its `async` methods still run.
-    var close: (() -> Void)?
-
     /// Ends the object, from any thread. Handlers called before this still run, later ones do
     /// not. Its running `async` methods are cancelled, and `close` runs after them.
     public final func end() { ModuleGlue.notify(self, ModuleGlue.end) { _ in } }

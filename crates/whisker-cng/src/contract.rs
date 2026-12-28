@@ -47,6 +47,37 @@ impl Object {
 }
 
 impl Contract {
+    /// The data that a `Vec` argument contains, which the Host has to read.
+    fn read_data(&self) -> impl Iterator<Item = &Data> {
+        let methods = self.objects.iter().map(|object| &object.methods);
+        let methods =
+            methods.flat_map(|methods| methods.constructor.iter().chain(&methods.methods));
+        let mut waiting: Vec<&Type> = methods
+            .flat_map(|method| &method.arguments)
+            .map(|(_, ty)| ty)
+            .filter(|ty| matches!(ty, Type::List(_)))
+            .collect();
+        let mut names = std::collections::BTreeSet::new();
+        while let Some(ty) = waiting.pop() {
+            match ty {
+                Type::List(inner) | Type::Option(inner) => waiting.push(inner),
+                Type::Data(name) if names.insert(name.unraw().to_string()) => {
+                    let data = self
+                        .data
+                        .iter()
+                        .find(|data| data.name.unraw() == name.unraw());
+                    if let Some(DataKind::Struct(fields)) = data.map(|data| &data.kind) {
+                        waiting.extend(fields.iter().map(|(_, ty)| ty));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.data
+            .iter()
+            .filter(move |data| names.contains(&data.name.unraw().to_string()))
+    }
+
     /// Reads the crate whose library starts at `lib_source`. `None` when it has no contract.
     pub fn read(lib_source: &Path) -> Result<Option<Self>> {
         let mut reader = Reader::default();
@@ -463,6 +494,7 @@ mod tests {
             async fn length(&self, line: i32) -> Result<f64, ModuleError>;
             fn width(&self) -> Result<Option<f32>, ModuleError>;
             async fn next(&self) -> Result<Option<Note>, ModuleError>;
+            async fn tag(&self, tags: Vec<String>, orders: Vec<Order>) -> Result<(), ModuleError>;
         }
         #[whisker::handlers] impl Notes {
             fn on_change(&self, note: Option<Note>, by: Order) {}
@@ -482,9 +514,12 @@ mod tests {
                 #[prop(default = Fit::Cover)] fn set_fit(&self, fit: Fit);
                 fn play(&self);
                 fn seek(&self, to: f32, frame: i32, r#in: bool);
+                async fn capture(&self, at: f32, name: &str) -> Result<Option<Fit>, ModuleError>;
+                fn mark(&self, marks: Vec<Mark>, sizes: Vec<Option<f32>>);
             }
             #[whisker::handlers] impl Clip { fn ended(&self, at: f64) {} }
             #[whisker::data] enum Fit { Cover, Contain }
+            #[whisker::data] struct Mark { at: i32, sub_title: Option<String>, fit: Fit }
         ";
         read(&[("lib.rs", source)]).unwrap().unwrap()
     }

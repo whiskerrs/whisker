@@ -221,22 +221,39 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(call(7, 0).bytes, [2] + "Unexpected()".utf8)
     }
 
-    func testViewsReceiveEveryPropBeforeTheOperations() {
+    @MainActor func testViewsReceiveEveryPropBeforeTheOperations() async {
         Clip.calls = []
         ModuleGlue.registerView("test:Clip", check: 1) { _ in
             let clip = Clip()
             clip.moved()
             return clip
-        } run: { _, member, arguments in
-            Clip.calls.append(
-                member == 1 ? "src \(arguments.text())" : "seek \(arguments.number() as Double)")
+        } run: { view, member, arguments in
+            switch member {
+            case 1: Clip.calls.append("src \(arguments.text())")
+            case 3: Clip.calls.append("seek \(arguments.number() as Double)")
+            case 4:
+                let sizes = arguments.list { $0.optional { $0.f32() } }
+                let marks = arguments.list { ($0.text(), $0.i32(), $0.integer() as Int64, $0.bool()) }
+                Clip.calls.append("\(sizes.map { $0 ?? -1 }) \(marks)")
+            default:
+                ModuleGlue.start(view, arguments.integer()) { _ in
+                    Clip.calls.append("started")
+                    while !Task.isCancelled { await Task.yield() }
+                    await Task.yield()
+                    Clip.calls.append("stopped")
+                    return .done
+                }
+            }
         }
         var found = WhiskerMobileModuleClass()
         ModuleGlue.connect({ resolve in
             Array("test:Clip".utf8).withUnsafeBufferPointer {
                 XCTAssertTrue(resolve($0.baseAddress, $0.count, &found))
             }
-        }, finish: { _, _, _, _, _, _ in }, notify: { id, handler, data, count in
+        }, finish: { call, failed, _, _, data, count in
+            let bytes = UnsafeRawBufferPointer(start: data, count: count)
+            Self.finished.append("\(call) \(failed) \(Array(bytes))")
+        }, notify: { id, handler, data, count in
             let bytes = UnsafeRawBufferPointer(start: data, count: count)
             let line = "\(id) \(handler) \(bytes.loadUnaligned(as: Int32.self))"
             Self.lock.withLock { Self.sent.append(line) }
@@ -262,18 +279,38 @@ final class ModuleGlueTests: XCTestCase {
         let text = bytes(UInt32(2)) + Data("é".utf8)
         record(9, 0, bytes(id) + bytes(Int64(found.view)))
         record(9, 1, text)
-        record(9, 2 | operation, bytes(1.5))
+        record(9, 3 | operation, bytes(1.5))
         // Its element is gone.
         record(10, 1, text)
         apply()
         XCTAssertEqual(Clip.calls, ["src é", "applied", "seek 1.5"])
-        record(9, 2 | operation, bytes(2.0))
+        let sizes = bytes(UInt32(2)) + [1] + bytes(Float(0.5)) + [0]
+        let marks = bytes(UInt32(1)) + text + bytes(Int32(-3)) + bytes(Int64(-1)) + [1]
+        record(9, 4 | operation, sizes + marks)
+        record(9, 3 | operation, bytes(2.0))
         apply()
-        XCTAssertEqual(Clip.calls.last, "seek 2.0")
+        XCTAssertEqual(Clip.calls.suffix(2), ["[0.5, -1.0] [(\"é\", -3, -1, true)]", "seek 2.0"])
         XCTAssertEqual(sent(), ["\(id) 1 7", "\(id) 1 7"])
 
+        func waitFor(_ count: Int, _ call: String) async {
+            for _ in 0..<10_000 where Clip.calls.filter({ $0 == call }).count < count { await Task.yield() }
+            XCTAssertEqual(Clip.calls.filter { $0 == call }.count, count)
+        }
+        for call in Int64(1)...3 { record(9, 5 | operation, bytes(call)) }
+        record(9, 2 | operation, bytes(Int64(2)))
+        apply()
+        XCTAssertNotEqual(Clip.calls.last, "started")
+        await waitFor(2, "started")
+        record(9, 2 | operation, bytes(Int64(1)))
+        apply()
+        await waitFor(1, "stopped")
+
+        Self.finished = []
         ModuleGlue.closeView(placed[9]!)
-        XCTAssertEqual(Clip.calls.last, "close")
+        XCTAssertEqual(Self.finished, ["3 true [1]"])
+        XCTAssertFalse(Clip.calls.contains("close"))
+        await waitFor(1, "close")
+        XCTAssertEqual(Clip.calls.suffix(2), ["stopped", "close"])
         XCTAssertEqual(sent().count, 2, "a closed View is not heard")
     }
 }

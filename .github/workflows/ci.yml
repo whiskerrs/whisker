@@ -345,7 +345,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/elements/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar
+      - run: mkdir -p build && kotlinc android/src/main/kotlin/rs/whisker/modules/webview/OriginPolicy.kt tests/OriginPolicyTest.kt -include-runtime -d build/origin-policy.jar
       - run: java -jar build/origin-policy.jar tests
 
   msrv:

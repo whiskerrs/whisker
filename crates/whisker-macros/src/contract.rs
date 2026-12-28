@@ -311,11 +311,12 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
     let data = contract::parse_data(&item)?;
     let name = &data.name;
     let check = check_value(&data.parts());
-    let (read, argument) = match &data.kind {
+    let (read, write, argument) = match &data.kind {
         DataKind::Struct(fields) => {
-            let fields = fields.iter().map(|(field, _)| field);
+            let fields: Vec<_> = fields.iter().map(|(field, _)| field).collect();
             (
                 quote!(Self { #(#fields: __m::Field::read(reader),)* }),
+                quote!(#(__m::Field::write(&self.#fields, bytes);)*),
                 quote!(),
             )
         }
@@ -326,6 +327,7 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                     #(#positions => Self::#cases,)*
                     other => __m::unknown_case(::std::stringify!(#name), other),
                 }),
+                quote!(bytes.extend(__m::Case::position(self).to_le_bytes());),
                 quote! {
                     impl __m::Case for #name {
                         fn position(&self) -> u32 {
@@ -351,6 +353,11 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
             impl __m::Field for #name {
                 fn read(reader: &mut __m::Reader<'_>) -> Self {
                     #read
+                }
+
+                #[allow(unused_variables)]
+                fn write(&self, bytes: &mut ::std::vec::Vec<u8>) {
+                    #write
                 }
             }
 
@@ -661,6 +668,23 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
                 _ => to_value(ty, quote!(&#name)),
             })
             .collect();
+        if method.is_async {
+            let output = rust_type(&method.output);
+            let value = match &values[..] {
+                [] => quote!(::whisker::WhiskerValue::Int(__call)),
+                values => quote!(::whisker::WhiskerValue::Array(
+                    ::std::vec![#(#values,)* ::whisker::WhiskerValue::Int(__call)]
+                )),
+            };
+            return quote! {
+                #(#documentation)*
+                #visibility async fn #name(&self, #(#arguments),*)
+                    -> ::std::result::Result<#output, __m::ModuleError>
+                {
+                    self.__link.wait(#number, |__call| #value).await
+                }
+            };
+        }
         let value = match &values[..] {
             [] => quote!(::whisker::WhiskerValue::Null),
             [value] => value.clone(),
@@ -747,7 +771,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
 
     let received = methods.numbered().map(|(number, method)| {
         let name = &method.name;
-        let arguments = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
+        let read = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
             let ty_name = rust_type(ty);
             match ty {
                 Type::Bool => quote!(arguments.bool(#index)),
@@ -755,10 +779,43 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
                 Type::F32 | Type::F64 => quote!(arguments.number(#index) as #ty_name),
                 Type::Str => quote!(arguments.text(#index)),
                 Type::Data(_) => quote!(arguments.case(#index)),
+                Type::List(_) => quote!(arguments.list(#index)),
                 _ => unreachable!("the parser rejects other arguments"),
             }
         });
-        quote!(#number => <__H as #trait_name>::#name(&self.0, #(#arguments),*))
+        if !method.is_async {
+            return quote!(#number => <__H as #trait_name>::#name(&self.0, #(#read),*));
+        }
+        let names: Vec<_> = method.arguments.iter().map(|(name, _)| name).collect();
+        let owned = method
+            .arguments
+            .iter()
+            .zip(read)
+            .map(|((_, ty), read)| match ty {
+                Type::Str => quote!(::std::string::String::from(#read)),
+                _ => read,
+            });
+        let types = method.arguments.iter().map(|(_, ty)| match ty {
+            Type::Str => quote!(::std::string::String),
+            ty => rust_type(ty),
+        });
+        let passed = method.arguments.iter().map(|(name, ty)| match ty {
+            Type::Str => quote!(&#name),
+            _ => quote!(#name),
+        });
+        let output = rust_type(&method.output);
+        let last = names.len();
+        quote! {
+            #number => {
+                #(let #names: #types = #owned;)*
+                let __number = arguments.integer(#last);
+                let __host = ::std::rc::Rc::clone(&self.0);
+                let __body: __m::HostFuture<#output> = ::std::boxed::Box::pin(async move {
+                    <__H as #trait_name>::#name(&*__host, #(#passed),*).await
+                });
+                __m::start_view_call(__number, __body)
+            }
+        }
     });
     let received = quote!(#(#received,)*);
 
@@ -783,7 +840,13 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
         fn props_applied(&self) {}
     });
 
+    let allow = methods
+        .numbered()
+        .any(|(_, method)| method.is_async)
+        .then(|| quote!(#[allow(async_fn_in_trait)]));
+
     quote! {
+        #allow
         #item
 
         const _: () = {
@@ -875,6 +938,7 @@ fn view_methods(methods: &Methods, mut item: ItemTrait) -> TokenStream {
 fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
     match ty {
         Type::Data(_) => quote!(::whisker::__module::case_value(#value)),
+        Type::List(_) => quote!(::whisker::__module::list_value(#value)),
         _ => quote!(::whisker::__module::Passed::to_value(#value)),
     }
 }
@@ -948,6 +1012,7 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
         Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
+        Type::List(_) => quote!(__m::Argument::Bytes(&__m::pack(&#name))),
         _ => unreachable!("the parser rejects other arguments"),
     });
     std::iter::once(quote!(__m::Argument::Object(#id)))
@@ -968,6 +1033,10 @@ fn rust_type(ty: &Type) -> TokenStream {
         Type::Option(inner) => {
             let inner = rust_type(inner);
             quote!(::std::option::Option<#inner>)
+        }
+        Type::List(inner) => {
+            let inner = rust_type(inner);
+            quote!(::std::vec::Vec<#inner>)
         }
         Type::Data(name) => quote!(#name),
     }

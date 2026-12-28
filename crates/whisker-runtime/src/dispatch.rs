@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::RuntimeWakeHandle;
 
@@ -53,14 +53,20 @@ impl RuntimeDispatcher {
 
     /// Lets the tasks that are ready now run before what is posted after this.
     pub(crate) fn post_tasks(&self) {
-        self.push(Dispatch::Tasks);
+        let is_waiting = matches!(self.lock().queue.back(), Some(Dispatch::Tasks));
+        if !is_waiting {
+            self.push(Dispatch::Tasks);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, DispatchState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn push(&self, dispatch: Dispatch) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.lock();
         if !state.open {
             return false;
         }
@@ -84,10 +90,7 @@ impl RuntimeDispatcher {
 
     /// The number of closures to run now. Anything posted from here on wakes the Host again.
     fn start_draining(&self) -> usize {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.lock();
         state.woken = false;
         state.queue.len()
     }
@@ -101,10 +104,7 @@ impl RuntimeDispatcher {
     }
 
     pub(crate) fn close(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.lock();
         state.open = false;
         state.queue.clear();
     }
@@ -123,25 +123,39 @@ pub(crate) fn swap_active(dispatcher: &mut Option<RuntimeDispatcher>) {
     ACTIVE_DISPATCHER.with_borrow_mut(|active| std::mem::swap(active, dispatcher));
 }
 
+const DISPATCH_CAP: usize = 4096;
+
 /// Drains posted closures for the active instance.
 ///
 /// Host integrations call this only after installing the instance's renderer.
 #[doc(hidden)]
 pub fn drain_runtime_dispatches() {
-    const DISPATCH_CAP: usize = 4096;
-    let dispatcher = runtime_dispatcher();
-    let Some(dispatcher) = dispatcher else {
-        return;
+    start_dispatches();
+}
+
+/// As [`drain_runtime_dispatches`]. Returns the number of closures that wait for the tasks to
+/// run, for [`continue_dispatches`].
+pub(crate) fn start_dispatches() -> usize {
+    // A callback that posts again waits for the next drain, or a self-posting loop would never yield to the Host.
+    let pending = runtime_dispatcher().map_or(0, |dispatcher| dispatcher.start_draining());
+    let waiting = continue_dispatches(pending.min(DISPATCH_CAP));
+    if pending > DISPATCH_CAP {
+        eprintln!(
+            "whisker-runtime: UI dispatch exceeded {DISPATCH_CAP} callbacks; deferring the remainder"
+        );
+    }
+    waiting
+}
+
+pub(crate) fn continue_dispatches(pending: usize) -> usize {
+    let Some(dispatcher) = runtime_dispatcher() else {
+        return 0;
     };
     // Runs after a panic too.
     struct Rest<'a>(&'a RuntimeDispatcher);
     impl Drop for Rest<'_> {
         fn drop(&mut self) {
-            let mut state = self
-                .0
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.0.lock();
             if !state.queue.is_empty() && !std::mem::replace(&mut state.woken, true) {
                 drop(state);
                 self.0.wake.wake();
@@ -149,17 +163,12 @@ pub fn drain_runtime_dispatches() {
         }
     }
     let _rest = Rest(&dispatcher);
-    // A callback that posts again waits for the next drain, or a self-posting loop would never yield to the Host.
-    let pending = dispatcher.start_draining();
-    for _ in 0..pending.min(DISPATCH_CAP) {
+    for run in 1..=pending {
         match dispatcher.pop() {
             Some(Dispatch::Run(callback)) => callback(),
-            Some(Dispatch::Tasks) | None => return,
+            Some(Dispatch::Tasks) => return pending - run,
+            None => break,
         }
     }
-    if pending > DISPATCH_CAP {
-        eprintln!(
-            "whisker-runtime: UI dispatch exceeded {DISPATCH_CAP} callbacks; deferring the remainder"
-        );
-    }
+    0
 }
