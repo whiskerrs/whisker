@@ -20,32 +20,6 @@ constexpr uint8_t kMagic[4] = {0x57, 0x53, 0x44, 0x4C};
 constexpr uint8_t kVersion = 1;
 constexpr size_t kHeaderLen = 6;
 
-std::vector<uint8_t> DecodeBase64(std::string_view text) {
-  auto digit = [](char c) -> int {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-  };
-  std::vector<uint8_t> bytes;
-  uint32_t buffer = 0;
-  int bits = 0;
-  for (char c : text) {
-    if (c == '=') break;
-    int value = digit(c);
-    if (value < 0) return {};
-    buffer = (buffer << 6) | static_cast<uint32_t>(value);
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push_back(static_cast<uint8_t>(buffer >> bits));
-    }
-  }
-  return bytes;
-}
-
 std::optional<D2D1_COLOR_F> ParseHex(std::string_view hex) {
   uint32_t n = 0;
   if (hex.size() != 3 && hex.size() != 6 && hex.size() != 8) return std::nullopt;
@@ -370,7 +344,9 @@ class SvgView : public whisker::ModuleView {
  public:
   using ModuleView::ModuleView;
 
-  void SetDisplayList(std::string_view base64) { display_list_ = DecodeBase64(base64); }
+  void SetDisplayList(const whisker::Value::Bytes* bytes) {
+    display_list_ = bytes ? *bytes : whisker::Value::Bytes{};
+  }
   void SetColor(std::string_view css) { tint_ = ParseColor(css); }
 
   void Draw(ID2D1DeviceContext* context, float width, float height) override {
@@ -389,10 +365,10 @@ class SvgView : public whisker::ModuleView {
 class SvgModule : public whisker::Module {
  public:
   whisker::ModuleDefinition Definition() override {
-    return whisker::ModuleDefinition().Name("Svg").View<SvgView>(
-        "whisker-svg:Svg", [](auto& view) {
+    return whisker::ModuleDefinition().Name("SvgView").View<SvgView>(
+        "whisker-svg:SvgView", [](auto& view) {
           view.Prop("display-list", [](SvgView& svg, const whisker::Value& value) {
-            svg.SetDisplayList(value.AsString().value_or(""));
+            svg.SetDisplayList(value.AsBytes());
           });
           view.Prop("color", [](SvgView& svg, const whisker::Value& value) {
             svg.SetColor(value.AsString().value_or(""));

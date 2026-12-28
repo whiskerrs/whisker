@@ -768,21 +768,37 @@ pub struct RustModule {
 /// `[….platforms.linux]`, which is what Cargo writes into a published package.
 /// The CLI compares the result with a real TOML parser.
 pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, RustModule> {
-    const TABLE: &str = "package.metadata.whisker.module.platforms";
     let mut modules = BTreeMap::<String, RustModule>::new();
-    let mut add = |platform: &str, entry: &str| {
-        let Some((key, value)) = entry.split_once('=') else {
-            return;
-        };
-        let Some(value) = value.trim().strip_prefix('"') else {
-            return;
-        };
-        let value = value.split('"').next().unwrap_or_default().to_owned();
-        let module = modules.entry(platform.trim().to_owned()).or_default();
-        match key.trim() {
-            "module" => module.module = value,
-            "feature" => module.feature = Some(value),
+    for_each_platform_entry(cargo_toml, |platform, key, value| {
+        let module = modules.entry(platform.to_owned()).or_default();
+        match key {
+            "module" => module.module = value.to_owned(),
+            "feature" => module.feature = Some(value.to_owned()),
             _ => {}
+        }
+    });
+    modules.retain(|_, module| !module.module.is_empty());
+    modules
+}
+
+/// Whether `windows = { sources = "…" }` names C++ sources, read as [`rust_modules`] does.
+pub fn has_windows_sources(cargo_toml: &str) -> bool {
+    let mut found = false;
+    for_each_platform_entry(cargo_toml, |platform, key, _| {
+        found |= (platform, key) == ("windows", "sources");
+    });
+    found
+}
+
+/// Calls `add` with the platform, the key, and the string of each entry.
+fn for_each_platform_entry(cargo_toml: &str, mut add: impl FnMut(&str, &str, &str)) {
+    const TABLE: &str = "package.metadata.whisker.module.platforms";
+    let mut add = |platform: &str, entry: &str| {
+        if let Some((key, value)) = entry.split_once('=')
+            && let Some(value) = value.trim().strip_prefix('"')
+        {
+            let value = value.split('"').next().unwrap_or_default();
+            add(platform.trim(), key.trim(), value);
         }
     };
     let mut table = String::new();
@@ -803,8 +819,6 @@ pub fn rust_modules(cargo_toml: &str) -> BTreeMap<String, RustModule> {
             add(platform, line);
         }
     }
-    modules.retain(|_, module| !module.module.is_empty());
-    modules
 }
 
 /// What the check value of an item is computed from, in order.
@@ -1230,6 +1244,29 @@ mod tests {
         });
         assert_eq!(rust_modules(written), expected.clone().into());
         assert_eq!(rust_modules(published), expected.into());
+    }
+
+    #[test]
+    fn finds_the_cpp_sources_an_author_or_cargo_wrote() {
+        let table = "[package.metadata.whisker.module.platforms";
+        for (source, expected) in [
+            (
+                format!("{table}]\nwindows = {{ sources = \"windows\" }}"),
+                true,
+            ),
+            (format!("{table}.windows]\nsources = \"windows\""), true),
+            (
+                format!("{table}]\nwindows = {{ module = \"desktop\" }}"),
+                false,
+            ),
+            (
+                format!("{table}]\nlinux = {{ sources = \"linux\" }}"),
+                false,
+            ),
+            ("[other]\nwindows = { sources = \"windows\" }".into(), false),
+        ] {
+            assert_eq!(has_windows_sources(&source), expected, "{source}");
+        }
     }
 
     #[test]

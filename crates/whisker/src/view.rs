@@ -12,9 +12,12 @@ use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
     Element, create_element, create_element_by_name, run_view_member, set_view_member,
 };
-use whisker_runtime::{ElementTag, MODULE_VIEW_ELEMENT_NAME};
+use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
 
-use crate::ElementRef;
+use crate::{
+    ChildPolicy, ElementMeasurement, ElementPropertySchema, ElementRef, ElementSchema,
+    ElementValueKind, PropertyId,
+};
 
 /// Implemented by `#[whisker::view]`.
 #[diagnostic::on_unimplemented(
@@ -40,6 +43,31 @@ pub trait Declared: View + Object {
     type Props: Default;
     /// One [`Missing`] for each required prop.
     type Missing;
+    /// The props of an implementation in C++, which only Windows can have.
+    const CPP_PROPS: Option<&'static [CppProp]> = None;
+}
+
+/// The number, the name, and the type of a prop.
+pub type CppProp = (u32, &'static str, ElementValueKind);
+
+/// The element that the Windows Host creates for `T`.
+pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
+    let props = T::CPP_PROPS.unwrap_or_default().iter();
+    ElementProviderMetadata::named(ElementSchema {
+        name: T::NAME.to_owned(),
+        child_policy: ChildPolicy::None,
+        measurement: ElementMeasurement::None,
+        text_style: false,
+        properties: props
+            .map(|&(member, name, value)| ElementPropertySchema {
+                property: PropertyId::new(member).expect("props are numbered from FIRST_METHOD"),
+                name: name.to_owned(),
+                value,
+            })
+            .collect(),
+        events: Vec::new(),
+        commands: Vec::new(),
+    })
 }
 
 /// Marks a required prop that the builder does not have yet.
@@ -218,13 +246,15 @@ impl<T: Declared> Placed<T> {
         let class = view_class::<T>();
         let element = if class.is_some() {
             create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
+        } else if T::CPP_PROPS.is_some() {
+            create_element_by_name(T::NAME)
         } else {
             warn_missing_view(T::NAME);
             create_element(ElementTag::View)
         };
         Self {
             element,
-            has_host: class.is_some(),
+            has_host: class.is_some() || T::CPP_PROPS.is_some(),
             class,
             reference: None,
         }

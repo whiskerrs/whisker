@@ -373,14 +373,17 @@ fn ensure_macro_reads(
         _ => None,
     })
     .collect();
-    if declared.is_empty() {
+    let has_windows_sources =
+        matches!(windows, Some(ResolvedPlatformImplementation::CppSources(_)));
+    if declared.is_empty() && !has_windows_sources {
         return Ok(());
     }
     let source = std::fs::read_to_string(cargo_toml)
         .with_context(|| format!("read {}", cargo_toml.display()))?;
     anyhow::ensure!(
-        whisker_macro_syntax::contract::rust_modules(&source) == declared,
-        "module `{package}`: write each Rust module on one line of [package.metadata.whisker.module.platforms], like `linux = {{ module = \"desktop\" }}`"
+        whisker_macro_syntax::contract::rust_modules(&source) == declared
+            && whisker_macro_syntax::contract::has_windows_sources(&source) == has_windows_sources,
+        "module `{package}`: write each platform on one line of [package.metadata.whisker.module.platforms], like `linux = {{ module = \"desktop\" }}`"
     );
     Ok(())
 }

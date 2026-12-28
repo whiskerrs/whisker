@@ -2830,8 +2830,7 @@ mod replace_repro {
 
     /// Two-tab `Switch`; the NON-first branch's leaf renders a
     /// `create_element_by_name` element (standing in for a
-    /// `module_element` / `whisker-svg` `SvgRenderer`, i.e. what
-    /// `whisker-icons::Icon` mounts), tagged `cid=native-b` and given a
+    /// `module_element`), tagged `cid=native-b` and given a
     /// `display-list` attr (a stand-in for the native prop).
     fn switch_with_native_second_branch() -> RouterHandle {
         let tree = CompiledTree::new(RouteTree::Switch(
@@ -2847,11 +2846,10 @@ mod replace_repro {
             el
         };
         let mk_b = move |_: &RouteInstance| {
-            // A named (module_element) element, like `whisker-svg:Svg`.
-            let el = whisker::runtime::view::create_element_by_name("whisker-svg:Svg");
+            let el = whisker::runtime::view::create_element_by_name("example:Native");
             whisker::runtime::view::set_attribute(el, "cid", "native-b");
             // The prop the native view needs to paint — dispatched here,
-            // at mount, exactly as `apply_attr` does for a real Svg.
+            // at mount, exactly as `apply_attr` does for a real one.
             whisker::runtime::view::set_attribute(el, "display-list", "AAAA");
             el
         };

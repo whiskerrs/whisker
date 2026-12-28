@@ -46,7 +46,7 @@
 //!
 //! This crate has no native side — rendering is delegated to
 //! `whisker-svg`, whose platform replayers live at
-//! `packages/whisker-svg/{ios,android}/`. Icon bytes are vendored
+//! `packages/whisker-svg/{android,apple}/`. Icon bytes are vendored
 //! under `packages/whisker-icons/vendor/lucide/`.
 
 use whisker::css::ext::{em, percent, px, rem, vh, vw};

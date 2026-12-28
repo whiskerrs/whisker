@@ -39,6 +39,8 @@ const RETIRED_CRATES: &[&str] = &[
     "whisker-local-store-desktop",
     "whisker-local-store-web",
     "whisker-router-web",
+    "whisker-svg-linux",
+    "whisker-svg-web",
     "whisker-video-web",
     "whisker-web-browser-desktop",
     "whisker-web-browser-web",

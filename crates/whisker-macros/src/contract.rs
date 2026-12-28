@@ -375,14 +375,20 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
 pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream> {
     let methods = contract::parse_methods(object, &item)?;
     let Some(new) = &methods.constructor else {
-        return Ok(view_methods(&methods, item, &linked_hosts()?));
+        let cargo_toml = cargo_toml();
+        return Ok(view_methods(
+            &methods,
+            item,
+            &linked_hosts(&cargo_toml)?,
+            contract::has_windows_sources(&cargo_toml),
+        ));
     };
     let object = &methods.object;
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
     let identity = identity(&methods);
 
-    let linked = linked_hosts()?.into_iter().map(|host| {
+    let linked = linked_hosts(&cargo_toml())?.into_iter().map(|host| {
         let RustHost {
             condition, module, ..
         } = host;
@@ -641,7 +647,12 @@ fn documentation(item: &ItemTrait, method: &Method) -> Vec<syn::Attribute> {
 }
 
 /// A trait without `new`, which declares the props and operations of a View.
-fn view_methods(methods: &Methods, mut item: ItemTrait, hosts: &[RustHost]) -> TokenStream {
+fn view_methods(
+    methods: &Methods,
+    mut item: ItemTrait,
+    hosts: &[RustHost],
+    has_cpp_view: bool,
+) -> TokenStream {
     let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
     let builder = builder_name(object);
@@ -766,6 +777,25 @@ fn view_methods(methods: &Methods, mut item: ItemTrait, hosts: &[RustHost]) -> T
     });
     let sent = quote!(#(#sent)*);
 
+    let (cpp_props, cpp_element) = has_cpp_view
+        .then(|| {
+            let props = props.iter().map(|(number, _, prop, ty, _)| {
+                let name = prop.name.unraw().to_string().replace('_', "-");
+                let kind = match ty {
+                    Type::Bool => "Bool",
+                    Type::I32 | Type::I64 => "Int",
+                    Type::F32 | Type::F64 => "Float",
+                    Type::Str => "String",
+                    Type::Bytes => "Bytes",
+                    _ => return quote!(compile_error!("a View in C++ cannot have this prop yet")),
+                };
+                let kind = quote::format_ident!("{kind}");
+                quote!((#number, #name, ::whisker::ElementValueKind::#kind))
+            });
+            cpp_view(object, props)
+        })
+        .unzip();
+
     let received = methods.numbered().map(|(number, method)| {
         let name = &method.name;
         let read = method.arguments.iter().enumerate().map(|(index, (_, ty))| {
@@ -866,7 +896,10 @@ fn view_methods(methods: &Methods, mut item: ItemTrait, hosts: &[RustHost]) -> T
             impl __v::Declared for #object {
                 type Props = Props;
                 type Missing = (#(#missing,)*);
+                #cpp_props
             }
+
+            #cpp_element
 
             #(
                 #[diagnostic::on_unimplemented(
@@ -930,6 +963,29 @@ fn view_methods(methods: &Methods, mut item: ItemTrait, hosts: &[RustHost]) -> T
     }
 }
 
+/// The constant and the item of a View written in C++. The Windows Host finds an element and its
+/// props by name.
+fn cpp_view(
+    object: &Ident,
+    props: impl Iterator<Item = TokenStream>,
+) -> (TokenStream, TokenStream) {
+    let constant = quote! {
+        #[cfg(target_os = "windows")]
+        const CPP_PROPS: ::std::option::Option<&'static [__v::CppProp]> =
+            ::std::option::Option::Some(&[#(#props),*]);
+    };
+    let element = quote! {
+        #[cfg(target_os = "windows")]
+        #[::whisker::runtime::__linked_elements::distributed_slice(
+            ::whisker::runtime::__linked_elements::LINKED_ELEMENT_PROVIDERS
+        )]
+        #[linkme(crate = ::whisker::runtime::__linked_elements)]
+        static CPP_ELEMENT: fn() -> ::whisker::ElementProviderMetadata =
+            __v::cpp_element::<#object>;
+    };
+    (constant, element)
+}
+
 /// The value a frame carries for an argument. `value` is a reference.
 fn to_value(ty: &Type, value: TokenStream) -> TokenStream {
     match ty {
@@ -968,14 +1024,18 @@ pub(crate) fn test(mut function: ItemFn) -> Result<TokenStream> {
     })
 }
 
+/// The Cargo.toml of the crate being compiled.
+fn cargo_toml() -> String {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .and_then(|directory| {
+            std::fs::read_to_string(std::path::Path::new(&directory).join("Cargo.toml")).ok()
+        })
+        .unwrap_or_default()
+}
+
 /// The `module = "…"` entries of the crate being compiled, with the target each one is for.
-fn linked_hosts() -> Result<Vec<RustHost>> {
-    let Some(source) = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|directory| {
-        std::fs::read_to_string(std::path::Path::new(&directory).join("Cargo.toml")).ok()
-    }) else {
-        return Ok(Vec::new());
-    };
-    contract::rust_modules(&source)
+fn linked_hosts(cargo_toml: &str) -> Result<Vec<RustHost>> {
+    contract::rust_modules(cargo_toml)
         .into_iter()
         .map(|(platform, contract::RustModule { module, feature })| {
             let mut condition = match platform.as_str() {
