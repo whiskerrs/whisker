@@ -59,9 +59,18 @@ impl From<ModuleError> for Torn {
     }
 }
 
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
+enum Tree {
+    Leaf(Vec<u8>),
+    Branch(Vec<Tree>),
+    Named(BTreeMap<String, Option<Tree>>),
+}
+
 #[whisker::module]
 struct Canvas {
     seen: RwSignal<Vec<Shade>>,
+    grown: RwSignal<Vec<Tree>>,
 }
 
 #[whisker::methods(Canvas)]
@@ -71,12 +80,18 @@ trait CanvasSpec {
     fn brushes(&self) -> Result<Vec<Brush>, ModuleError>;
     fn shades(&self) -> Result<Option<BTreeMap<String, Shade>>, Torn>;
     async fn dry(&self, brush: Brush, note: Option<&str>) -> Result<Shade, PaintError>;
+    fn grow(&self, tree: Tree) -> Result<Vec<u8>, ModuleError>;
+    async fn print(&self, image: &[u8]) -> Result<Vec<u8>, ModuleError>;
 }
 
 #[whisker::handlers]
 impl Canvas {
     fn on_paint(&self, shades: Vec<Shade>) {
         self.seen.set(shades);
+    }
+
+    fn on_grown(&self, tree: Tree, image: Vec<u8>) {
+        self.grown.set(vec![tree, Tree::Leaf(image)]);
     }
 }
 
@@ -130,6 +145,26 @@ impl CanvasSpec for FakeCanvas {
             None => Err(PaintError::Dried),
         }
     }
+
+    fn grow(&self, tree: Tree) -> Result<Vec<u8>, ModuleError> {
+        self.handlers.on_grown(tree.clone(), vec![7]);
+        Ok(tree.pack())
+    }
+
+    async fn print(&self, image: &[u8]) -> Result<Vec<u8>, ModuleError> {
+        Ok(image.repeat(2))
+    }
+}
+
+fn tree() -> Tree {
+    Tree::Branch(vec![
+        Tree::Leaf((0..=255).collect()),
+        Tree::Leaf(Vec::new()),
+        Tree::Named(BTreeMap::from([
+            ("a".into(), Some(Tree::Leaf(vec![1]))),
+            ("b".into(), None),
+        ])),
+    ])
 }
 
 fn mixed() -> Shade {
@@ -166,6 +201,14 @@ async fn a_rust_implementation_receives_and_returns_them() {
     whisker::test::settled().await;
     assert_eq!(canvas.seen.get(), [mixed()]);
     assert_eq!(CALLS.take()[0], r#"new Some("é")"#);
+    assert_eq!(canvas.grow(tree()).map(|it| Tree::unpack(&it)), Ok(tree()));
+    whisker::test::settled().await;
+    assert_eq!(canvas.grown.get(), [tree(), Tree::Leaf(vec![7])]);
+    let printed = {
+        let image = vec![1, 2];
+        canvas.print(&image).await
+    };
+    assert_eq!(printed, Ok(vec![1, 2, 1, 2]));
 
     canvas.close();
     let detached = ModuleError::Detached.to_string();
@@ -214,6 +257,13 @@ impl NativeClass for CanvasClass {
                     value: Vec::new(),
                 });
             }
+            7 => {
+                assert_eq!(Tree::unpack(&packed(1)), tree());
+                return Ok(Answer {
+                    bytes: vec![0, 1],
+                    ..Answer::default()
+                });
+            }
             _ => {}
         }
         Ok(Answer::default())
@@ -229,6 +279,12 @@ async fn a_native_class_receives_and_returns_them_packed() {
     assert_eq!(canvas.brushes(), Ok(vec![brush()]));
     let message = "another type".into();
     assert_eq!(canvas.shades(), Err(Torn { message }));
+    assert_eq!(canvas.grow(tree()), Ok(vec![0, 1]));
+}
+
+#[test]
+fn a_view_in_cpp_gets_bytes_and_data_inside_of_itself_by_name() {
+    assert_eq!(Tree::from_value(&tree().to_value()), Some(tree()));
 }
 
 #[test]

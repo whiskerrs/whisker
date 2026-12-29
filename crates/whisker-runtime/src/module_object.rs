@@ -1703,6 +1703,10 @@ impl Shape for [u8] {
     const CHECK: u64 = hash_text(HASH_START, "bytes");
 }
 
+impl Shape for Vec<u8> {
+    const CHECK: u64 = hash_text(HASH_START, "Vec<u8>");
+}
+
 impl Shape for String {
     const CHECK: u64 = hash_text(HASH_START, "String");
 }
@@ -1950,6 +1954,29 @@ impl<T: Field> Field for Vec<T> {
     }
 }
 
+impl Field for Vec<u8> {
+    fn to_value(&self) -> WhiskerValue {
+        WhiskerValue::Bytes(self.clone())
+    }
+
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Bytes(bytes) => Some(bytes.clone()),
+            _ => None,
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Self {
+        let length = reader.length();
+        reader.take(length as usize).to_vec()
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        write_length(self.len(), bytes);
+        bytes.extend(self);
+    }
+}
+
 impl<T: Field> Field for BTreeMap<String, T> {
     fn to_value(&self) -> WhiskerValue {
         WhiskerValue::map(self.iter().map(|(key, value)| (key, value.to_value())))
@@ -1977,6 +2004,12 @@ impl<T: Field> Field for BTreeMap<String, T> {
             write_text(key, bytes);
             value.write(bytes);
         }
+    }
+}
+
+impl Returned for Vec<u8> {
+    fn from_answer(answer: Answer) -> Self {
+        answer.bytes
     }
 }
 

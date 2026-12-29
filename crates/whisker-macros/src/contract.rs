@@ -387,7 +387,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
 pub(crate) fn data(item: Item) -> Result<TokenStream> {
     let data = contract::parse_data(&item)?;
     let name = &data.name;
-    let check = check_value(&data.parts());
+    let check = check_inside(Some(name), &data.parts());
     let packed = quote!(__m::packed_argument(self, packed));
     let (read, write, to_value, from_value, argument, case) = match &data.kind {
         DataKind::Struct(fields) => {
@@ -619,6 +619,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             crossing.push(quote!(__m::Argument::Call(0)));
             let owned = method.arguments.iter().map(|(name, ty)| match ty {
                 Type::Str => quote!(::std::string::String::from(#name)),
+                Type::Bytes => quote!(<[u8]>::to_vec(#name)),
                 ty if is_optional_text(ty) => quote!(#name.map(::std::string::String::from)),
                 _ => quote!(#name),
             });
@@ -686,6 +687,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             }
             let arguments = method.arguments.iter().map(|(name, ty)| match ty {
                 Type::Str => quote!(#name: ::std::string::String),
+                Type::Bytes => quote!(#name: ::std::vec::Vec<u8>),
                 ty if is_optional_text(ty) => {
                     quote!(#name: ::std::option::Option<::std::string::String>)
                 }
@@ -698,7 +700,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 fn #name(self: ::std::rc::Rc<Self>, #(#arguments),*) -> __m::HostFuture<#value, #error>
             };
             let passed = method.arguments.iter().map(|(name, ty)| match ty {
-                Type::Str => quote!(&#name),
+                Type::Str | Type::Bytes => quote!(&#name),
                 ty if is_optional_text(ty) => quote!(#name.as_deref()),
                 _ => quote!(#name),
             });
@@ -1095,14 +1097,16 @@ fn view_methods(
             .zip(read)
             .map(|((_, ty), read)| match ty {
                 Type::Str => quote!(::std::string::String::from(#read)),
+                Type::Bytes => quote!(<[u8]>::to_vec(#read)),
                 _ => read,
             });
         let types = method.arguments.iter().map(|(_, ty)| match ty {
             Type::Str => quote!(::std::string::String),
+            Type::Bytes => quote!(::std::vec::Vec<u8>),
             ty => rust_type(ty),
         });
         let passed = method.arguments.iter().map(|(name, ty)| match ty {
-            Type::Str => quote!(&#name),
+            Type::Str | Type::Bytes => quote!(&#name),
             _ => quote!(#name),
         });
         let output = rust_type(&method.output);
@@ -1491,6 +1495,8 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::I32 | Type::I64 => quote!(__m::Argument::Integer(::std::convert::Into::into(#name))),
         Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
+        // An `async` method runs after the call, so the Host gets a copy.
+        Type::Bytes if method.is_async => quote!(__m::Argument::Bytes(#name)),
         Type::Bytes => quote!(__m::Argument::Borrowed(#name)),
         Type::Data(_) => quote!(__m::Argued::argument(&#name, &mut ::std::vec::Vec::new())),
         ty if is_optional_text(ty) => {
@@ -1521,6 +1527,7 @@ fn rust_type(ty: &Type) -> TokenStream {
         Type::F64 => quote!(f64),
         Type::Str => quote!(&str),
         Type::Bytes => quote!(&[u8]),
+        Type::OwnedBytes => quote!(::std::vec::Vec<u8>),
         Type::String => quote!(::std::string::String),
         Type::Option(inner) => {
             let inner = rust_type(inner);
@@ -1542,20 +1549,42 @@ fn rust_type(ty: &Type) -> TokenStream {
 
 /// Folds the parts at compile time, so that types are the ones the compiler resolved.
 fn check_value(parts: &[Part]) -> TokenStream {
+    check_inside(None, parts)
+}
+
+/// `outer` is the data that has `parts`, whose own check value cannot be a part of itself.
+fn check_inside(outer: Option<&Ident>, parts: &[Part]) -> TokenStream {
     let module = quote!(::whisker::__module);
     parts
         .iter()
         .fold(quote!(#module::HASH_START), |hash, part| match part {
             Part::Text(text) => quote!(#module::hash_text(#hash, #text)),
             Part::Type(ty) => {
-                let ty = match ty {
-                    Type::Str => quote!(str),
-                    Type::Bytes => quote!([u8]),
-                    ty => rust_type(ty),
-                };
-                quote!(#module::hash_number(#hash, <#ty as #module::Shape>::CHECK))
+                let check = type_check(outer, ty);
+                quote!(#module::hash_number(#hash, #check))
             }
         })
+}
+
+fn type_check(outer: Option<&Ident>, ty: &Type) -> TokenStream {
+    let module = quote!(::whisker::__module);
+    let around = |name: &str, inner: &Type| {
+        let inner = type_check(outer, inner);
+        quote!(#module::hash_number(#module::hash_text(#module::HASH_START, #name), #inner))
+    };
+    let ty = match ty {
+        Type::Data(name) if Some(name) == outer => {
+            let itself = contract::ITSELF;
+            return quote!(#module::hash_text(#module::HASH_START, #itself));
+        }
+        Type::Option(inner) => return around("Option", inner),
+        Type::List(inner) => return around("Vec", inner),
+        Type::Map(inner) => return around("BTreeMap", inner),
+        Type::Str => quote!(str),
+        Type::Bytes => quote!([u8]),
+        ty => rust_type(ty),
+    };
+    quote!(<#ty as #module::Shape>::CHECK)
 }
 
 #[cfg(test)]

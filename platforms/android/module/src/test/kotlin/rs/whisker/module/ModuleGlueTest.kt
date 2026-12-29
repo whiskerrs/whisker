@@ -300,6 +300,20 @@ class ModuleGlueTest {
     }
 
     @Test
+    fun bytesArePackedInTheLayoutRustReads() {
+        val large = ByteArray(1 shl 20) { it.toByte() }
+        val writer = ModuleWriter(0)
+        writer.bytes(byteArrayOf(-1, 0))
+        writer.bytes(byteArrayOf())
+        assertArrayEquals(byteArrayOf(2, 0, 0, 0, -1, 0, 0, 0, 0, 0), writer.finish())
+        writer.bytes(large)
+        val reader = ModuleReader(ByteBuffer.wrap(writer.finish()))
+        assertArrayEquals(byteArrayOf(-1, 0), reader.byteArray())
+        assertArrayEquals(byteArrayOf(), reader.byteArray())
+        assertArrayEquals(large, reader.byteArray())
+    }
+
+    @Test
     fun errorsKeepTheirCase() {
         assertArrayEquals(byteArrayOf(0), ModuleGlue.describe(ModuleError.Unavailable()))
         assertArrayEquals(byteArrayOf(1), ModuleGlue.describe(ModuleError.Detached()))

@@ -330,6 +330,9 @@ public struct ModuleCall {
         return UnsafeRawBufferPointer(start: bytes.ptr, count: bytes.len)
     }
 
+    /// A copy that is valid after the call.
+    public func data(_ index: Int) -> Data { Data(bytes(index)) }
+
     public func packed<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> T {
         var reader = ModuleReader(bytes: bytes(index))
         return read(&reader)
@@ -376,6 +379,10 @@ public struct ModuleCall {
     public func answer(_ value: String?) {
         guard var value else { return }
         value.withUTF8 { fill(WHISKER_MODULE_ANSWER_UTF8, UnsafeRawBufferPointer($0)) }
+    }
+
+    public func answer(_ value: Data) {
+        value.withUnsafeBytes { fill(WHISKER_MODULE_ANSWER_BYTES, $0) }
     }
 
     public func answer(_ writer: ModuleWriter) {
@@ -428,9 +435,14 @@ public enum ModuleResult {
     case integer(Int64)
     case number(Double)
     case text(String?)
+    case bytes(Data)
     case data(ModuleWriter)
 
     fileprivate func send(to call: Int64) {
+        let finish = { (bytes: UnsafeRawBufferPointer) in
+            ModuleGlue.finish(
+                call, false, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), bytes.baseAddress, bytes.count)
+        }
         switch self {
         case .done, .text(nil):
             ModuleGlue.finish(call, false, 0, UInt32(WHISKER_MODULE_ANSWER_NONE), nil, 0)
@@ -445,11 +457,8 @@ public enum ModuleResult {
                 ModuleGlue.finish(
                     call, false, 0, UInt32(WHISKER_MODULE_ANSWER_UTF8), $0.baseAddress, $0.count)
             }
-        case .data(let writer):
-            writer.bytes.withUnsafeBytes {
-                ModuleGlue.finish(
-                    call, false, 0, UInt32(WHISKER_MODULE_ANSWER_BYTES), $0.baseAddress, $0.count)
-            }
+        case .bytes(let value): value.withUnsafeBytes(finish)
+        case .data(let writer): writer.bytes.withUnsafeBytes(finish)
         }
     }
 }
@@ -501,6 +510,8 @@ public struct ModuleReader {
         defer { offset += length }
         return UnsafeRawBufferPointer(rebasing: packed[offset..<offset + length])
     }
+
+    public mutating func data() -> Data { Data(bytes()) }
 
     public mutating func i32() -> Int32 { read() }
 
@@ -571,6 +582,11 @@ public struct ModuleWriter {
         let utf8 = value.utf8
         position(UInt32(utf8.count))
         bytes.append(contentsOf: utf8)
+    }
+
+    public mutating func data(_ value: Data) {
+        position(UInt32(value.count))
+        bytes.append(contentsOf: value)
     }
 
     public mutating func optional<T>(_ value: T?, _ write: (inout ModuleWriter, T) -> Void) {

@@ -259,6 +259,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::List(inner) => format!("{from}list {{ {} }}", read_value("it.", inner)),
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("it.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
+        Type::OwnedBytes => format!("{from}byteArray()"),
         Type::Color => format!("{from}integer().toInt()"),
         Type::Bytes | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
@@ -278,6 +279,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::F64 => format!("f64({value})"),
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
+        Type::OwnedBytes => format!("bytes({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
         Type::List(inner) => format!("list({value}) {{ {} }}", write_value("it", inner)),
         Type::Map(inner) => format!("map({value}) {{ {} }}", write_value("it", inner)),
@@ -314,7 +316,7 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
         let arguments: Vec<_> = method
             .arguments
             .iter()
-            .map(|(argument, ty)| format!("{}: {}", member(argument), kotlin_type(ty)))
+            .map(|(argument, ty)| format!("{}: {}", member(argument), argument_type(method, ty)))
             .collect();
         writeln!(
             out,
@@ -386,7 +388,12 @@ fn packed_size(ty: &Type) -> usize {
         Type::Bool => 1,
         Type::I32 | Type::F32 => 4,
         Type::I64 | Type::F64 => 8,
-        Type::Str | Type::String | Type::Data(_) | Type::List(_) | Type::Map(_) => 64,
+        Type::Str
+        | Type::String
+        | Type::OwnedBytes
+        | Type::Data(_)
+        | Type::List(_)
+        | Type::Map(_) => 64,
         Type::Option(inner) => 1 + packed_size(inner),
         Type::Bytes | Type::Color | Type::Surface => unreachable!("no packed value contains it"),
     }
@@ -421,6 +428,7 @@ fn view_glue(out: &mut String, methods: &Methods) -> Result<()> {
                 Type::Option(_) | Type::List(_) | Type::Map(_) => {
                     read_value("arguments.packed().", ty)
                 }
+                Type::Bytes if method.is_async => "arguments.byteArray()".into(),
                 Type::Bytes => "arguments.bytes()".into(),
                 _ => "arguments.text()".into(),
             })
@@ -625,7 +633,7 @@ fn parameters(contract: &Contract, method: &Method) -> String {
                     ty if contract.packs(ty) => format!("a{index}: ByteArray"),
                     Type::I32 | Type::I64 | Type::Data(_) => format!("a{index}: Long"),
                     Type::F32 | Type::F64 => format!("a{index}: Double"),
-                    ty => format!("a{index}: {}", kotlin_type(ty)),
+                    ty => format!("a{index}: {}", argument_type(method, ty)),
                 }),
         )
         .collect::<Vec<_>>()
@@ -639,7 +647,7 @@ fn passed(contract: &Contract, method: &Method) -> impl Iterator<Item = String> 
         Type::Data(data) => format!("{}[a{index}.toInt()]", case_list(data)),
         Type::I32 => format!("a{index}.toInt()"),
         Type::F32 => format!("a{index}.toFloat()"),
-        Type::Bytes => format!("a{index}.asReadOnlyBuffer()"),
+        Type::Bytes if !method.is_async => format!("a{index}.asReadOnlyBuffer()"),
         _ => format!("a{index}"),
     })
 }
@@ -650,6 +658,7 @@ fn signature(contract: &Contract, method: &Method) -> String {
         .iter()
         .map(|(_, ty)| match ty {
             ty if contract.is_plain_enum(ty) => "J",
+            Type::Bytes if method.is_async => jni_type(&Type::OwnedBytes),
             ty => jni_type(ty),
         })
         .collect();
@@ -666,6 +675,7 @@ fn jni_type(ty: &Type) -> &'static str {
         Type::I32 | Type::I64 => "J",
         Type::F32 | Type::F64 => "D",
         Type::Bytes => "Ljava/nio/ByteBuffer;",
+        Type::OwnedBytes => "[B",
         ty if ty.is_packed() => "[B",
         _ => "Ljava/lang/String;",
     }
@@ -675,6 +685,14 @@ fn returns(ty: &Type) -> String {
     match ty {
         Type::Unit => String::new(),
         other => format!(": {}", kotlin_type(other)),
+    }
+}
+
+/// An `async` method runs after the call, so it receives its own copy of borrowed bytes.
+fn argument_type(method: &Method, ty: &Type) -> String {
+    match ty {
+        Type::Bytes if method.is_async => kotlin_type(&Type::OwnedBytes),
+        ty => kotlin_type(ty),
     }
 }
 
@@ -697,6 +715,7 @@ fn type_from(package: Option<&str>, ty: &Type) -> String {
         Type::F64 => format!("{kotlin}Double"),
         Type::Str | Type::String => format!("{kotlin}String"),
         Type::Bytes => "java.nio.ByteBuffer".into(),
+        Type::OwnedBytes => format!("{kotlin}ByteArray"),
         Type::Option(inner) => format!("{}?", of(inner)),
         Type::List(inner) => format!("{collections}List<{}>", of(inner)),
         Type::Map(inner) => format!("{collections}Map<{kotlin}String, {}>", of(inner)),
@@ -776,6 +795,12 @@ mod tests {
             "    fun why_4(id: Long, a0: Long): ByteArray {\n",
             ".why(casesOfDried[a0.toInt()])",
             "            list(shades) { put(it) }\n",
+            "    public abstract fun scan(tree: Tree): ByteArray\n    public abstract suspend fun print(name: String, image: ByteArray): ByteArray\n",
+            "    public data class Leaf(val value: kotlin.ByteArray) : a.paint.Tree\n    public data class Branch(val value: kotlin.collections.List<a.paint.Tree>) : a.paint.Tree\n",
+            "            bytes(value.value)\n",
+            "    0 -> Tree.Leaf(byteArray())\n    1 -> Tree.Branch(list { it.readTree() })\n    2 -> Tree.Named(map { it.readTree() })\n",
+            "    fun scan_6(id: Long, a0: ByteArray): ByteArray {\n        return (ModuleGlue.get(id) as Paint).scan(ModuleReader(a0).readTree())\n",
+            "    fun print_7(id: Long, a0: String, a1: ByteArray, call: Long) {\n        ModuleGlue.start(id, call) { (it as Paint).print(a0, a1) }\n",
             "    protected fun palette(): List<Brush>? =\n        ModuleGlue.ask(this, 1, {}) { list { it.readBrush() } }\n",
         ] {
             assert!(
@@ -788,6 +813,8 @@ mod tests {
             "\"new0\", \"(J[B[B)V\"",
             "\"fill_3\", \"(J[B[B[B)[B\"",
             "\"why_4\", \"(JJ)[B\"",
+            "\"scan_6\", \"(J[B)[B\"",
+            "\"print_7\", \"(JLjava/lang/String;[BJ)V\"",
             "\"dry_5\", \"(J[BJ)V\"",
         ] {
             assert!(files[1].1.contains(expected), "missing {expected}");
@@ -810,7 +837,7 @@ mod tests {
     fn a_view_reads_its_arguments_from_the_frame() {
         let files = render(&clip(), "whisker-clip", "WhiskerClipBehaviors", "a.b").unwrap();
         for expected in [
-            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n    public abstract fun setFits(fits: Map<String, Fit?>)\n    public abstract fun setColor(color: Int)\n    public abstract fun setFontFamily(family: String?)\n    public abstract fun setLineHeight(height: Double?)\n    public abstract fun setTextAlign(align: TextAlign)\n\n    protected fun ended(at: Double) {\n",
+            "public abstract class ClipSpec : ModuleView() {\n    public abstract fun setSrc(src: String)\n    public abstract fun setFit(fit: Fit)\n    public abstract fun play()\n    public abstract fun seek(to: Float, frame: Int, `in`: Boolean)\n    public abstract suspend fun capture(at: Float, name: String): Fit?\n    public abstract fun mark(marks: List<Mark>, sizes: List<Float?>)\n    public abstract fun setPoster(poster: java.nio.ByteBuffer)\n    public abstract fun setFits(fits: Map<String, Fit?>)\n    public abstract fun setColor(color: Int)\n    public abstract fun setFontFamily(family: String?)\n    public abstract fun setLineHeight(height: Double?)\n    public abstract fun setTextAlign(align: TextAlign)\n    public abstract suspend fun stamp(image: ByteArray): ByteArray\n\n    protected fun ended(at: Double) {\n",
             "    override fun create(context: ViewContext): ModuleView = Clip(context)\n",
             "                val a1 = arguments.text()\n                ModuleGlue.start(target, arguments.integer()) { ModuleWriter().apply { optional(target.capture(a0, a1)) { put(it) } }.finish() }\n",
             "            8 -> target.mark(arguments.packed().list { it.readMark() }, arguments.packed().list { it.optional { it.f32() } })\n            9 -> target.setPoster(arguments.bytes())\n            10 -> target.setFits(arguments.packed().map { it.optional { it.readFit() } })\n            11 -> target.setColor(arguments.integer().toInt())\n            12 -> target.setFontFamily(arguments.packed().optional { it.text() })\n            13 -> target.setLineHeight(arguments.packed().optional { it.number() })\n            14 -> target.setTextAlign(casesOfTextAlign[arguments.integer().toInt()])\n",

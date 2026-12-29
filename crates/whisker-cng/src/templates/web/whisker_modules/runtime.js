@@ -206,6 +206,10 @@ class Call {
     return this.#slice(index);
   }
 
+  copy(index) {
+    return this.#slice(index).slice();
+  }
+
   #slice(index) {
     const length = view.getUint32(this.at + index * 8 + 4, true);
     return new Uint8Array(memory.buffer, this.position(index), length);
@@ -314,6 +318,11 @@ class Reader {
     return decoder.decode(new Uint8Array(memory.buffer, this.#take(length), length));
   }
 
+  bytes() {
+    const length = this.position();
+    return new Uint8Array(memory.buffer, this.#take(length), length).slice();
+  }
+
   color() {
     return cssColor(Number(this.i64() & 0xffffffffn));
   }
@@ -369,9 +378,12 @@ export class Writer {
   }
 
   text(value) {
-    const encoded = encoder.encode(value);
-    this.position(encoded.length);
-    for (const byte of encoded) this.#bytes.push(byte);
+    this.bytes(encoder.encode(value));
+  }
+
+  bytes(value) {
+    this.position(value.length);
+    for (const byte of value) this.#bytes.push(byte);
   }
 
   optional(value, write) {

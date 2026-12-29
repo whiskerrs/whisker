@@ -569,6 +569,7 @@ mod tests {
                 #[prop(style)] fn set_font_family(&self, family: Option<&str>);
                 #[prop(style)] fn set_line_height(&self, height: Option<f64>);
                 #[prop(style)] fn set_text_align(&self, align: TextAlign);
+                async fn stamp(&self, image: &[u8]) -> Result<Vec<u8>, ModuleError>;
                 #[measure] fn measure(
                     content: Mark, #[prop(style)] color: Color, #[prop(style)] font_weight: i32,
                     #[prop(style)] font_style: FontStyle, #[prop(style)] line_height: Option<f64>,
@@ -597,8 +598,11 @@ mod tests {
                 fn fill(&self, shade: Shade, space: Option<Space>, order: Vec<Vec<i32>>) -> Result<Vec<Brush>, Spilled>;
                 fn why(&self, last: Dried) -> Result<Option<Spilled>, ModuleError>;
                 async fn dry(&self, brush: Brush) -> Result<BTreeMap<String, Shade>, Torn>;
+                fn scan(&self, tree: Tree) -> Result<Vec<u8>, ModuleError>;
+                async fn print(&self, name: &str, image: &[u8]) -> Result<Vec<u8>, ModuleError>;
             }
             #[whisker::handlers] impl Paint { fn on_paint(&self, shades: Vec<Shade>, last: Dried) {} fn palette(&self) -> Vec<Brush> {} }
+            #[whisker::data] enum Tree { Leaf(Vec<u8>), Branch(Vec<Tree>), Named { trees: BTreeMap<String, Tree> } }
             #[whisker::data] enum Space { Rgb, Lab }
             #[whisker::data] enum Shade { None, String(String), Mixed { parts: Vec<Shape>, r#in: Space } }
             #[whisker::data] struct Shape { points: BTreeMap<String, f64> }
