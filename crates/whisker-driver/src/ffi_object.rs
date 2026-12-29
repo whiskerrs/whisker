@@ -408,9 +408,10 @@ mod tests {
     fn a_typed_error_comes_with_its_check_value_and_description() {
         let bytes = [
             &[3][..],
-            &7_u64.to_le_bytes(),
             &2_u32.to_le_bytes(),
-            b"no\x01",
+            b"no",
+            &7_u64.to_le_bytes(),
+            &[1],
         ]
         .concat();
         assert_eq!(
