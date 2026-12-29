@@ -617,6 +617,11 @@ async fn storage_smoke(step: &dyn Fn(&str)) -> SmokeResult {
         "downloaded bytes",
     )?;
     ensure(hello.get_bytes(2).await.is_err(), "download size limit")?;
+    let missing = failure(
+        folder.child("missing").get_bytes(1024).await,
+        "missing object",
+    )?;
+    ensure(missing.code == "object-not-found", &missing.to_string())?;
     ensure(
         hello.download_url().await?.starts_with("http"),
         "download URL",

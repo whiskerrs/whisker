@@ -16,9 +16,7 @@ let package = Package(
                 .product(name: "WhiskerModule", package: "whisker"),
                 .product(name: "FirebaseCore", package: "firebase-ios-sdk"),
                 .product(name: "FirebaseMessaging", package: "firebase-ios-sdk"),
-            ],
-            path: "ios/Sources/WhiskerFirebaseMessaging",
-            plugins: [.plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker")]
+            ]
         ),
     ]
 )

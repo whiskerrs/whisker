@@ -1,8 +1,8 @@
+use crate::native::{self, FieldData};
 use crate::query::validate_field_path;
 use crate::reference::validate_document_path;
-use crate::ser::{WriteValue, to_fields};
-use crate::value::Transform;
-use crate::{DocumentReference, FirebaseError, Result, native};
+use crate::ser::to_fields;
+use crate::{DocumentReference, FirebaseError, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -12,6 +12,7 @@ pub struct SetOptions {
     pub(crate) merge: Merge,
 }
 
+#[whisker::data]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Merge {
     #[default]
@@ -39,16 +40,17 @@ impl SetOptions {
     }
 }
 
+#[whisker::data]
 #[derive(Debug, Clone)]
 pub(crate) enum WriteOp {
     Set {
         path: String,
-        data: BTreeMap<String, WriteValue>,
-        options: SetOptions,
+        data: BTreeMap<String, FieldData>,
+        merge: Merge,
     },
     Update {
         path: String,
-        data: BTreeMap<String, WriteValue>,
+        data: BTreeMap<String, FieldData>,
     },
     Delete {
         path: String,
@@ -81,7 +83,7 @@ impl WriteOp {
         Ok(WriteOp::Set {
             path: doc.path().into(),
             data,
-            options,
+            merge: options.merge,
         })
     }
 
@@ -96,7 +98,7 @@ impl WriteOp {
         }
         for (path, value) in &data {
             validate_field_path(path)?;
-            if let WriteValue::Map(nested) = value
+            if let FieldData::Map(nested) = value
                 && contains_delete(nested.values())
             {
                 return Err(invalid(
@@ -116,18 +118,20 @@ impl WriteOp {
         }
     }
 
-    pub(crate) fn validate_path(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         match self {
+            WriteOp::Set { data, .. } => native::validate_fields(data),
+            // The keys are field paths, which `update` has checked.
+            WriteOp::Update { data, .. } => data.values().try_for_each(FieldData::validate),
             WriteOp::Delete { path } => validate_document_path(path),
-            _ => Ok(()),
         }
     }
 }
 
-fn contains_delete<'a>(values: impl IntoIterator<Item = &'a WriteValue>) -> bool {
+fn contains_delete<'a>(values: impl IntoIterator<Item = &'a FieldData>) -> bool {
     values.into_iter().any(|value| match value {
-        WriteValue::Transform(Transform::Delete) => true,
-        WriteValue::Map(nested) => contains_delete(nested.values()),
+        FieldData::Delete => true,
+        FieldData::Map(nested) => contains_delete(nested.values()),
         _ => false,
     })
 }
@@ -209,8 +213,8 @@ impl WriteBatch {
             return Err(invalid("a batch can contain at most 500 writes"));
         }
         for op in &self.ops {
-            op.validate_path()?;
+            op.validate()?;
         }
-        native::commit(&self.ops).await
+        native::commit(self.ops).await
     }
 }

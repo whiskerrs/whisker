@@ -88,8 +88,10 @@ pub enum Type {
     F64,
     Str,
     String,
-    /// `&[u8]`, only as an argument of a synchronous method.
+    /// `&[u8]`, only as an argument of a method.
     Bytes,
+    /// `Vec<u8>`
+    OwnedBytes,
     Option(Box<Type>),
     List(Box<Type>),
     /// `BTreeMap<String, T>`
@@ -460,10 +462,20 @@ fn parse_field(data: &Ident, field: &syn::Type) -> Result<Type> {
     if ty.borrows() || contains(&ty, &Type::Unit) {
         return Err(Error::new(field.span(), "a field cannot have this type"));
     }
-    if contains(&ty, &Type::Data(data.clone())) {
+    if contains(&ty, &Type::Data(Ident::new("Self", data.span()))) {
         return Err(Error::new(
             field.span(),
-            "data that contains itself is not implemented yet",
+            format!("write `{data}` instead of `Self`"),
+        ));
+    }
+    let outside = match &ty {
+        Type::Option(inner) => inner,
+        ty => ty,
+    };
+    if *outside == Type::Data(data.clone()) {
+        return Err(Error::new(
+            field.span(),
+            "data can contain itself only in a `Vec` or a `BTreeMap`",
         ));
     }
     Ok(ty)
@@ -773,16 +785,11 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
                 Type::Option(inner) if **inner == Type::String => {
                     Some("an optional text argument is an `Option<&str>`")
                 }
+                Type::OwnedBytes => Some("an argument of bytes is a `&[u8]`"),
                 _ => None,
             };
             if let Some(message) = message {
                 return Err(Error::new(argument.span(), message));
-            }
-            if ty == Type::Bytes && signature.asyncness.is_some() {
-                return Err(Error::new(
-                    argument.span(),
-                    "`&[u8]` is not implemented yet as an argument of an `async` method",
-                ));
             }
             Ok((name, ty))
         })
@@ -1056,7 +1063,7 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<Output> {
     if contains(&value_type, &Type::Bytes) {
         return Err(Error::new(
             value.span(),
-            "a method cannot return borrowed bytes",
+            "a method returns bytes as a `Vec<u8>`",
         ));
     }
     Ok(Output {
@@ -1102,7 +1109,7 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
         && let [item] = &arguments[..]
     {
         if plain_name(item).is_some_and(|name| name == "u8") {
-            return Err(Error::new(ty.span(), "`Vec<u8>` is not implemented yet"));
+            return Ok(Type::OwnedBytes);
         }
         let parsed = parse_type(item)?;
         if parsed.borrows() || contains(&parsed, &Type::Unit) {
@@ -1466,6 +1473,7 @@ fn type_value(
         Type::Str => hash_text(HASH_START, "str"),
         Type::String => hash_text(HASH_START, "String"),
         Type::Bytes => hash_text(HASH_START, "bytes"),
+        Type::OwnedBytes => hash_text(HASH_START, "Vec<u8>"),
         Type::Surface => hash_text(HASH_START, "NativeSurface"),
         Type::Color => unreachable!("only a style has it, which has no part"),
         Type::Option(inner) => hash_number(
@@ -1480,6 +1488,9 @@ fn type_value(
             hash_text(HASH_START, "BTreeMap"),
             type_value(inner, data, outer)?,
         ),
+        Type::Data(name) if outer.last().is_some_and(|outer| name.unraw() == *outer) => {
+            hash_text(HASH_START, ITSELF)
+        }
         Type::Data(name) => {
             let name = name.unraw().to_string();
             let found = data
@@ -1487,7 +1498,7 @@ fn type_value(
                 .ok_or_else(|| format!("`{name}` has no `#[whisker::data]` in this crate"))?;
             if outer.contains(&name) {
                 return Err(format!(
-                    "`{name}` contains itself, which is not implemented yet"
+                    "`{name}` contains itself through other data. Data can only contain itself directly"
                 ));
             }
             outer.push(name);
@@ -1497,6 +1508,9 @@ fn type_value(
         }
     })
 }
+
+/// Stands for data inside of itself in a check value.
+pub const ITSELF: &str = "itself";
 
 const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -1643,10 +1657,7 @@ mod tests {
                 format!("{new} fn set<T>(&self, to: T);"),
                 "cannot be generic",
             ),
-            (
-                format!("{new} fn set(&self, to: Vec<u8>);"),
-                "`Vec<u8>` is not implemented yet",
-            ),
+            (format!("{new} fn set(&self, to: Vec<u8>);"), "is a `&[u8]`"),
             (
                 format!("{new} fn set(&self, to: Vec<&str>);"),
                 "cannot contain this type",
@@ -1669,12 +1680,8 @@ mod tests {
                 "cannot contain this type",
             ),
             (
-                format!("{new} async fn save(&self, to: &[u8]) -> Result<(), ModuleError>;"),
-                "of an `async` method",
-            ),
-            (
                 format!("{new} fn read(&self) -> Result<&[u8], ModuleError>;"),
-                "cannot return borrowed bytes",
+                "as a `Vec<u8>`",
             ),
             (
                 format!("{new} fn read(&self) -> Result<Option<&[u8]>, ModuleError>;"),
@@ -1714,12 +1721,14 @@ mod tests {
             ("enum A { B {} }", "has no braces"),
             ("enum A { B { r#type: i64 } }", "another name"),
             ("enum A { B(&str) }", "cannot have this type"),
-            ("enum A { B(Vec<A>) }", "contains itself"),
-            ("struct A { b: Vec<A> }", "contains itself"),
+            ("enum A { B(A) }", "only in a `Vec`"),
+            ("struct A { b: Option<A> }", "only in a `Vec`"),
+            ("struct A { b: Vec<Self> }", "write `A`"),
         ] {
             let message = parse(source).unwrap_err().to_string();
             assert!(message.contains(expected), "{source}: {message}");
         }
+        assert!(parse("enum A { B(Vec<A>), C(BTreeMap<String, Option<A>>) }").is_ok());
     }
 
     #[test]
@@ -1730,7 +1739,7 @@ mod tests {
         });
         let parts = data[0].1.parts();
         let message = check_value(&parts, &data.into()).unwrap_err();
-        assert!(message.contains("contains itself"), "{message}");
+        assert!(message.contains("through other data"), "{message}");
     }
 
     #[test]

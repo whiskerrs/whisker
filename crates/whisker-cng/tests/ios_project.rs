@@ -297,7 +297,18 @@ fn application_adopts_single_scene_lifecycle_through_scene_delegate() {
         config["UISceneDelegateClassName"].as_string(),
         Some("$(PRODUCT_MODULE_NAME).SceneDelegate")
     );
-    assert!(text(&files, "Sources/SceneDelegate.swift").contains("UIWindow(windowScene:"));
+    let scene = text(&files, "Sources/SceneDelegate.swift");
+    for expected in [
+        "UIWindow(windowScene:",
+        "WhiskerApp.shared.prefersStatusBarHidden(self)",
+        "WhiskerApp.shared.preferredStatusBarStyle(self)",
+    ] {
+        assert!(scene.contains(expected), "{expected}");
+    }
+    assert!(
+        text(&files, "Sources/AppDelegate.swift")
+            .contains("UNUserNotificationCenter.current().delegate = WhiskerApp.shared")
+    );
     assert!(
         text(&files, "NativeFixture.xcodeproj/project.pbxproj")
             .contains("SceneDelegate.swift in Sources")

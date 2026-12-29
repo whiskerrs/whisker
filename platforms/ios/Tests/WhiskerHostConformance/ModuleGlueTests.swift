@@ -106,6 +106,14 @@ final class ModuleGlueTests: XCTestCase {
                 writer.f32(1)
                 writer.f64(-2)
                 call.answer(writer)
+            case 18: call.answer(call.data(1))
+            case 19:
+                let given = call.data(1)
+                call.start(Counted.self, 2) { _ in .bytes(given) }
+            case 20:
+                var writer = ModuleWriter()
+                writer.data(call.packed(1) { $0.data() })
+                call.answer(writer)
             default:
                 var writer = ModuleWriter()
                 writer.text("é")
@@ -285,6 +293,20 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(call(3, 0, text: "a\0é").bytes, [97, 0, 0xC3, 0xA9])
         XCTAssertNil(call(4, 0).bytes)
         XCTAssertEqual(call(8, 0).bytes, [2, 0, 0, 0, 0xC3, 0xA9, 1, 0, 1, 0, 0, 0, 0])
+    }
+
+    func testBytesAreCopiedInTheLayoutRustReads() {
+        XCTAssertEqual(call(18, 0, text: "a\0é").bytes, [97, 0, 0xC3, 0xA9])
+        XCTAssertEqual(call(20, 0, text: "\u{2}\0\0\0é").bytes, [2, 0, 0, 0, 0xC3, 0xA9])
+    }
+
+    @MainActor func testAnAsyncMethodAnswersBytes() async {
+        let id = Int64(1) << 32 | 16
+        _ = call(0, id)
+        _ = call(19, id, text: "-é")
+        await waitUntil(1)
+        XCTAssertEqual(Self.finished, ["1 false 0 \(WHISKER_MODULE_ANSWER_BYTES) é"])
+        _ = call(1, id)
     }
 
     func testErrorsKeepTheirCase() {

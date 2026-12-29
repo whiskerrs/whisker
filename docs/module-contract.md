@@ -6,11 +6,13 @@
 > annotation or type that is not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
-> `whisker-asset`, `whisker-status-bar`, and Firebase's auth, firestore,
-> messaging, and storage still use the API described in
+> `ModuleContext` also has `launchForResult` on Android, but not
+> `registerForResult`. `AppEvents` works on iOS, with the methods of the
+> notification center and the two questions about the status bar.
+> `whisker-asset` and Firebase's auth still use the API described in
 > [`module-api-design.md`](module-api-design.md), and every other module in
-> `packages/` uses the contract. The implementation plan, the evidence behind
-> this design, and the open questions are tracked in
+> `packages/` uses the contract. The implementation plan,
+> the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before
 > it lands.
@@ -1024,6 +1026,8 @@ async fn shows_the_position() {
 - **`&[u8]` in a synchronous call is borrowed for that call only.** Whoever keeps
   it copies it. `propsApplied` is another call.
 - **A prop of type `&[u8]` takes a `Vec<u8>`** or a signal of one in `render!`.
+- **A Kotlin data class with a `ByteArray` compares it by identity,** as Kotlin
+  does. Compare the contents with `contentEquals`.
 - **Large data is copied as `Vec<u8>`.** If the copy ever matters, the answer is a
   type that wraps platform memory, not an attribute.
 - **`#[whisker::data]` derives nothing.** The author writes `#[derive(…)]` as in
@@ -1031,6 +1035,8 @@ async fn shows_the_position() {
   also needs `Default`.
 - **An `enum` with values describes data without a known shape,** such as a Firestore
   document. There is no built-in type for it.
+- **Data can contain itself in a `Vec` or a `BTreeMap`,** and only directly: `Value`
+  can have a `Vec<Value>`, but two types cannot contain each other.
 - **The value of a case like `Text(String)` is named `value`** in Kotlin and
   TypeScript: `Param.Text("a").value`, `{ type: "text", value: "a" }`. A case takes one
   value without a name, or several with names.
@@ -1071,7 +1077,7 @@ whisker-audio/
 ```toml
 [package.metadata.whisker.module.platforms]
 android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.audio" }
-ios     = { manifest = "apple/Package.swift" }  # app_events = "…" to receive platform events
+ios     = { manifest = "apple/Package.swift" }
 macos   = { manifest = "apple/Package.swift" }
 web     = { manifest = "web/package.json" }
 linux   = { module = "linux" }                  # the module with the Rust implementation
@@ -1211,61 +1217,86 @@ handler, and Whisker calls `app()`.
 
 ## Platform events
 
-**Some events reach only one place in the app,** such as the iOS push token in
-`AppDelegate`, and may arrive before any Rust object exists. Whisker distributes
-them to each module's `AppEvents`.
+**Some events reach only one place in the app,** such as a tap on a notification on
+iOS, and may arrive before any Rust object exists. Whisker gives them to every class
+of a module that adopts `AppEvents`.
 
-A class that extends `AppEvents` is **separate from objects and exists only on the
-Host**. It is not paired with a Rust `struct` and exists once per process. Module
-authors write it; app developers never see it.
+`AppEvents` is a Swift protocol of optional methods with the names and arguments of
+the platform. A class writes the ones it needs, without `override`. **Adopting it is
+the whole registration;** nothing in `Cargo.toml` names the class.
+
+Which class adopts it depends on how long the events matter.
+
+**While Rust keeps an object:** the class of a `#[whisker::module]` or
+`#[whisker::view]` adopts it. Whisker starts giving events to the object when Rust has
+created it and stops when it ends.
+
+```swift
+final class StatusBar: StatusBarSpec, AppEvents {
+    private var hidden = false
+
+    func setHidden(_ hidden: Bool) { self.hidden = hidden; … }
+    func prefersStatusBarHidden(_ controller: UIViewController) -> Bool { hidden }
+}
+```
+
+**For the life of the process:** any other class of the module adopts it. It is not
+paired with a Rust `struct`. Whisker creates one object of it with `init()` at
+startup, before Rust, and the module's other classes reach that object as `shared`.
+App developers never see it.
 
 ```swift
 // Receives events and keeps state for the life of the process.
-final class PushStore: AppEvents {
-    static let shared = PushStore()
-    private(set) var token: Data?
-    private var open: [Push] = []
+final class TapStore: NSObject, AppEvents {
+    private var untaken: [String] = []
+    private var open: [Taps] = []
 
-    // UIApplicationDelegate methods are written as they are.
-    func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        self.token = token
-        open.forEach { $0.onTokenChanged() }
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        untaken.append(response.notification.request.identifier)
+        open.forEach { $0.onTap() }
+        completionHandler()
     }
-    func add(_ push: Push) { open.append(push) }
-    func remove(_ push: Push) { open.removeAll { $0 === push } }
+    func take() -> String? { untaken.isEmpty ? nil : untaken.removeFirst() }
+    func add(_ taps: Taps) { open.append(taps) }
+    func remove(_ taps: Taps) { open.removeAll { $0 === taps } }
 }
 
-// The ordinary object paired with Push in Rust.
-final class Push: PushSpec {
-    init(context: ModuleContext) { super.init(); PushStore.shared.add(self); onTokenChanged() }
-    func token() -> String? { PushStore.shared.token?.base64EncodedString() }
-    func close() { PushStore.shared.remove(self) }
+// The ordinary object paired with Taps in Rust.
+final class Taps: TapsSpec {
+    init(context: ModuleContext) { super.init(); TapStore.shared.add(self) }
+    func take() -> String? { TapStore.shared.take() }
+    func close() { TapStore.shared.remove(self) }
 }
 ```
 
 ```rust
-#[whisker::methods(Push)]
-pub trait PushSpec {
+#[whisker::methods(Taps)]
+pub trait TapsSpec {
     fn new() -> Result<Self, ModuleError>;
-    fn token(&self) -> Result<Option<String>, ModuleError>;
+    fn take(&self) -> Result<Option<String>, ModuleError>;
 }
 
 #[whisker::handlers]
-impl Push {
-    fn on_token_changed(&self) {
-        if let Ok(token) = self.token() { self.current.set(token); }
+impl Taps {
+    fn on_tap(&self) {
+        while let Ok(Some(id)) = self.take() { self.latest.set(id); }
     }
 }
 ```
 
-```kotlin
-object OldLoginEvents : AppEvents() {
-    override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) { … }
-}
-```
-
-`Cargo.toml` names the class, at most one per platform. A misspelled name or a
-missing Kotlin `object` or Swift `shared` is a compile error.
+- **`AppEvents` has four methods today:** the two of `UNUserNotificationCenterDelegate`,
+  `prefersStatusBarHidden(_:)`, and `preferredStatusBarStyle(_:)`. A method with
+  another name is never called, and Swift does not report it.
+- A crate can have several such classes. Whisker finds them by the name of their
+  Swift module, so a class with an `@objc(Name)` of its own is not found.
+- A class without `NSObject` is a compile error. One without `init()` stops the app
+  at startup with its name.
+- `shared` of a class that Rust creates stops the app with the reason.
+- Android has no `AppEvents` yet, because no module needs one.
 
 ### Available events
 
@@ -1309,17 +1340,11 @@ two groups:
   to `AppEvents`.
 - [Application delegate methods that return a value](#application-delegate-questions).
 
-```swift
-final class StatusBarStore: AppEvents {
-    static let shared = StatusBarStore()
-    var hidden = false
+The rules are:
 
-    func prefersStatusBarHidden(_ controller: UIViewController) -> Bool { hidden }
-}
-```
-
-- If two modules answer the same question, **startup stops and names them all**.
-  If none does, the platform's default applies.
+- If two classes answer the same question, **startup stops and names them all**.
+- If one class has several objects, the newest one answers. Without any, the
+  platform's default applies.
 - When its answer changes, the module tells the platform in the usual way, such as
   `setNeedsStatusBarAppearanceUpdate()`.
 - Other modules do not answer. **They call a Rust function of the responsible
@@ -1335,10 +1360,11 @@ module.** This is the `UNUserNotificationCenter` delegate. Only one can be set, 
 a module that set its own would cut off the others.
 
 - Modules write methods such as `userNotificationCenter(_:willPresent:…)` in
-  `AppEvents`. If none does, Whisker does not set the delegate.
+  `AppEvents`. In apps Whisker generates, the delegate is always `WhiskerApp`.
 - **A module answers with an empty value for a notification that is not its own.**
   The foreground presentation options are the union of all answers.
-- Whisker reports completion once, after every module has answered.
+- Whisker reports completion once, after every module has answered. There is no time
+  limit. A debug build logs the class that has not answered after five seconds.
 
 A module sets a delegate itself when no other module uses it.
 
@@ -1387,15 +1413,15 @@ not decided yet. A plugin registers the URL scheme with the platform.
   event. In `runtime_local!` there is one, and every window sees it. Events for a
   specific window belong to a per-window object.
 - The author locks state that other threads also touch.
-- Something Rust never calls, such as a splash screen, can consist of this class
-  alone.
+- Something Rust never calls, such as a splash screen, can consist of an
+  `AppEvents` class alone.
 
-**This class is created at app startup, before Rust.** Push and authentication
-must receive platform callbacks before Rust runs, and a Service or background task
-can start the process with neither a window nor Rust.
+**A class that Rust does not create gets its object at app startup, before Rust.**
+Push and authentication must receive platform callbacks before Rust runs, and a
+background task can start the process with neither a window nor Rust.
 
 ```
-process start ─ AppEvents classes ─ launch callbacks ─ Rust runtime ─ process end
+process start ─ AppEvents objects ─ launch callbacks ─ Rust runtime ─ process end
                                                        ├ objects in runtime_local!
                                                        └ windows (come and go)
                                                           └ components, Views
@@ -1431,10 +1457,17 @@ func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDevi
 - The app passes only the events its modules need. Without them, Whisker still
   runs and the events simply do not arrive.
 - Events right after launch, such as the push token, must be passed before a
-  window opens. The `AppEvents` classes are created on the first call to
-  `WhiskerApp` or with the first `WhiskerView`, whichever comes first.
+  window opens. The existing app calls `WhiskerModuleBehaviors.registerAll()` first,
+  at launch, which creates the `AppEvents` objects.
 - The view controller and the notification delegate belong to the existing app.
-  Whisker does not set them.
+  Whisker does not set them. For a question that a view controller is asked,
+  `WhiskerApp` returns `nil` when no module answers.
+
+```swift
+override var prefersStatusBarHidden: Bool {
+    WhiskerApp.shared.prefersStatusBarHidden(self) ?? super.prefersStatusBarHidden
+}
+```
 
 ## Opening another screen and waiting
 
@@ -1454,8 +1487,8 @@ override suspend fun pick(): Photo? =
 
 - It takes a standard `ActivityResultContract`, so screens, permissions, and
   `IntentSender` work the same way.
-- It throws when there is no Activity, and the module converts that to its own
-  error.
+- It throws `ModuleError.Host` when no `ComponentActivity` shows a Whisker view, and
+  the module can convert that to its own error.
 - If the caller stops waiting, the result is dropped. The opened screen stays
   open.
 - An old SDK that needs `startActivityForResult` uses the `onActivityResult`

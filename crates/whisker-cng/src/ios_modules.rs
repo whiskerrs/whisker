@@ -385,10 +385,16 @@ pub fn render_register_all_swift(modules: &[&ResolvedModule]) -> String {
     if modules.is_empty() {
         out.push_str("        // (no Whisker module dependencies)\n");
     }
-    for m in modules {
-        let target = crate_to_spm_target(&m.package);
+    let targets: Vec<_> = modules
+        .iter()
+        .map(|m| crate_to_spm_target(&m.package))
+        .collect();
+    for target in &targets {
         out.push_str(&format!("        _whiskerRegisterModules_{target}()\n"));
     }
+    out.push_str(&format!(
+        "#if canImport(UIKit)\n        AppEventReceivers.start({targets:?}, beside: WhiskerModuleBehaviors.self)\n#endif\n"
+    ));
     out.push_str("    }\n}\n");
     out
 }

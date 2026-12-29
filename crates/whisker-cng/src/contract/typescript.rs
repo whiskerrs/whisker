@@ -336,6 +336,7 @@ fn read_value(module: &str, ty: &Type) -> String {
         Type::List(inner) => format!("reader.list(() => {})", read_value(module, inner)),
         Type::Map(inner) => format!("reader.map(() => {})", read_value(module, inner)),
         Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
+        Type::OwnedBytes => "reader.bytes()".into(),
         Type::Color => "reader.color()".into(),
         Type::Bytes | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
@@ -538,6 +539,7 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
         Type::F64 => format!("writer.f64({value})"),
         Type::Str | Type::String => format!("writer.text({value})"),
         Type::Data(name) => format!("{module}$write{}(writer, {value})", name.unraw()),
+        Type::OwnedBytes => format!("writer.bytes({value})"),
         Type::Option(inner) => format!(
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
@@ -577,6 +579,8 @@ fn passed(contract: &Contract, method: &Method) -> impl Iterator<Item = String> 
             }
         }
         Type::Color => format!("call.color({index})"),
+        // An `async` method runs after the call.
+        Type::Bytes if method.is_async => format!("call.copy({index})"),
         Type::Bytes => format!("call.bytes({index})"),
         _ => format!("call.text({index})"),
     })
@@ -653,7 +657,7 @@ fn type_from(module: &str, ty: &Type) -> String {
         Type::I32 | Type::F32 | Type::F64 => "number".into(),
         Type::I64 => "bigint".into(),
         Type::Str | Type::String | Type::Color => "string".into(),
-        Type::Bytes => "Uint8Array".into(),
+        Type::Bytes | Type::OwnedBytes => "Uint8Array".into(),
         Type::Surface => "HTMLCanvasElement".into(),
         Type::Option(inner) => format!("{} | undefined", type_from(module, inner)),
         Type::List(inner) if matches!(**inner, Type::Option(_)) => {
@@ -713,6 +717,30 @@ mod tests {
             (
                 "glue.js",
                 "new Paint($.context, call.packed(1, (reader) => $w.$readBrush(reader)), call.packed(2, (reader) => reader.optional(() => reader.text())))",
+            ),
+            (
+                "whisker.d.ts",
+                "export type Tree = { type: \"leaf\"; value: Uint8Array } | { type: \"branch\"; value: Tree[] } | { type: \"named\"; trees: Map<string, Tree> };\n",
+            ),
+            (
+                "whisker.d.ts",
+                "  abstract scan(tree: Tree): Uint8Array;\n  abstract print(name: string, image: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;\n",
+            ),
+            (
+                "whisker.js",
+                "      return { type: \"leaf\", value: reader.bytes() };\n",
+            ),
+            (
+                "whisker.js",
+                "      writer.position(0);\n      writer.bytes(value.value);\n",
+            ),
+            (
+                "glue.js",
+                "      return call.object().scan(call.packed(1, (reader) => $w.$readTree(reader)));\n",
+            ),
+            (
+                "glue.js",
+                "      call.start(3, \"print\", [call.text(1), call.copy(2)], (value) => value);\n",
             ),
             (
                 "glue.js",

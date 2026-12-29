@@ -463,6 +463,8 @@ public class ModuleReader internal constructor(bytes: ByteBuffer) {
         return String(scratch, 0, length, Charsets.UTF_8)
     }
 
+    public fun byteArray(): ByteArray = ByteArray(position()).also { buffer.get(it) }
+
     /** The memory of the frame itself, which is only valid during the call. */
     public fun bytes(): ByteBuffer {
         val end = position().let { offset + it }
@@ -515,12 +517,13 @@ public class ModuleWriter(capacity: Int = 256) {
 
     public fun f64(value: Double): Unit = i64(value.toRawBits())
 
-    public fun text(value: String) {
-        val encoded = value.toByteArray()
-        position(encoded.size)
-        reserve(encoded.size)
-        encoded.copyInto(bytes, length)
-        length += encoded.size
+    public fun text(value: String): Unit = bytes(value.toByteArray())
+
+    public fun bytes(value: ByteArray) {
+        position(value.size)
+        reserve(value.size)
+        value.copyInto(bytes, length)
+        length += value.size
     }
 
     public inline fun <T : Any> optional(value: T?, write: (T) -> Unit) {

@@ -1,4 +1,6 @@
 use crate::DocumentReference;
+use crate::native::FieldData;
+use crate::ser::FieldDataRef;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeTupleStruct, Serializer};
 use serde::{Deserialize, Serialize};
@@ -149,49 +151,41 @@ impl std::ops::Deref for Bytes {
 /// }).await?;
 /// ```
 #[derive(Debug, Clone, PartialEq)]
-pub struct FieldValue(pub(crate) Transform);
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Transform {
-    ServerTimestamp,
-    Delete,
-    Increment(Value),
-    ArrayUnion(Vec<Value>),
-    ArrayRemove(Vec<Value>),
-}
+pub struct FieldValue(FieldData);
 
 impl FieldValue {
     /// Replaced by the server's commit time.
     pub fn server_timestamp() -> Self {
-        Self(Transform::ServerTimestamp)
+        Self(FieldData::ServerTimestamp)
     }
 
     /// Removes the field. Valid in `update` and in `set` with merge.
     pub fn delete() -> Self {
-        Self(Transform::Delete)
+        Self(FieldData::Delete)
     }
 
     /// Adds to the stored number (treating a missing or non-numeric field as 0).
     pub fn increment(by: impl Into<Increment>) -> Self {
-        Self(Transform::Increment(match by.into() {
-            Increment::Integer(value) => Value::Integer(value),
-            Increment::Double(value) => Value::Double(value),
-        }))
+        Self(match by.into() {
+            Increment::Integer(value) => FieldData::IncrementInteger(value),
+            Increment::Double(value) => FieldData::IncrementDouble(value),
+        })
     }
 
     /// Adds each element not already present.
     pub fn array_union<V: Into<Value>>(elements: impl IntoIterator<Item = V>) -> Self {
-        Self(Transform::ArrayUnion(
-            elements.into_iter().map(Into::into).collect(),
-        ))
+        Self(FieldData::ArrayUnion(stored(elements)))
     }
 
     /// Removes every instance of each element.
     pub fn array_remove<V: Into<Value>>(elements: impl IntoIterator<Item = V>) -> Self {
-        Self(Transform::ArrayRemove(
-            elements.into_iter().map(Into::into).collect(),
-        ))
+        Self(FieldData::ArrayRemove(stored(elements)))
     }
+}
+
+fn stored<V: Into<Value>>(elements: impl IntoIterator<Item = V>) -> Vec<FieldData> {
+    let elements = elements.into_iter();
+    elements.map(|element| element.into().into()).collect()
 }
 
 /// The operand of [`FieldValue::increment`].
@@ -273,7 +267,7 @@ impl<K: Into<String>, V: Into<Value>> From<HashMap<K, V>> for Value {
 // Serde for the special types. Each uses a reserved newtype name that the
 // Firestore serializer/deserializer intercepts; other formats see plain data.
 
-fn serialize_pair<S: Serializer, A: Serialize, B: Serialize>(
+pub(crate) fn serialize_pair<S: Serializer, A: Serialize, B: Serialize>(
     serializer: S,
     name: &'static str,
     a: A,
@@ -428,14 +422,7 @@ impl<'de> Deserialize<'de> for DocumentReference {
 
 impl Serialize for FieldValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (kind, operand) = match &self.0 {
-            Transform::ServerTimestamp => ("server_timestamp", Value::Null),
-            Transform::Delete => ("delete", Value::Null),
-            Transform::Increment(by) => ("increment", by.clone()),
-            Transform::ArrayUnion(values) => ("array_union", Value::Array(values.clone())),
-            Transform::ArrayRemove(values) => ("array_remove", Value::Array(values.clone())),
-        };
-        serialize_pair(serializer, FIELD_VALUE, kind, operand)
+        FieldDataRef(&self.0).serialize(serializer)
     }
 }
 
