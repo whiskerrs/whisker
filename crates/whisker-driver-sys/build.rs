@@ -38,4 +38,5 @@ fn compile_android() {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
     println!("cargo:rustc-link-search=native={out_dir}");
     println!("cargo:rustc-link-lib=static:+whole-archive=whisker_mobile_bridge");
+    println!("cargo:rustc-link-lib=android");
 }

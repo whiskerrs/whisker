@@ -133,7 +133,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("it.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
         Type::Color => format!("{from}integer().toInt()"),
-        Type::Bytes => unreachable!("no packed value contains it"),
+        Type::Bytes | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -152,7 +152,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Str | Type::String => format!("text({value})"),
         Type::Data(_) => format!("put({value})"),
         Type::Option(inner) => format!("optional({value}) {{ {} }}", write_value("it", inner)),
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
             unreachable!("only an argument contains it")
         }
         Type::Unit => String::new(),
@@ -208,15 +208,16 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
         let handler_name = member(&handler.name);
         if handler.answer != Answer::Notification {
             let writes: Vec<_> = handler
-                .arguments
-                .iter()
+                .packed_arguments()
                 .map(|(argument, ty)| write_value(&member(argument), ty))
                 .collect();
             let writes = match &writes[..] {
                 [] => "{}".to_owned(),
                 writes => format!("{{ {} }}", writes.join("; ")),
             };
-            let ask = format!("ModuleGlue.ask(this, {number}, {writes})");
+            let surface = handler.surface();
+            let surface = surface.map_or(String::new(), |name| format!("{}, ", member(name)));
+            let ask = format!("ModuleGlue.ask(this, {number}, {surface}{writes})");
             match &handler.answer {
                 Answer::Value(ty) => writeln!(
                     out,
@@ -226,7 +227,8 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
                 )?,
                 _ => writeln!(
                     out,
-                    "\n    /** Returns when Rust has finished. */\n    protected fun {handler_name}({parameters}) {{\n        {ask} {{}}\n    }}"
+                    "\n    /** Returns when Rust has finished. */\n    protected fun {handler_name}({parameters}) {{\n        {ask}{}\n    }}",
+                    if surface.is_empty() { " {}" } else { "" }
                 )?,
             }
             continue;
@@ -259,7 +261,7 @@ fn packed_size(ty: &Type) -> usize {
         Type::I64 | Type::F64 => 8,
         Type::Str | Type::String | Type::Data(_) => 64,
         Type::Option(inner) => 1 + packed_size(inner),
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
             unreachable!("only an argument contains it")
         }
     }
@@ -561,6 +563,7 @@ fn kotlin_type(ty: &Type) -> String {
         Type::List(inner) => format!("List<{}>", kotlin_type(inner)),
         Type::Map(inner) => format!("Map<String, {}>", kotlin_type(inner)),
         Type::Color => "Int".into(),
+        Type::Surface => "android.view.Surface".into(),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -629,6 +632,7 @@ mod tests {
             "    protected fun frame(time: Double): Boolean? =\n        ModuleGlue.ask(this, 1, { f64(time) }) { bool() }\n",
             "    protected fun placed(by: Fit?): Rect? =\n        ModuleGlue.ask(this, 2, { optional(by) { put(it) } }) { readRect() }\n",
             "    protected fun destroyed() {\n        ModuleGlue.ask(this, 3, {}) {}\n    }\n",
+            "    protected fun created(width: Int, surface: android.view.Surface, scale: Float) {\n        ModuleGlue.ask(this, 4, surface, { i32(width); f32(scale) })\n    }\n",
             "private fun ModuleReader.readRect(): Rect = Rect(\n    f32(),\n    position(),\n)\n",
             "private fun ModuleReader.readMark(): Mark = Mark(\n    position(),\n    optional { it.text() },\n    readFit(),\n)\n",
             "            3 -> target.setSrc(arguments.text())\n            4 -> target.setFit(casesOfFit[arguments.integer().toInt()])\n            5 -> target.play()\n            6 -> target.seek(arguments.number().toFloat(), arguments.integer().toInt(), arguments.bool())\n",

@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.view.View
 import rs.whisker.runtime.WhiskerAppContext
+import rs.whisker.runtime.WhiskerFrameClient
+import rs.whisker.runtime.WhiskerFrameHost
 
 /** What a module's class receives when Rust creates it. */
 public class ModuleContext(public val applicationContext: Context) {
@@ -23,6 +25,12 @@ public class MeasureSpace(
 /** In dp. */
 public data class Size(public val width: Double, public val height: Double)
 
+/** What [ViewContext.requestFrame] calls. */
+public fun interface FrameCallback {
+    /** [time] is in seconds. */
+    public fun onFrame(time: Double)
+}
+
 /** What a View's class receives when Whisker places it. */
 public class ViewContext(
     /** The Context of the screen, for creating Android views. */
@@ -34,6 +42,46 @@ public class ViewContext(
     /** The Activity of the frontmost Whisker view, or `null` when there is none. */
     public val currentActivity: Activity?
         get() = WhiskerAppContext.shared.currentActivity
+
+    internal var frames: ViewFrames? = null
+
+    /**
+     * Calls [callback] once before Whisker's own update of the next frame, unless the View has
+     * ended by then. A lambda is a new object each time, so a View that draws all the time should
+     * keep one.
+     */
+    public fun requestFrame(callback: FrameCallback) {
+        frames?.request(callback)
+    }
+}
+
+/** The frames that one View asked for. */
+internal class ViewFrames(private val host: WhiskerFrameHost) : WhiskerFrameClient {
+    private var waiting = ArrayList<FrameCallback>(1)
+    private var spare: ArrayList<FrameCallback>? = null
+    private var ended = false
+
+    fun request(callback: FrameCallback) {
+        if (ended) return
+        waiting.add(callback)
+        if (waiting.size == 1) host.requestViewFrame(this)
+    }
+
+    fun end() {
+        ended = true
+        waiting.clear()
+    }
+
+    override fun runWhiskerFrame(frameTimeNanos: Long) {
+        val due = waiting
+        waiting = spare ?: ArrayList(1)
+        spare = null
+        for (index in due.indices) {
+            if (!ended) due[index].onFrame(frameTimeNanos / 1e9)
+        }
+        due.clear()
+        spare = due
+    }
 }
 
 /** What Whisker keeps for each object a class of a module implements. */
@@ -67,6 +115,7 @@ public abstract class ModuleView : ModuleInstance() {
     public abstract val view: View
 
     internal lateinit var glue: ViewGlue
+    internal var frames: ViewFrames? = null
     internal var hasNewProps = false
 
     /** Runs after all props of one frame. */

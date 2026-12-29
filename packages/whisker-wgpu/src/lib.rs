@@ -19,7 +19,7 @@ use std::rc::Rc;
 pub use layer::{Layer, LayerHandle, LayerHost, LayerTarget};
 pub use wgpu;
 use whisker_surface::{
-    FrameInfo, NativeSurface, Surface, SurfaceDelegate, SurfaceSize, WeakSurface,
+    FrameInfo, NativeSurface, Surface, SurfaceDelegate, SurfaceHandle, SurfaceSize, WeakSurface,
 };
 
 /// The device every surface in the app draws with.
@@ -219,9 +219,9 @@ fn finish_connect<R: Renderer>(
 
 async fn connect(target: NativeSurface) -> Result<(Gpu, Target), String> {
     #[cfg(target_os = "linux")]
-    if let NativeSurface::Dmabuf(sink) = target {
+    if let SurfaceHandle::Dmabuf(sink) = target.handle() {
         let gpu = device::gpu().await.map_err(|error| error.to_string())?;
-        return Ok((gpu, Target::Frames(linux::Frames::new(sink))));
+        return Ok((gpu, Target::Frames(linux::Frames::new(sink.clone()))));
     }
     let (gpu, surface) = device::connect(&target).await?;
     let caps = surface.get_capabilities(&gpu.adapter);
@@ -255,28 +255,30 @@ pub(crate) fn create_surface(
     instance: &wgpu::Instance,
     target: &NativeSurface,
 ) -> Result<wgpu::Surface<'static>, String> {
-    let surface: Result<_, wgpu::CreateSurfaceError> = match target {
+    let surface: Result<_, wgpu::CreateSurfaceError> = match target.handle() {
         #[cfg(target_arch = "wasm32")]
-        NativeSurface::WebCanvas(canvas) => {
-            instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        SurfaceHandle::WebCanvas(canvas) => {
+            use web_sys::wasm_bindgen::JsCast;
+            let canvas = canvas.clone().unchecked_into();
+            instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         }
         // SAFETY: whisker-surface keeps every native target valid until `destroyed` returns, and
         // `destroyed` drops this surface.
         #[cfg(target_vendor = "apple")]
-        NativeSurface::CoreAnimationLayer(layer) => unsafe {
+        SurfaceHandle::CoreAnimationLayer(layer) => unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(
                 layer.as_ptr(),
             ))
         },
         // SAFETY: as above.
         #[cfg(windows)]
-        NativeSurface::DCompSurfaceHandle(handle) => unsafe {
+        SurfaceHandle::DCompSurfaceHandle(handle) => unsafe {
             instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::SurfaceHandle(handle.as_ptr()))
         },
         // SAFETY: as above.
         #[cfg(target_os = "android")]
-        NativeSurface::AndroidNativeWindow(window) => unsafe {
+        SurfaceHandle::AndroidNativeWindow(window) => unsafe {
             use raw_window_handle::{
                 AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
             };

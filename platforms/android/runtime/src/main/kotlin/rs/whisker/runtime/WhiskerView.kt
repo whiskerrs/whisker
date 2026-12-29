@@ -85,7 +85,8 @@ class WhiskerView(context: Context) :
         }
     }
     private var windowVisible = true
-    private var viewFrames = LinkedHashSet<WhiskerUI<*>>()
+    private var viewFrames = ArrayList<WhiskerFrameClient>()
+    private var spareViewFrames: ArrayList<WhiskerFrameClient>? = null
     private var runningViewFrames = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var backgroundDriveScheduled = false
@@ -702,21 +703,24 @@ class WhiskerView(context: Context) :
         runningFrame = false
     }
 
-    override fun requestViewFrame(view: WhiskerUI<*>) {
-        viewFrames.add(view)
+    override fun requestViewFrame(view: WhiskerFrameClient) {
+        if (view !in viewFrames) viewFrames.add(view)
         requestFrameFromNative()
     }
 
     private fun runViewFrames(frameTimeNanos: Long) {
         if (viewFrames.isEmpty()) return
         val due = viewFrames
-        viewFrames = LinkedHashSet()
+        viewFrames = spareViewFrames ?: ArrayList()
+        spareViewFrames = null
         runningViewFrames = true
         try {
-            due.forEach { it.runWhiskerFrame(frameTimeNanos) }
+            for (index in due.indices) due[index].runWhiskerFrame(frameTimeNanos)
         } finally {
             runningViewFrames = false
         }
+        due.clear()
+        spareViewFrames = due
     }
 
     fun beginBootstrapFromNative() = bootstrap.begin()

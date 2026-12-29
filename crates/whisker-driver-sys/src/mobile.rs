@@ -775,6 +775,29 @@ unsafe extern "C" {
         count: usize,
         answered: *mut usize,
     ) -> *const u8;
+    /// Calls a handler that takes a surface and has no answer, and returns after it, on the UI
+    /// thread. `arguments` holds the others as in `whisker_module_ask`. `surface` is an
+    /// `ANativeWindow` or a `CAMetalLayer` and is borrowed.
+    pub fn whisker_module_ask_with_surface(
+        object: i64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        surface: *mut c_void,
+    );
+    /// Calls a handler with an answer by its name and returns after it, on the UI thread. Used by
+    /// Windows. `arguments` is one value or an array of them. `surface` is a DirectComposition
+    /// surface handle or null, and is borrowed. Calls `result` with the answer, unless the object
+    /// is gone.
+    pub fn whisker_module_ask_named(
+        object: i64,
+        handler: *const u8,
+        handler_len: usize,
+        arguments: *const WhiskerValueRaw,
+        surface: *mut c_void,
+        result: ModuleResultCallback,
+        result_data: *mut c_void,
+    );
 }
 
 #[cfg(test)]

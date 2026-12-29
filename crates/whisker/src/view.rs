@@ -76,6 +76,7 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
         properties: members
             .props
             .iter()
+            .chain(has_answers::<T>().then_some(&CPP_OBJECT))
             .map(|&(member, name, value)| ElementPropertySchema {
                 property: PropertyId::new(member).expect("members are numbered from FIRST_METHOD"),
                 name: name.to_owned(),
@@ -83,7 +84,6 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
             })
             .collect(),
         events: events::<T>()
-            .iter()
             .zip(1..)
             .map(|(event, id)| ElementEventSchema {
                 event: EventId::new(id).expect("events are numbered from 1"),
@@ -103,8 +103,22 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
     })
 }
 
-fn events<T: Object>() -> &'static [ViewEvent<T>] {
+/// The prop that tells a View in C++ which object to ask. Its number is free, because the props of
+/// authors come after it.
+const CPP_OBJECT: CppMember = (1, "whisker-object", ElementValueKind::Int);
+
+fn handlers<T: Object>() -> &'static [ViewEvent<T>] {
     T::HANDLERS.map_or(&[], |handlers| handlers.events)
+}
+
+/// The handlers that C++ calls with `Emit`.
+fn events<T: Object>() -> impl Iterator<Item = &'static ViewEvent<T>> {
+    handlers::<T>().iter().filter(|event| !event.is_answered)
+}
+
+/// Whether C++ has handlers to call with `Ask`.
+fn has_answers<T: Object>() -> bool {
+    handlers::<T>().iter().any(|event| event.is_answered)
 }
 
 /// Marks a required prop that the builder does not have yet.
@@ -352,7 +366,14 @@ impl<T: Declared> Placed<T> {
                 set_view_member(element, OBJECT, object);
                 Target::Object(id)
             }
-            None if self.is_cpp => Target::Cpp,
+            None if self.is_cpp => {
+                if has_answers::<T>() {
+                    let (id, _) = attach_view(view, ViewClass::cpp());
+                    let (member, _, _) = CPP_OBJECT;
+                    set_view_member(element, member, WhiskerValue::Int(id.number()));
+                }
+                Target::Cpp
+            }
             None => Target::Missing,
         };
         if self.has_host && !T::STYLES.is_empty() {
@@ -461,7 +482,7 @@ fn receive<T: Object>(view: T, event: &ViewEvent<T>, body: &WhiskerValue) {
         _ => None,
     };
     let value = value.unwrap_or(&WhiskerValue::Null);
-    if (event.run)(view, &Arguments::of(value)).is_none() {
+    if (event.run)(view, &Arguments::of(value), None).is_none() {
         eprintln!(
             "[whisker] {} emitted `{}` with {value:?}, which its handler does not take",
             T::NAME,

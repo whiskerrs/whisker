@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import WhiskerModuleGuard
 
 /// Used by generated code and by the runtime. Not an API for module authors.
@@ -38,6 +39,7 @@ public enum ModuleGlue {
     fileprivate static var finish: Finish = { _, _, _, _, _, _ in }
     fileprivate static var send: Notify = { _, _, _, _ in }
     private static var askRust: Ask = { _, _, _, _, _ in nil }
+    private static var askRustWithSurface: AskWithSurface = { _, _, _, _, _ in }
     // Keeps its memory between the calls with an answer, which only happen on the main thread.
     private static var asking = ModuleWriter()
 
@@ -50,6 +52,11 @@ public enum ModuleGlue {
     /// `whisker_module_ask`
     public typealias Ask = (Int64, UInt32, UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<Int>?) ->
         UnsafePointer<UInt8>?
+
+    /// `whisker_module_ask_with_surface`
+    public typealias AskWithSurface = (
+        Int64, UInt32, UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?
+    ) -> Void
 
     public static let context = ModuleContext()
 
@@ -77,21 +84,45 @@ public enum ModuleGlue {
         _ write: (inout ModuleWriter) -> Void,
         read: (inout ModuleReader) -> T
     ) -> T? {
-        if object.ended { return nil }
+        var count = 0
+        var answer: UnsafePointer<UInt8>?
+        withArguments(of: object, write) {
+            answer = askRust(object.id, handler, $0.baseAddress, $0.count, &count)
+        }
+        guard let answer else { return nil }
+        var reader = ModuleReader(bytes: UnsafeRawBufferPointer(start: answer, count: count))
+        return read(&reader)
+    }
+
+    /// Calls a handler that takes a surface and returns `Done`.
+    public static func ask(
+        _ object: ModuleInstance,
+        _ handler: UInt32,
+        surface: CAMetalLayer,
+        _ write: (inout ModuleWriter) -> Void
+    ) {
+        withArguments(of: object, write) {
+            askRustWithSurface(
+                object.id, handler, $0.baseAddress, $0.count,
+                Unmanaged.passUnretained(surface).toOpaque())
+        }
+    }
+
+    /// Runs `ask` unless the Rust object is gone.
+    private static func withArguments(
+        of object: ModuleInstance,
+        _ write: (inout ModuleWriter) -> Void,
+        _ ask: (UnsafeBufferPointer<UInt8>) -> Void
+    ) {
+        if object.ended { return }
         precondition(object.id > 0, "a constructor cannot call a handler with an answer")
         // Rust can call the Host, which can ask again.
         var arguments = asking
         asking = ModuleWriter()
         arguments.bytes.removeAll(keepingCapacity: true)
         write(&arguments)
-        var count = 0
-        let answer = arguments.bytes.withUnsafeBufferPointer {
-            askRust(object.id, handler, $0.baseAddress, $0.count, &count)
-        }
+        arguments.bytes.withUnsafeBufferPointer(ask)
         asking = arguments
-        guard let answer else { return nil }
-        var reader = ModuleReader(bytes: UnsafeRawBufferPointer(start: answer, count: count))
-        return read(&reader)
     }
 
     public static func register(_ name: String, check: UInt64, call: @escaping Call) {
@@ -115,6 +146,7 @@ public enum ModuleGlue {
     /// `find` returns the View of a node and `place` puts a new one there.
     public static func applyViews(
         _ frame: UnsafeRawBufferPointer,
+        frames: WhiskerFrameHost? = nil,
         find: (UInt64) -> (ModuleView & ModuleViewMethods)?,
         place: (UInt64, ModuleView & ModuleViewMethods) -> Void
     ) {
@@ -132,8 +164,10 @@ public enum ModuleGlue {
             if kind == 0 {
                 let id: Int64 = reader.integer()
                 let glue = views[reader.integer() - 1]
-                let created = glue.create(ViewContext())
+                let context = ViewContext(frames: frames.map(ViewFrames.init))
+                let created = glue.create(context)
                 created.run = glue.run
+                created.frames = context.frames
                 created.connect(id)
                 place(node, created)
                 created.hasNewProps = true
@@ -188,6 +222,7 @@ public enum ModuleGlue {
         view.lock.lock()
         view.ended = true
         view.lock.unlock()
+        view.frames?.end()
         if view.running == 0 { return view.close() }
         view.closeWhenIdle = { [unowned view] in view.close() }
         for (number, call) in calls where call.target === view {
@@ -228,11 +263,13 @@ public enum ModuleGlue {
         _ install: (WhiskerMobileResolveModuleCallback) -> Void,
         finish: @escaping Finish,
         notify: @escaping Notify,
-        ask: @escaping Ask
+        ask: @escaping Ask,
+        askWithSurface: @escaping AskWithSurface
     ) {
         self.finish = finish
         self.send = notify
         self.askRust = ask
+        self.askRustWithSurface = askWithSurface
         whisker_module_guard_set_body { data, method, arguments, _, answer in
             let glue = Unmanaged<Class>.fromOpaque(data!).takeUnretainedValue()
             let call = ModuleCall(

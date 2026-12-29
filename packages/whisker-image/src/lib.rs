@@ -239,9 +239,9 @@ mod tests {
         ]);
         let reason = WhiskerValue::String("404".into());
         for (event, value) in events.iter().zip([&size, &reason]) {
-            assert!((event.run)(*image, &Arguments::of(value)).is_some());
+            assert!((event.run)(*image, &Arguments::of(value), None).is_some());
         }
-        assert!((events[0].run)(*image, &Arguments::of(&reason)).is_none());
+        assert!((events[0].run)(*image, &Arguments::of(&reason), None).is_none());
         settled().await;
         assert_eq!(
             events.iter().map(|event| event.name).collect::<Vec<_>>(),

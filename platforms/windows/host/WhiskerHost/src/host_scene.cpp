@@ -162,6 +162,8 @@ void HostScene::SetParentIsland(
   parent_island_ = std::move(parent);
 }
 
+void HostScene::SetAsk(AskFunction ask) { ask_ = ask; }
+
 void HostScene::SetScale(float scale) {
   if (scale == scale_) return;
   scale_ = scale;
@@ -697,6 +699,10 @@ void HostScene::SetProperty(uint64_t id, Node& node, uint32_t property,
   auto name = element->properties.find(property);
   if (name == element->properties.end()) return;
   if (node.view) {
+    if (name->second == "whisker-object") {
+      node.view_context->SetObject(value && value->type == WHISKER_VALUE_INT ? value->v.i : 0);
+      return;
+    }
     auto handler = node.view_definition->properties.find(name->second);
     if (handler != node.view_definition->properties.end()) {
       handler->second(*node.view, FromRaw(value));
@@ -975,6 +981,21 @@ void HostScene::DrawView(uint64_t id, Node& node) {
 void HostScene::NodeViewContext::Emit(std::string_view event, Value detail) {
   scene_.view_events_.push_back({id_, std::string(event), std::move(detail)});
   if (scene_.request_frame_) scene_.request_frame_();
+}
+
+std::optional<Value> HostScene::NodeViewContext::Ask(std::string_view handler, Value arguments,
+                                                     HANDLE surface) {
+  if (!object_ || !scene_.ask_) return std::nullopt;
+  std::optional<Value> answer;
+  RawEncoder encoder;
+  scene_.ask_(
+      object_, reinterpret_cast<const uint8_t*>(handler.data()), handler.size(),
+      encoder.Encode(arguments), surface,
+      [](void* answer, const WhiskerValueRaw* value) {
+        *static_cast<std::optional<Value>*>(answer) = FromRaw(value);
+      },
+      &answer);
+  return answer;
 }
 
 bool HostScene::RunViewFrames(double timestamp) {

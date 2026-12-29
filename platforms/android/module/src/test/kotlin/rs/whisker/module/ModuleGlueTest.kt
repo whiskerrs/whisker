@@ -24,6 +24,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import rs.whisker.runtime.WhiskerAvailableSpace
+import rs.whisker.runtime.WhiskerFrameClient
+import rs.whisker.runtime.WhiskerFrameHost
 import rs.whisker.runtime.WhiskerMeasureRequest
 import rs.whisker.runtime.WhiskerMeasuredSize
 import rs.whisker.runtime.WhiskerValue
@@ -210,6 +212,43 @@ class ModuleGlueTest {
         override fun copy(into: ByteArray) {
             last.copyInto(into)
         }
+
+        override fun askWithSurface(id: Long, handler: Int, arguments: ByteArray, count: Int, surface: android.view.Surface) =
+            error("a unit test has no surface")
+    }
+
+    @Test
+    fun aViewGetsTheFramesItAskedForUntilItEnds() {
+        val asked = mutableListOf<WhiskerFrameClient>()
+        val frames = ViewFrames(object : WhiskerFrameHost {
+            override fun requestViewFrame(view: WhiskerFrameClient) {
+                asked += view
+            }
+        })
+        val context = ViewContext(ContextWrapper(null)).also { it.frames = frames }
+        val called = mutableListOf<String>()
+        val again = FrameCallback { called += "again $it" }
+        context.requestFrame { time ->
+            called += "first $time"
+            context.requestFrame(again)
+        }
+        context.requestFrame { called += "second $it" }
+        assertEquals(listOf<WhiskerFrameClient>(frames), asked)
+        frames.runWhiskerFrame(1_500_000_000)
+        assertEquals(listOf("first 1.5", "second 1.5"), called)
+        assertEquals(2, asked.size)
+        frames.runWhiskerFrame(2_000_000_000)
+        frames.runWhiskerFrame(3_000_000_000)
+        assertEquals(listOf("again 2.0"), called.drop(2))
+
+        context.requestFrame { frames.end() }
+        context.requestFrame { called += "after the end" }
+        frames.runWhiskerFrame(4_000_000_000)
+        context.requestFrame { called += "after the end" }
+        frames.runWhiskerFrame(5_000_000_000)
+        assertEquals(3, called.size)
+        assertEquals(3, asked.size)
+        ViewContext(ContextWrapper(null)).requestFrame { error("nothing runs it") }
     }
 
     @Test
@@ -330,6 +369,8 @@ class ModuleGlueTest {
         val placed = mutableMapOf<Long, ModuleView>()
         val nodes = object : ModuleGlue.ViewNodes {
             override val context = ContextWrapper(null)
+
+            override val frames = null
 
             override fun find(node: Long) = placed[node]
 

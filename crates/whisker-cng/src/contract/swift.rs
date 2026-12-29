@@ -15,6 +15,10 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
     if contract.is_measured() {
         out.push_str("import CoreGraphics\n");
     }
+    let mut handlers = contract.objects.iter().flat_map(Object::handlers);
+    if handlers.any(|(_, handler)| handler.surface().is_some()) {
+        out.push_str("import QuartzCore\n");
+    }
     for data in &contract.data {
         data_struct(&mut out, data)?;
     }
@@ -108,7 +112,7 @@ fn read_value(from: &str, ty: &Type) -> String {
         Type::Map(inner) => format!("{from}map {{ {} }}", read_value("$0.", inner)),
         Type::Data(data) => format!("{from}read{}()", data.unraw()),
         Type::Color => format!("{from}color()"),
-        Type::Bytes => unreachable!("no packed value contains it"),
+        Type::Bytes | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -125,7 +129,7 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Option(inner) => {
             format!("optional({value}) {{ $0.{} }}", write_value("$1", inner))
         }
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
             unreachable!("only an argument contains it")
         }
         Type::Unit => String::new(),
@@ -210,8 +214,7 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             arguments.join(", ")
         )?;
         let writes: String = handler
-            .arguments
-            .iter()
+            .packed_arguments()
             .map(|(argument, ty)| {
                 format!("            $0.{}\n", write_value(&member(argument), ty))
             })
@@ -220,14 +223,17 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             "" => " _ in }".to_owned(),
             writes => format!("\n{writes}        }}"),
         };
+        let surface = handler.surface();
         let (function, read) = match &handler.answer {
             Answer::Notification => ("notify", String::new()),
+            Answer::Done if surface.is_some() => ("ask", String::new()),
             Answer::Done => ("ask", " read: { _ in }".into()),
             Answer::Value(ty) => ("ask", format!(" read: {{ {} }}", read_value("$0.", ty))),
         };
         writeln!(
             out,
-            "        ModuleGlue.{function}(self, {number}) {{{writes}{read}\n    }}"
+            "        ModuleGlue.{function}(self, {number}{}) {{{writes}{read}\n    }}",
+            surface.map_or(String::new(), |name| format!(", surface: {}", member(name)))
         )?;
     }
     writeln!(out, "}}")?;
@@ -452,6 +458,7 @@ fn swift_type(ty: &Type) -> String {
         Type::List(inner) => format!("[{}]", swift_type(inner)),
         Type::Map(inner) => format!("[String: {}]", swift_type(inner)),
         Type::Color => "WhiskerPlatformColor".into(),
+        Type::Surface => "CAMetalLayer".into(),
         Type::Data(data) => name(&data.unraw().to_string()),
     }
 }
@@ -542,6 +549,8 @@ mod tests {
             "    final func placed(_ by: Fit?) -> Rect? {\n",
             " read: { $0.readRect() }\n",
             "    final func destroyed() {\n        ModuleGlue.ask(self, 3) { _ in } read: { _ in }\n    }\n",
+            "import QuartzCore\n",
+            "    final func created(_ width: Int32, _ surface: CAMetalLayer, _ scale: Float) {\n        ModuleGlue.ask(self, 4, surface: surface) {\n            $0.i32(width)\n            $0.f32(scale)\n        }\n    }\n",
             "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
         ] {

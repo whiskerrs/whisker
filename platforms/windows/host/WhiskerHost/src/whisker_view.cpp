@@ -103,6 +103,7 @@ struct WhiskerView::Impl {
     xaml::Hosting::ElementCompositionPreview::SetElementChildVisual(host, root);
     scene.emplace(root, text, resources, CreateGraphicsDevice(compositor));
     scene->SetFrameRequester([this] { frame_requested = true; });
+    scene->SetAsk(&whisker_module_ask_named);
     scene->SetParentIsland([this]() -> winrt::Microsoft::UI::Content::ContentIsland {
       auto root = host.XamlRoot();
       return root ? root.ContentIsland() : nullptr;

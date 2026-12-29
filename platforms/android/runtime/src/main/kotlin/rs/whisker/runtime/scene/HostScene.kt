@@ -14,6 +14,7 @@ import rs.whisker.module.ModuleView
 import rs.whisker.runtime.WhiskerBuiltInElements
 import rs.whisker.runtime.WhiskerChildPolicy
 import rs.whisker.runtime.WhiskerContainerView
+import rs.whisker.runtime.WhiskerFrameHost
 import rs.whisker.runtime.WhiskerScrollContainerView
 import rs.whisker.runtime.WhiskerView
 import rs.whisker.runtime.WhiskerElementBindings
@@ -677,6 +678,8 @@ internal class HostScene(
 
     private val viewNodes = object : ModuleGlue.ViewNodes {
         override val context: Context get() = this@HostScene.context
+
+        override val frames: WhiskerFrameHost? get() = root as? WhiskerFrameHost
 
         override fun find(node: Long): ModuleView? = moduleViews.get(node)
 

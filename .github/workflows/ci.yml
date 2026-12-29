@@ -159,7 +159,7 @@ jobs:
       # preferred spelling. Correctness and all other warnings remain denied.
       - run: >-
           cargo +${{ steps.msrv.outputs.version }} clippy --workspace --all-targets
-          --features whisker-image/gtk,whisker-input/gtk,whisker-svg/gtk --
+          --features whisker-image/gtk,whisker-input/gtk,whisker-surface/gtk,whisker-svg/gtk --
           -D warnings
           -A clippy::collapsible-if
           -A clippy::uninlined-format-args

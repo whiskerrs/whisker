@@ -7554,27 +7554,8 @@ dependencies = [
 name = "whisker-surface"
 version = "0.1.5"
 dependencies = [
- "serde",
- "web-sys",
- "whisker",
-]
-
-[[package]]
-name = "whisker-surface-linux"
-version = "0.1.5"
-dependencies = [
  "whisker",
  "whisker-linux",
- "whisker-surface",
-]
-
-[[package]]
-name = "whisker-surface-web"
-version = "0.1.5"
-dependencies = [
- "web-sys",
- "whisker-surface",
- "whisker-web",
 ]
 
 [[package]]

@@ -45,6 +45,9 @@ class HostScene {
   void SetFrameRequester(std::function<void()> request_frame);
   // XAML module views connect beneath this island once it exists.
   void SetParentIsland(std::function<winrt::Microsoft::UI::Content::ContentIsland()> parent);
+  using AskFunction = decltype(&whisker_module_ask_named);
+  // Set by the owner, because a library without an application has no such symbol to link.
+  void SetAsk(AskFunction ask);
   bool Bootstrap(const WhiskerMobileBootstrap& bootstrap);
   void SetScale(float scale);
   bool Apply(const WhiskerMobileFrame& frame, WhiskerMobileApplyResponse& response);
@@ -89,13 +92,16 @@ class HostScene {
    public:
     NodeViewContext(HostScene& scene, uint64_t id) : scene_(scene), id_(id) {}
     void Emit(std::string_view event, Value detail) override;
+    std::optional<Value> Ask(std::string_view handler, Value arguments, HANDLE surface) override;
     void Invalidate() override;
     void SetCompositionSurfaceHandle(HANDLE handle) override;
     void RequestFrame() override;
+    void SetObject(int64_t object) { object_ = object; }
 
    private:
     HostScene& scene_;
     uint64_t id_;
+    int64_t object_ = 0;
   };
 
   // Hosts a `XamlModuleView` element in its own island linked under the node's visual.
@@ -194,6 +200,7 @@ class HostScene {
   std::unordered_set<uint64_t> dirty_views_;
   std::unordered_set<uint64_t> frame_views_;
   std::function<void()> request_frame_;
+  AskFunction ask_ = nullptr;
   std::function<winrt::Microsoft::UI::Content::ContentIsland()> parent_island_;
   std::unordered_map<uint64_t, std::array<float, 2>> scroll_offsets_;
   uint64_t revision_ = 0;

@@ -986,6 +986,31 @@ extern const uint8_t *whisker_module_ask(int64_t object,
                                          size_t count,
                                          size_t *answered);
 
+/**
+ * Calls a handler that takes a surface and has no answer, and returns after it, on the UI
+ * thread. `arguments` holds the others as in `whisker_module_ask`. `surface` is an
+ * `ANativeWindow` or a `CAMetalLayer` and is borrowed.
+ */
+extern void whisker_module_ask_with_surface(int64_t object,
+                                            uint32_t handler,
+                                            const uint8_t *arguments,
+                                            size_t count,
+                                            void *surface);
+
+/**
+ * Calls a handler with an answer by its name and returns after it, on the UI thread. Used by
+ * Windows. `arguments` is one value or an array of them. `surface` is a DirectComposition
+ * surface handle or null, and is borrowed. Calls `result` with the answer, unless the object
+ * is gone.
+ */
+extern void whisker_module_ask_named(int64_t object,
+                                     const uint8_t *handler,
+                                     size_t handler_len,
+                                     const struct WhiskerValueRaw *arguments,
+                                     void *surface,
+                                     WhiskerMobileModuleResultCallback result,
+                                     void *result_data);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

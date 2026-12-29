@@ -5,6 +5,7 @@
 
 #include "whisker_module_android.h"
 
+#include <android/native_window_jni.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,13 +240,19 @@ static void JNICALL notify(JNIEnv* env, jclass glue, jlong object, jint handler,
 static const uint8_t* g_answer;
 static size_t g_answer_length;
 
+// Copies into `stack`, which holds `STACK_UNITS`, or into memory the caller frees.
+static uint8_t* copy_arguments(JNIEnv* env, jbyteArray arguments, jint count, uint8_t* stack) {
+    uint8_t* bytes = count <= STACK_UNITS ? stack : malloc((size_t)count);
+    if (bytes == NULL) abort();
+    (*env)->GetByteArrayRegion(env, arguments, 0, count, (jbyte*)bytes);
+    return bytes;
+}
+
 static jint JNICALL ask(JNIEnv* env, jclass glue, jlong object, jint handler, jbyteArray arguments,
                         jint count, jbyteArray answer) {
     (void)glue;
     uint8_t stack[STACK_UNITS];
-    uint8_t* bytes = count <= STACK_UNITS ? stack : malloc((size_t)count);
-    if (bytes == NULL) abort();
-    (*env)->GetByteArrayRegion(env, arguments, 0, count, (jbyte*)bytes);
+    uint8_t* bytes = copy_arguments(env, arguments, count, stack);
     size_t length = 0;
     const uint8_t* answered = whisker_module_ask(object, (uint32_t)handler, bytes, (size_t)count, &length);
     if (bytes != stack) free(bytes);
@@ -261,6 +268,19 @@ static jint JNICALL ask(JNIEnv* env, jclass glue, jlong object, jint handler, jb
 static void JNICALL copy_answer(JNIEnv* env, jclass glue, jbyteArray into) {
     (void)glue;
     (*env)->SetByteArrayRegion(env, into, 0, (jsize)g_answer_length, (const jbyte*)g_answer);
+}
+
+static void JNICALL ask_with_surface(JNIEnv* env, jclass glue, jlong object, jint handler,
+                                     jbyteArray arguments, jint count, jobject surface) {
+    (void)glue;
+    // A surface that has already been released has no window.
+    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+    if (window == NULL) return;
+    uint8_t stack[STACK_UNITS];
+    uint8_t* bytes = copy_arguments(env, arguments, count, stack);
+    whisker_module_ask_with_surface(object, (uint32_t)handler, bytes, (size_t)count, window);
+    if (bytes != stack) free(bytes);
+    ANativeWindow_release(window);
 }
 
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
@@ -282,6 +302,7 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
         {"nativeNotify", "(JI[BI)V", (void*)notify},
         {"nativeAsk", "(JI[BI[B)I", (void*)ask},
         {"nativeAnswer", "([B)V", (void*)copy_answer},
+        {"nativeAskWithSurface", "(JI[BILandroid/view/Surface;)V", (void*)ask_with_surface},
     };
     if ((*env)->RegisterNatives(env, g_glue, natives, sizeof natives / sizeof *natives) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");

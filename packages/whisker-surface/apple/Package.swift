@@ -16,10 +16,6 @@ let package = Package(
             name: "WhiskerSurface",
             dependencies: [
                 .product(name: "WhiskerModule", package: "whisker"),
-            ],
-            path: "ios/Sources/WhiskerSurface",
-            plugins: [
-                .plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker"),
             ]
         ),
     ]

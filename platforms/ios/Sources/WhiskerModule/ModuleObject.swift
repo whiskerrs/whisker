@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 #if canImport(UIKit)
 import UIKit
 #else
@@ -48,7 +49,16 @@ public struct MeasureSpace {
 
 /// What a View's class receives when Whisker places it.
 public final class ViewContext {
-    init() {}
+    /// `nil` in tests.
+    let frames: ViewFrames?
+
+    init(frames: ViewFrames?) { self.frames = frames }
+
+    /// Calls `callback` once before Whisker's own update of the next frame, with the time in
+    /// seconds, unless the View has ended by then.
+    public func requestFrame(_ callback: @escaping (CFTimeInterval) -> Void) {
+        frames?.request(callback)
+    }
 
     #if canImport(UIKit)
     /// The window of the frontmost Whisker view. `nil` when there is none.
@@ -63,6 +73,38 @@ public final class ViewContext {
     /// The content view controller of `window`. `nil` in a window that has none.
     public var viewController: NSViewController? { ModuleGlue.context.viewController }
     #endif
+}
+
+/// The frames that one View asked for.
+final class ViewFrames: WhiskerFrameClient {
+    // The View that owns the runtime also owns this.
+    private weak var host: WhiskerFrameHost?
+    private var waiting: [(CFTimeInterval) -> Void] = []
+    // Keeps its memory between the frames.
+    private var spare: [(CFTimeInterval) -> Void] = []
+    private var ended = false
+
+    init(host: WhiskerFrameHost) { self.host = host }
+
+    func request(_ callback: @escaping (CFTimeInterval) -> Void) {
+        if ended { return }
+        waiting.append(callback)
+        if waiting.count == 1 { host?.requestViewFrame(self) }
+    }
+
+    func end() {
+        ended = true
+        waiting = []
+    }
+
+    func runWhiskerFrame(_ timestamp: CFTimeInterval) {
+        var due = spare
+        spare = []
+        swap(&due, &waiting)
+        for callback in due where !ended { callback(timestamp) }
+        due.removeAll(keepingCapacity: true)
+        spare = due
+    }
 }
 
 /// What Whisker keeps for each object a class of a module implements.
@@ -110,6 +152,7 @@ extension ModuleViewMethods {
 /// The base of every class generated for a `#[whisker::view]`.
 open class ModuleView: ModuleInstance {
     var run: ModuleGlue.RunMember?
+    var frames: ViewFrames?
     var hasNewProps = false
 }
 
