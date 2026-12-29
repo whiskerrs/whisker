@@ -170,6 +170,9 @@ public enum ModuleGlue {
                 created.frames = context.frames
                 created.connect(id)
                 place(node, created)
+                #if canImport(UIKit)
+                AppEventReceivers.add(created)
+                #endif
                 created.hasNewProps = true
                 changed.append(created)
             } else if kind == cancel | 1 << 31 {
@@ -223,6 +226,9 @@ public enum ModuleGlue {
         view.ended = true
         view.lock.unlock()
         view.frames?.end()
+        #if canImport(UIKit)
+        AppEventReceivers.remove(view)
+        #endif
         if view.running == 0 { return view.close() }
         view.closeWhenIdle = { [unowned view] in view.close() }
         for (number, call) in calls where call.target === view {
@@ -342,6 +348,9 @@ public struct ModuleCall {
         while ModuleGlue.objects.count <= slot { ModuleGlue.objects.append((0, nil)) }
         ModuleGlue.objects[slot] = (id, created)
         created.connect(id)
+        #if canImport(UIKit)
+        AppEventReceivers.add(created)
+        #endif
     }
 
     public func object<T: ModuleObject>(_: T.Type) -> T {
@@ -354,6 +363,9 @@ public struct ModuleCall {
     public func end<T: ModuleObject>(_ type: T.Type, _ close: @escaping (T) -> Void) {
         let ended = object(type)
         ModuleGlue.objects[slot] = (0, nil)
+        #if canImport(UIKit)
+        AppEventReceivers.remove(ended)
+        #endif
         if ended.running == 0 { close(ended) } else { ended.closeWhenIdle = { [unowned ended] in close(ended) } }
     }
 

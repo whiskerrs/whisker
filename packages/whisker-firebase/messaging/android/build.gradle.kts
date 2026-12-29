@@ -1,7 +1,6 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp") version "2.0.21-1.0.27"
 }
 
 android {
@@ -13,15 +12,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    sourceSets.getByName("main") {
-        kotlin.srcDirs("android/src/main/kotlin")
-        manifest.srcFile("android/src/main/AndroidManifest.xml")
-    }
-}
-
-ksp {
-    arg("whisker.moduleName", "WhiskerFirebaseMessaging")
-    arg("whisker.crateName", "whisker-firebase-messaging")
 }
 
 dependencies {
@@ -34,8 +24,6 @@ dependencies {
         }
     }
     implementation("rs.whisker:whisker-module-android:0.1.21")
-    ksp("rs.whisker:ksp:0.1.21")
     implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation("com.google.firebase:firebase-messaging")
-    implementation("androidx.activity:activity:1.8.2")
 }

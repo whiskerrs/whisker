@@ -65,6 +65,8 @@ dependencies {
     // modules see `WindowInsetsCompat` on their compile classpath when
     // they write an inset callback.
     api("androidx.core:core-ktx:1.13.1")
+    // `launchForResult` takes its `ActivityResultContract`. The version every generated app has.
+    api("androidx.activity:activity:1.8.2")
     // The version `androidx.lifecycle` already brings into every app.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")

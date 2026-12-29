@@ -7505,10 +7505,7 @@ dependencies = [
 name = "whisker-status-bar"
 version = "0.14.5"
 dependencies = [
- "anyhow",
- "serde",
  "whisker",
- "whisker-plugin",
 ]
 
 [[package]]
