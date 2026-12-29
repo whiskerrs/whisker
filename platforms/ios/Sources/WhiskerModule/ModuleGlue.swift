@@ -37,12 +37,19 @@ public enum ModuleGlue {
     fileprivate static var calls: [Int64: (target: ModuleInstance, task: Task<Void, Never>)] = [:]
     fileprivate static var finish: Finish = { _, _, _, _, _, _ in }
     fileprivate static var send: Notify = { _, _, _, _ in }
+    private static var askRust: Ask = { _, _, _, _, _ in nil }
+    // Keeps its memory between the calls with an answer, which only happen on the main thread.
+    private static var asking = ModuleWriter()
 
     /// `whisker_module_finish`
     public typealias Finish = (Int64, Bool, Int64, UInt32, UnsafeRawPointer?, Int) -> Void
 
     /// `whisker_module_notify`
     public typealias Notify = (Int64, UInt32, UnsafePointer<UInt8>?, Int) -> Void
+
+    /// `whisker_module_ask`
+    public typealias Ask = (Int64, UInt32, UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<Int>?) ->
+        UnsafePointer<UInt8>?
 
     public static let context = ModuleContext()
 
@@ -60,6 +67,31 @@ public enum ModuleGlue {
         if id == 0 { object.waiting.append((handler, arguments)) }
         object.lock.unlock()
         if id > 0 { arguments.send(to: id, handler) }
+    }
+
+    /// Calls a handler with an answer by its number. `nil` when the Rust object is gone.
+    @discardableResult
+    public static func ask<T>(
+        _ object: ModuleInstance,
+        _ handler: UInt32,
+        _ write: (inout ModuleWriter) -> Void,
+        read: (inout ModuleReader) -> T
+    ) -> T? {
+        if object.ended { return nil }
+        precondition(object.id > 0, "a constructor cannot call a handler with an answer")
+        // Rust can call the Host, which can ask again.
+        var arguments = asking
+        asking = ModuleWriter()
+        arguments.bytes.removeAll(keepingCapacity: true)
+        write(&arguments)
+        var count = 0
+        let answer = arguments.bytes.withUnsafeBufferPointer {
+            askRust(object.id, handler, $0.baseAddress, $0.count, &count)
+        }
+        asking = arguments
+        guard let answer else { return nil }
+        var reader = ModuleReader(bytes: UnsafeRawBufferPointer(start: answer, count: count))
+        return read(&reader)
     }
 
     public static func register(_ name: String, check: UInt64, call: @escaping Call) {
@@ -195,10 +227,12 @@ public enum ModuleGlue {
     public static func connect(
         _ install: (WhiskerMobileResolveModuleCallback) -> Void,
         finish: @escaping Finish,
-        notify: @escaping Notify
+        notify: @escaping Notify,
+        ask: @escaping Ask
     ) {
         self.finish = finish
         self.send = notify
+        self.askRust = ask
         whisker_module_guard_set_body { data, method, arguments, _, answer in
             let glue = Unmanaged<Class>.fromOpaque(data!).takeUnretainedValue()
             let call = ModuleCall(

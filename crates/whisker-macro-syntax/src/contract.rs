@@ -261,6 +261,17 @@ pub struct Handlers {
 pub struct Handler {
     pub name: Ident,
     pub arguments: Vec<(Ident, Type)>,
+    pub answer: Answer,
+}
+
+/// Whether the Host waits for a handler, and what it gets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// The Host does not wait.
+    Notification,
+    /// `-> Done`
+    Done,
+    Value(Type),
 }
 
 /// Host-side method numbers. Object methods start at [`FIRST_METHOD`].
@@ -796,12 +807,7 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             "`async` handlers are not implemented yet",
         ));
     }
-    if let ReturnType::Type(_, ty) = &signature.output {
-        return Err(Error::new(
-            ty.span(),
-            "handlers that return a value are not implemented yet",
-        ));
-    }
+    let answer = parse_answer(&signature.output)?;
     let mut inputs = signature.inputs.iter();
     match inputs.next() {
         Some(FnArg::Receiver(receiver))
@@ -822,13 +828,13 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             if contains(&ty, &Type::Str) {
                 return Err(Error::new(
                     argument.span(),
-                    "a handler takes `String`, because it runs after the Host has continued",
+                    "a handler takes `String`, because it can run after the Host has continued",
                 ));
             }
             if contains(&ty, &Type::Bytes) {
                 return Err(Error::new(
                     argument.span(),
-                    "a handler cannot borrow bytes, because it runs after the Host has continued",
+                    "a handler cannot borrow bytes, because it can run after the Host has continued",
                 ));
             }
             if contains(&ty, &Type::Unit) {
@@ -841,7 +847,37 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
     Ok(Handler {
         name: signature.ident.clone(),
         arguments,
+        answer,
     })
+}
+
+fn parse_answer(output: &ReturnType) -> Result<Answer> {
+    let ReturnType::Type(_, ty) = output else {
+        return Ok(Answer::Notification);
+    };
+    let fail = |message| Err(Error::new(ty.span(), message));
+    match last_segment(ty)
+        .map(|segment| segment.to_string())
+        .as_deref()
+    {
+        Some("Done") => return Ok(Answer::Done),
+        Some("Option") => {
+            return fail(
+                "an answer cannot be an `Option`, because the Host gets `null` when the object is gone",
+            );
+        }
+        Some("Result") => return fail("an answer that is a `Result` is not implemented yet"),
+        _ => {}
+    }
+    let answer = parse_type(ty)?;
+    if answer == Type::Unit {
+        return fail("a handler that the Host waits for returns `Done`");
+    }
+    if answer.borrows() {
+        return fail("an answer cannot be borrowed");
+    }
+    not_a_collection(&answer, ty)?;
+    Ok(Answer::Value(answer))
 }
 
 fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
@@ -1239,6 +1275,14 @@ impl Handlers {
             for (name, ty) in &handler.arguments {
                 parts.push(Part::Text(name.unraw().to_string()));
                 parts.push(Part::Type(ty.clone()));
+            }
+            match &handler.answer {
+                Answer::Notification => {}
+                Answer::Done => parts.push(Part::Text("done".into())),
+                Answer::Value(ty) => {
+                    parts.push(Part::Text("answer".into()));
+                    parts.push(Part::Type(ty.clone()));
+                }
             }
         }
         parts
@@ -1689,13 +1733,40 @@ mod tests {
                 "impl P { fn on(&self, a: Vec<bool>) {} }",
                 "only as an argument of a method",
             ),
-            ("impl P { fn on(&self) -> bool {} }", "not implemented yet"),
+            ("impl P { fn on(&self) -> () {} }", "returns `Done`"),
+            ("impl P { fn on(&self) -> &str {} }", "cannot be borrowed"),
+            ("impl P { fn on(&self) -> Option<bool> {} }", "gets `null`"),
+            (
+                "impl P { fn on(&self) -> Result<bool, E> {} }",
+                "not implemented yet",
+            ),
+            (
+                "impl P { fn on(&self) -> Vec<bool> {} }",
+                "only as an argument of a method",
+            ),
             ("impl P { async fn on(&self) {} }", "not implemented yet"),
             ("impl P { fn on() {} }", "not implemented yet"),
         ] {
             let message = parse(source).unwrap_err().to_string();
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn the_answer_of_a_handler_belongs_to_the_contract() {
+        let handlers = |output: &str| {
+            let source = format!("impl P {{ fn on(&self) {output} {{}} }}");
+            parse_handlers(&syn::parse_str(&source).unwrap()).unwrap()
+        };
+        let answer = |output| handlers(output).handlers.remove(0).answer;
+        assert_eq!(answer(""), Answer::Notification);
+        assert_eq!(answer("-> Done"), Answer::Done);
+        assert_eq!(answer("-> whisker::Done"), Answer::Done);
+        assert_eq!(answer("-> bool"), Answer::Value(Type::Bool));
+        let values = ["", "-> Done", "-> bool", "-> i32"]
+            .map(|output| check_value(&handlers(output).parts(), &BTreeMap::new()).unwrap());
+        let different: std::collections::BTreeSet<_> = values.into_iter().collect();
+        assert_eq!(different.len(), values.len());
     }
 
     #[test]

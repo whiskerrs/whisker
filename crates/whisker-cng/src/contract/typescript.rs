@@ -115,9 +115,17 @@ fn declarations(contract: &Contract) -> Result<String> {
             writeln!(out, "  abstract close(): void;\n  protected end(): void;")?;
         }
         for (_, handler) in object.handlers() {
+            let (documentation, output) = match &handler.answer {
+                Answer::Notification => ("", "void".into()),
+                Answer::Done => ("  /** Returns when Rust has finished. */\n", "void".into()),
+                Answer::Value(ty) => (
+                    "  /** `undefined` when the Rust object is gone. */\n",
+                    format!("{} | undefined", typescript_type(ty)),
+                ),
+            };
             writeln!(
                 out,
-                "  protected {}({}): void;",
+                "{documentation}  protected {}({}): {output};",
                 camel_case(&handler.name),
                 parameters(&handler.arguments)
                     .collect::<Vec<_>>()
@@ -158,9 +166,17 @@ fn base_classes(contract: &Contract) -> Result<String> {
                 .zip(&handler.arguments)
                 .map(|(value, (_, ty))| format!("      {};\n", write_value("", value, ty)))
                 .collect();
+            let (function, read) = match &handler.answer {
+                Answer::Notification => ("$.notify", String::new()),
+                Answer::Done => ("$.ask", ", () => {}".into()),
+                Answer::Value(ty) => (
+                    "return $.ask",
+                    format!(", (reader) => {}", read_value("", ty)),
+                ),
+            };
             writeln!(
                 out,
-                "  {}({}) {{\n    $.notify(this, {number}, (writer) => {{\n{writes}    }});\n  }}",
+                "  {}({}) {{\n    {function}(this, {number}, (writer) => {{\n{writes}    }}{read});\n  }}",
                 camel_case(&handler.name),
                 arguments.join(", ")
             )?;
@@ -564,7 +580,15 @@ mod tests {
             ),
             ("glue.js", "$w.$casesTextAlign[call.position(1)]"),
             ("whisker.d.ts", "  propsApplied(): void;\n"),
-            ("whisker.d.ts", "  protected ended(at: number): void;\n}"),
+            (
+                "whisker.d.ts",
+                "  protected ended(at: number): void;\n  /** `undefined` when the Rust object is gone. */\n  protected frame(time: number): boolean | undefined;\n",
+            ),
+            ("whisker.d.ts", "  protected destroyed(): void;\n}"),
+            (
+                "whisker.js",
+                "  placed(a0) {\n    return $.ask(this, 2, (writer) => {\n      writer.optional(a0, (value) => $writeFit(writer, value));\n    }, (reader) => $readRect(reader));\n  }\n  destroyed() {\n    $.ask(this, 3, (writer) => {\n    }, () => {});\n  }\n",
+            ),
             (
                 "whisker.js",
                 "export class ClipSpec extends $.ModuleView {\n  ended(a0) {\n",

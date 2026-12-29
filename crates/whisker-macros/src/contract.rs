@@ -6,7 +6,7 @@ use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
-use whisker_macro_syntax::contract::{self, DataKind, Method, Methods, Part, Type};
+use whisker_macro_syntax::contract::{self, Answer, DataKind, Method, Methods, Part, Type};
 
 pub(crate) struct NoArguments;
 
@@ -231,6 +231,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
     let object = &handlers.object;
     let object_name = object.to_string();
     let check = check_value(&handlers.parts());
+    let has_windows_sources = contract::has_windows_sources(&cargo_toml());
 
     let mut declared = Vec::new();
     let mut sent = Vec::new();
@@ -248,15 +249,56 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         let names: Vec<_> = (0..types.len())
             .map(|index| quote::format_ident!("a{index}"))
             .collect();
+        if has_windows_sources && handler.answer != Answer::Notification {
+            return Err(syn::Error::new(
+                name.span(),
+                "a crate with C++ for Windows cannot have a handler with an answer yet",
+            ));
+        }
         let public = handler.arguments.iter().map(|(name, _)| name);
-        declared.push(quote!(fn #name(&self, #(#public: #types),*);));
+        // `returned` is what the author's function returns, and `answered` what a Rust Host gets.
+        let (returned, answered, send, write) = match &handler.answer {
+            Answer::Notification => (
+                quote!(()),
+                quote!(()),
+                quote!(self.__notify(move |object| {
+                    #function(object, #(#names),*);
+                })),
+                quote!(answer.is_some()),
+            ),
+            Answer::Done => (
+                quote!(::whisker::Done),
+                quote!(()),
+                quote! {
+                    self.__ask(move |object| #function(object, #(#names),*));
+                },
+                quote!(answer.is_some()),
+            ),
+            Answer::Value(ty) => {
+                let ty = rust_type(ty);
+                (
+                    ty.clone(),
+                    quote!(::std::option::Option<#ty>),
+                    quote!(self.__ask(move |object| #function(object, #(#names),*))),
+                    quote!(
+                        answer
+                            .map(|answer| __m::Field::write(&answer, bytes))
+                            .is_some()
+                    ),
+                )
+            }
+        };
+        declared.push(quote!(fn #name(&self, #(#public: #types),*) -> #answered;));
         sent.push(quote! {
-            fn #name(&self, #(#names: #types),*) {
-                self.__notify(move |object| #function(object, #(#names),*));
+            fn #name(&self, #(#names: #types),*) -> #answered {
+                #send
             }
         });
         received.push(quote! {
-            #number => #function(self, #(<#types as __m::Field>::read(reader)),*)
+            #number => {
+                let answer = #function(self, #(<#types as __m::Field>::read(reader)),*);
+                #write
+            }
         });
         let event = member_name(name);
         let positions = 0..types.len();
@@ -273,18 +315,17 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         // Hot Reload replaces the closure, and one that captures only a pointer-sized value is
         // not replaced, so the arguments are captured even when there are none.
         functions.push(quote! {
-            fn #function(object: #object, #(#names: #types),*) {
+            fn #function(object: #object, #(#names: #types),*) -> ::std::option::Option<#returned> {
                 let mut arguments = ::std::option::Option::Some((#(#names,)*));
                 ::whisker::__hot::call(move || {
-                    if let ::std::option::Option::Some((#(#names,)*)) = arguments.take() {
-                        object.#name(#(#names),*);
-                    }
+                    let (#(#names,)*) = arguments.take()?;
+                    ::std::option::Option::Some(object.#name(#(#names),*))
                 })
             }
         });
     }
 
-    let events = contract::has_windows_sources(&cargo_toml())
+    let events = has_windows_sources
         .then(|| quote!(const EVENTS: &'static [__m::ViewEvent<Self>] = &[#(#events),*];));
 
     Ok(quote! {
@@ -315,9 +356,14 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
                 }
 
                 #[allow(unused_variables)]
-                fn receive(self, handler: u32, reader: &mut __m::Reader<'_>) {
+                fn receive(
+                    self,
+                    handler: u32,
+                    reader: &mut __m::Reader<'_>,
+                    bytes: &mut ::std::vec::Vec<u8>,
+                ) -> bool {
                     match handler {
-                        #(#received,)*
+                        #(#received)*
                         other => __m::unknown_handler(#object_name, other),
                     }
                 }

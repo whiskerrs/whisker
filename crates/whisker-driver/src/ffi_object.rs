@@ -136,6 +136,33 @@ pub unsafe fn notify_module(object: i64, handler: u32, arguments: *const u8, cou
     whisker_runtime::module_object::notify_packed(object, handler, arguments);
 }
 
+/// Calls a handler with an answer, on the UI thread. Returns its packed answer, whose length goes
+/// to `answered`, or null when the object is gone. The answer is valid until the next call.
+///
+/// # Safety
+///
+/// `arguments` holds `count` bytes, and `answered` can be written.
+pub unsafe fn ask_module(
+    object: i64,
+    handler: u32,
+    arguments: *const u8,
+    count: usize,
+    answered: *mut usize,
+) -> *const u8 {
+    let arguments = match count {
+        0 => &[],
+        // SAFETY: the caller guarantees `count` readable bytes.
+        _ => unsafe { std::slice::from_raw_parts(arguments, count) },
+    };
+    let answer = whisker_runtime::module_object::ask_packed(object, handler, arguments, |answer| {
+        (answer.as_ptr(), answer.len())
+    });
+    let (data, length) = answer.unwrap_or((std::ptr::null(), 0));
+    // SAFETY: the caller guarantees that it can be written.
+    unsafe { *answered = length };
+    data
+}
+
 const EMPTY: MobileModuleArgument = MobileModuleArgument {
     kind: MODULE_ARGUMENT_OBJECT,
     integer: 0,

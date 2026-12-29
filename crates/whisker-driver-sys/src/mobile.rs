@@ -765,6 +765,16 @@ unsafe extern "C" {
     /// thread. `arguments` holds `count` packed bytes and is borrowed. The number `UINT32_MAX`
     /// ends the object instead.
     pub fn whisker_module_notify(object: i64, handler: u32, arguments: *const u8, count: usize);
+    /// Calls a handler with an answer and returns after it, on the UI thread. The result is the
+    /// packed answer, whose length goes to `answered`, or null when the object is gone. It is
+    /// valid until the next call. `arguments` holds `count` packed bytes and is borrowed.
+    pub fn whisker_module_ask(
+        object: i64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        answered: *mut usize,
+    ) -> *const u8;
 }
 
 #[cfg(test)]

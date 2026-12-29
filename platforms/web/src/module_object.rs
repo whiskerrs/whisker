@@ -4,8 +4,8 @@ use std::cell::Cell;
 
 use wasm_bindgen::prelude::*;
 use whisker::__module::{
-    Answer, Argument, ModuleError, NativeClass, finish, notify_packed, set_host_spawner,
-    set_native_resolver,
+    Answer, Argument, ModuleError, NativeClass, ask_packed, finish, notify_packed,
+    set_host_spawner, set_native_resolver,
 };
 use whisker::WhiskerValue;
 use whisker_engine::whisker_protocol::AvailableSpace;
@@ -21,7 +21,7 @@ extern "C" {
     static MODULES: Option<Modules>;
 
     #[wasm_bindgen(method)]
-    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue, notify: &JsValue);
+    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue, notify: &JsValue, ask: &JsValue);
 
     /// The class's number, or -1.
     #[wasm_bindgen(method)]
@@ -114,13 +114,26 @@ fn connect() {
         };
         finish(call as i64, result);
     });
-    let notify = Closure::<dyn Fn(u32, u32, u32, Vec<u8>)>::new(|low, high, handler, arguments| {
-        let id = i64::from(high) << 32 | i64::from(low);
-        notify_packed(id, handler, arguments);
-    });
+    let id = |low, high| i64::from(high) << 32 | i64::from(low);
+    let notify =
+        Closure::<dyn Fn(u32, u32, u32, Vec<u8>)>::new(move |low, high, handler, arguments| {
+            notify_packed(id(low, high), handler, arguments);
+        });
+    // The answer stays at the returned address until the next call.
+    let ask = Closure::<dyn Fn(u32, u32, u32, Vec<u8>) -> Option<u32>>::new(
+        move |low, high, handler, arguments: Vec<u8>| {
+            ask_packed(id(low, high), handler, &arguments, |answer| {
+                answer.as_ptr() as u32
+            })
+        },
+    );
     // The page calls them for as long as it lives.
-    let [finish, notify] = [finish.into_js_value(), notify.into_js_value()];
-    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish, &notify));
+    let [finish, notify, ask] = [
+        finish.into_js_value(),
+        notify.into_js_value(),
+        ask.into_js_value(),
+    ];
+    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish, &notify, &ask));
 }
 
 fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {

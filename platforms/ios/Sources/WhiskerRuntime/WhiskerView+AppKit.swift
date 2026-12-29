@@ -189,7 +189,8 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         ModuleGlue.connect(
             { whisker_module_set_resolver($0) },
             finish: whisker_module_finish,
-            notify: whisker_module_notify)
+            notify: whisker_module_notify,
+            ask: whisker_module_ask)
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(backingScale),
             IOSHostCapabilities.current.rawValue,

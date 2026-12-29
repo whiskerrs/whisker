@@ -195,9 +195,17 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             .iter()
             .map(|(argument, ty)| format!("_ {}: {}", member(argument), swift_type(ty)))
             .collect();
+        let (documentation, output) = match &handler.answer {
+            Answer::Notification => ("", String::new()),
+            Answer::Done => ("    /// Returns when Rust has finished.\n", String::new()),
+            Answer::Value(ty) => (
+                "    /// `nil` when the Rust object is gone.\n",
+                format!(" -> {}?", swift_type(ty)),
+            ),
+        };
         writeln!(
             out,
-            "    final func {}({}) {{",
+            "{documentation}    final func {}({}){output} {{",
             member(&handler.name),
             arguments.join(", ")
         )?;
@@ -212,9 +220,14 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             "" => " _ in }".to_owned(),
             writes => format!("\n{writes}        }}"),
         };
+        let (function, read) = match &handler.answer {
+            Answer::Notification => ("notify", String::new()),
+            Answer::Done => ("ask", " read: { _ in }".into()),
+            Answer::Value(ty) => ("ask", format!(" read: {{ {} }}", read_value("$0.", ty))),
+        };
         writeln!(
             out,
-            "        ModuleGlue.notify(self, {number}) {{{writes}\n    }}"
+            "        ModuleGlue.{function}(self, {number}) {{{writes}{read}\n    }}"
         )?;
     }
     writeln!(out, "}}")?;
@@ -525,6 +538,10 @@ mod tests {
             "        case 8: target.mark(arguments.packed { $0.list { $0.readMark() } }, arguments.packed { $0.list { $0.optional { $0.f32() } } })\n        case 9: target.setPoster(arguments.bytes())\n        case 10: target.setFits(arguments.packed { $0.map { $0.optional { $0.readFit() } } })\n        case 11: target.setColor(arguments.color())\n        case 12: target.setFontFamily(arguments.packed { $0.optional { $0.text() } })\n        case 13: target.setLineHeight(arguments.packed { $0.optional { $0.number() } })\n        case 14: target.setTextAlign(arguments.position())\n",
             "        }\n    } measure: { arguments, space in\n        Clip.measure(arguments.readMark(), arguments.color(), arguments.i32(), arguments.readFontStyle(), arguments.optional { $0.number() }, space)\n    }\n",
             "enum TextAlign: UInt32 {\n    case left, right, center, start, end\n}",
+            "    final func frame(_ time: Double) -> Bool? {\n        ModuleGlue.ask(self, 1) {\n            $0.f64(time)\n        } read: { $0.bool() }\n    }\n",
+            "    final func placed(_ by: Fit?) -> Rect? {\n",
+            " read: { $0.readRect() }\n",
+            "    final func destroyed() {\n        ModuleGlue.ask(self, 3) { _ in } read: { _ in }\n    }\n",
             "        Mark(at: i32(), subTitle: optional { $0.text() }, fit: readFit())\n",
             "        case 4: target.setFit(arguments.position())\n        case 5: target.play()\n        case 6: target.seek(arguments.number(), arguments.integer(), arguments.bool())\n",
         ] {

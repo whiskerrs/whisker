@@ -29,7 +29,10 @@ async fn load() {
               writer.f64(1e300);
             }});
           }}
-          close() {{ events.push('closed'); }}
+          onAsk(step) {{
+            return ask(this, 1, (writer) => writer.i64(step), (reader) => reader.text());
+          }}
+          close() {{ events.push(`closed ${{this.onAsk(1n)}}`); }}
         }}
         class Clip extends ModuleView {{
           view = document.createElement('video');
@@ -52,6 +55,7 @@ async fn load() {
             // Rust's memory has to grow to receive this.
             notify(target, 0, (writer) => writer.text('x'.repeat(2 ** 26)));
             events.push(`bytes ${{first}} ${{second.length}}`);
+            try {{ ask(target, 1, () => {{}}, () => {{}}); }} catch (error) {{ events.push(error.message); }}
           }}
           else call.start(1, 'capture', [], (value) => value);
         }}, (reader, space) => {{
@@ -79,6 +83,12 @@ async fn load() {
               return;
             }}
             case 14: call.object().onStep(7n); call.object().end(); call.object().onStep(8n); return;
+            case 15: {{
+              const player = call.object();
+              const long = player.onAsk(2n ** 26n);
+              return `${{player.onAsk(3n)}} ${{long.length}}`;
+            }}
+            case 16: new Player().onAsk(1n); return;
             case 11: return call.i32(1) + call.f64(2);
             case 12: return call.i64(1) * 2n;
             case 0: call.attach({{
@@ -228,8 +238,17 @@ impl module_object::Handled for Player {
         &()
     }
 
-    fn receive(self, handler: u32, reader: &mut module_object::Reader<'_>) {
+    fn receive(
+        self,
+        handler: u32,
+        reader: &mut module_object::Reader<'_>,
+        answer: &mut Vec<u8>,
+    ) -> bool {
         use module_object::Field;
+        if handler == 1 {
+            "x".repeat(i64::read(reader) as usize).write(answer);
+            return true;
+        }
         assert_eq!(handler, 0);
         let step = (
             i64::read(reader),
@@ -238,6 +257,7 @@ impl module_object::Handled for Player {
             f64::read(reader),
         );
         STEPS.with_borrow_mut(|steps| steps.push(step));
+        true
     }
 }
 
@@ -286,16 +306,20 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(class.call(11, &sum).unwrap().number, -2.75);
         let doubled = class.call(12, &[object, Argument::Integer(-1 << 40)]);
         assert_eq!(doubled.unwrap().integer, -1 << 41);
+        let asked = class.call(15, &[object]).unwrap().text;
+        assert_eq!(asked.as_deref(), Some("xxx 67108864"));
+        let error = class.call(16, &[]).unwrap_err().to_string();
+        assert!(error.contains("a constructor cannot call"), "{error}");
         let events = || class.call(8, &[]).unwrap().text.unwrap();
         events();
         class.call(14, &[object]).unwrap();
         whisker::runtime::drain_runtime_dispatches();
         assert_eq!(steps(), [1, i64::MIN, 1 << 40, 7]);
-        assert_eq!(events(), "closed");
+        assert_eq!(events(), "closed undefined");
 
         create(13);
         assert_eq!(steps().last(), Some(&5));
-        assert_eq!(events(), "closed");
+        assert_eq!(events(), "closed undefined");
     });
 }
 
@@ -467,7 +491,7 @@ async fn views_receive_every_prop_before_the_operations() {
     );
     assert_eq!(
         events(),
-        r#"[["é",[-3,null,"-1",1.5,true]]],[],bytes 255,7 0"#
+        r#"[["é",[-3,null,"-1",1.5,true]]],[],bytes 255,7 0,a method that borrows bytes cannot call a handler with an answer"#
     );
 
     let [first, second, third] = [1, 2, 3].map(|call| WhiskerValue::Int((1 << 32) + call));

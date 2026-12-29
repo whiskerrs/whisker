@@ -93,7 +93,7 @@ pub use whisker_macros::{
 };
 
 pub use whisker_runtime::module_object::{
-    Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
+    Done, Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
 };
 
 /// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
@@ -389,7 +389,9 @@ pub mod __main_runtime {
     target_os = "windows"
 ))]
 pub mod __driver_runtime {
-    pub use whisker_driver::ffi_object::{finish_module_call, notify_module, set_module_resolver};
+    pub use whisker_driver::ffi_object::{
+        ask_module, finish_module_call, notify_module, set_module_resolver,
+    };
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
         dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,

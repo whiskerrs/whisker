@@ -196,6 +196,43 @@ class ModuleGlueTest {
         ModuleGlue.close(id(54, 1))
     }
 
+    private class Answers(val answer: (Int, ByteBuffer) -> ByteArray?) : ModuleGlue.Ask {
+        private var last = ByteArray(0)
+
+        override fun ask(id: Long, handler: Int, arguments: ByteArray, count: Int, answer: ByteArray): Int {
+            // Rust has its own copy of the arguments and writes the answer last.
+            val given = ByteBuffer.wrap(arguments.copyOf(count)).order(ByteOrder.LITTLE_ENDIAN)
+            last = this.answer(handler, given) ?: return -1
+            if (last.size <= answer.size) last.copyInto(answer)
+            return last.size
+        }
+
+        override fun copy(into: ByteArray) {
+            last.copyInto(into)
+        }
+    }
+
+    @Test
+    fun anAnswerIsReadFromSharedMemory() {
+        val target = Counted()
+        fun repeated(text: String, times: Int): String? =
+            ModuleGlue.ask(target, 0, { text(text); i32(times) }) { text() }
+        ModuleGlue.ask = Answers { handler, arguments ->
+            val text = ByteArray(arguments.getInt()).also { arguments.get(it) }.decodeToString()
+            val times = arguments.getInt()
+            // Rust calls the Host, which asks again.
+            if (times == 3) assertEquals("é".repeat(200), repeated("é", 200))
+            if (handler == 1) null else ModuleWriter().apply { text(text.repeat(times)) }.finish()
+        }
+        assertThrows(IllegalStateException::class.java) { repeated("a", 1) }
+        ModuleGlue.attach(id(56, 1), target)
+        assertEquals("aaa", repeated("a", 3))
+        assertEquals("ab".repeat(500), repeated("ab", 500))
+        assertEquals("", repeated("a", 0))
+        assertEquals(null, ModuleGlue.ask(target, 1, { text(""); i32(1) }) { text() })
+        ModuleGlue.close(id(56, 1))
+    }
+
     @Test
     fun errorsKeepTheirCase() {
         assertArrayEquals(byteArrayOf(0), ModuleGlue.describe(ModuleError.Unavailable()))
@@ -248,13 +285,15 @@ class ModuleGlueTest {
 
         fun moved() = ModuleGlue.notify(this, 1, ModuleWriter().apply { i32(7) })
 
+        fun frame() = ModuleGlue.ask(this, 2, {}) { bool() }
+
         override fun propsApplied() {
             calls += "applied"
             moved()
         }
 
         override fun close() {
-            calls += "close"
+            calls += "close ${frame()}"
             moved()
         }
     }
@@ -347,10 +386,10 @@ class ModuleGlueTest {
         main.scheduler.runCurrent()
         ModuleGlue.closeView(placed.getValue(9))
         assertEquals(listOf("4 true 0 ", "5 true 0 "), finished.sorted())
-        assertFalse("close" in calls)
+        assertFalse(calls.any { it.startsWith("close") })
         main.scheduler.advanceUntilIdle()
-        assertEquals("close", calls.last())
-        assertEquals(1, calls.count { it == "close" })
+        assertEquals("a closed View has no answer", "close null", calls.last())
+        assertEquals(1, calls.count { it == "close null" })
         assertEquals("a closed View is not heard", 2, sent.size)
     }
 }

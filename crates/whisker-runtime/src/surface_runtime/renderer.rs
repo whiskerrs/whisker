@@ -523,12 +523,6 @@ impl DynRenderer for SurfaceRuntime {
         self.state.borrow_mut().set_view_content(handle, content);
     }
 
-    fn run_view_member(&self, handle: Element, member: u32, value: WhiskerValue) -> bool {
-        let waiting = &mut self.state.borrow_mut().view_operations;
-        waiting.push((handle, member, value));
-        waiting.len() == 1
-    }
-
     fn set_root(&self, root: Element) {
         let mut state = self.state.borrow_mut();
         if state
