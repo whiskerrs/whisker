@@ -65,6 +65,14 @@ fn declarations(contract: &Contract) -> Result<String> {
     }
     for data in &contract.data {
         let name = data.name.unraw();
+        if contract.error(data).is_some() {
+            let value = value_type(&data.kind);
+            writeln!(
+                out,
+                "\nexport declare class {name} extends Error {{\n  readonly value: {value};\n  constructor(value: {value});\n}}"
+            )?;
+            continue;
+        }
         match &data.kind {
             DataKind::Struct(fields) => {
                 writeln!(out, "\nexport interface {name} {{")?;
@@ -73,10 +81,7 @@ fn declarations(contract: &Contract) -> Result<String> {
                 }
                 writeln!(out, "}}")?;
             }
-            DataKind::Enum(cases) => {
-                let cases: Vec<_> = cases.iter().map(quoted_case).collect();
-                writeln!(out, "\nexport type {name} = {};", cases.join(" | "))?;
-            }
+            kind => writeln!(out, "\nexport type {name} = {};", value_type(kind))?,
         }
     }
     for object in &contract.objects {
@@ -141,10 +146,10 @@ fn base_classes(contract: &Contract) -> Result<String> {
     let mut out = HEADER.to_owned();
     writeln!(out, "import * as $ from \"../runtime.js\";")?;
     for data in &contract.data {
-        write_function(&mut out, data)?;
+        write_function(&mut out, data, contract.error(data))?;
     }
     for data in contract.read_data() {
-        read_function(&mut out, data)?;
+        read_function(&mut out, data, contract.error(data).is_some())?;
     }
     for object in &contract.objects {
         writeln!(
@@ -194,19 +199,71 @@ fn base_classes(contract: &Contract) -> Result<String> {
     Ok(out)
 }
 
-fn write_function(out: &mut String, data: &Data) -> Result<()> {
+/// The type of data as it is written in one place.
+fn value_type(kind: &DataKind) -> String {
+    let members = |fields: &[(Ident, Type)]| {
+        let fields = fields.iter();
+        let fields =
+            fields.map(|(name, ty)| format!("{}: {}", camel_case(name), typescript_type(ty)));
+        fields.collect::<Vec<_>>()
+    };
+    let object = |members: Vec<String>| format!("{{ {} }}", members.join("; "));
+    match kind {
+        DataKind::Struct(fields) => object(members(fields)),
+        DataKind::Enum(cases) => {
+            let cases: Vec<_> = cases.iter().map(quoted_case).collect();
+            cases.join(" | ")
+        }
+        DataKind::Cases(cases) => {
+            let cases = cases.iter().map(|case| {
+                let mut all = vec![format!("type: {}", quoted_case(&case.name))];
+                all.extend(members(&case.fields));
+                object(all)
+            });
+            cases.collect::<Vec<_>>().join(" | ")
+        }
+    }
+}
+
+/// `error` is the check value when methods throw this type.
+fn write_function(out: &mut String, data: &Data, error: Option<u64>) -> Result<()> {
     let name = data.name.unraw();
     if let DataKind::Enum(cases) = &data.kind {
         let cases: Vec<_> = cases.iter().map(quoted_case).collect();
         writeln!(out, "\nexport const $cases{name} = [{}];", cases.join(", "))?;
     }
-    writeln!(out, "\nexport function $write{name}(writer, value) {{")?;
+    if let Some(check) = error {
+        writeln!(
+            out,
+            "\nexport class {name} extends $.ModuleFailure {{\n  $write(writer) {{\n    writer.i64(0x{check:016x}n);\n    $write{name}(writer, this);\n  }}\n}}"
+        )?;
+    }
+    let value = if error.is_some() {
+        "{ value }"
+    } else {
+        "value"
+    };
+    writeln!(out, "\nexport function $write{name}(writer, {value}) {{")?;
+    let fields = |out: &mut String, indent: &str, fields: &[(Ident, Type)]| {
+        fields.iter().try_for_each(|(field, ty)| {
+            let value = format!("value.{}", camel_case(field));
+            writeln!(out, "{indent}{};", write_value("", &value, ty))
+        })
+    };
     match &data.kind {
-        DataKind::Struct(fields) => {
-            for (field, ty) in fields {
-                let value = format!("value.{}", camel_case(field));
-                writeln!(out, "  {};", write_value("", &value, ty))?;
+        DataKind::Struct(all) => fields(out, "  ", all)?,
+        DataKind::Cases(cases) => {
+            writeln!(out, "  switch (value.type) {{")?;
+            for (position, case) in cases.iter().enumerate() {
+                writeln!(out, "    case {}:", quoted_case(&case.name))?;
+                writeln!(out, "      writer.position({position});")?;
+                fields(out, "      ", &case.fields)?;
+                writeln!(out, "      return;")?;
             }
+            writeln!(
+                out,
+                "    default:\n      throw new TypeError(`{name} has no case ${{value.type}}`);\n  }}"
+            )?;
         }
         DataKind::Enum(_) => {
             writeln!(out, "  writer.position($cases{name}.indexOf(value));")?;
@@ -216,20 +273,50 @@ fn write_function(out: &mut String, data: &Data) -> Result<()> {
     Ok(())
 }
 
-fn read_function(out: &mut String, data: &Data) -> Result<()> {
+fn read_function(out: &mut String, data: &Data, is_error: bool) -> Result<()> {
     let name = data.name.unraw();
+    let (open, close) = if is_error {
+        (format!("new {name}("), ")")
+    } else {
+        (String::new(), "")
+    };
     match &data.kind {
         DataKind::Struct(fields) => {
-            writeln!(out, "\nexport function $read{name}(reader) {{\n  return {{")?;
+            writeln!(
+                out,
+                "\nexport function $read{name}(reader) {{\n  return {open}{{"
+            )?;
             for (field, ty) in fields {
                 writeln!(out, "    {}: {},", camel_case(field), read_value("", ty))?;
             }
-            writeln!(out, "  }};\n}}")?;
+            writeln!(out, "  }}{close};\n}}")?;
         }
         DataKind::Enum(_) => writeln!(
             out,
-            "\nexport function $read{name}(reader) {{\n  return $cases{name}[reader.position()];\n}}"
+            "\nexport function $read{name}(reader) {{\n  return {open}$cases{name}[reader.position()]{close};\n}}"
         )?,
+        DataKind::Cases(cases) => {
+            writeln!(
+                out,
+                "\nexport function $read{name}(reader) {{\n  const position = reader.position();\n  switch (position) {{"
+            )?;
+            for (position, case) in cases.iter().enumerate() {
+                let fields: String = case
+                    .fields
+                    .iter()
+                    .map(|(field, ty)| format!(", {}: {}", camel_case(field), read_value("", ty)))
+                    .collect();
+                writeln!(
+                    out,
+                    "    case {position}:\n      return {open}{{ type: {}{fields} }}{close};",
+                    quoted_case(&case.name)
+                )?;
+            }
+            writeln!(
+                out,
+                "    default:\n      throw new TypeError(`{name} has no case ${{position}}`);\n  }}\n}}"
+            )?;
+        }
     }
     Ok(())
 }
@@ -313,14 +400,19 @@ fn glue(contract: &Contract, crate_name: &str) -> Result<String> {
     }
     for object in &contract.objects {
         match &object.methods.constructor {
-            Some(constructor) => register(&mut out, object, constructor, crate_name)?,
-            None => register_view(&mut out, object, crate_name)?,
+            Some(constructor) => register(&mut out, contract, object, constructor, crate_name)?,
+            None => register_view(&mut out, contract, object, crate_name)?,
         }
     }
     Ok(out)
 }
 
-fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+fn register_view(
+    out: &mut String,
+    contract: &Contract,
+    object: &Object,
+    crate_name: &str,
+) -> Result<()> {
     let methods = &object.methods;
     let class = methods.object.unraw();
     writeln!(
@@ -330,14 +422,14 @@ fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<
     )?;
     for (number, method) in methods.numbered() {
         if method.is_async {
-            start(out, number, method)?;
+            start(out, contract, number, method)?;
             continue;
         }
         writeln!(
             out,
             "    case {number}:\n      target.{}({});\n      return;",
             camel_case(&method.name),
-            passed(method).collect::<Vec<_>>().join(", ")
+            passed(contract, method).collect::<Vec<_>>().join(", ")
         )?;
     }
     match &methods.measure {
@@ -358,6 +450,7 @@ fn register_view(out: &mut String, object: &Object, crate_name: &str) -> Result<
 
 fn register(
     out: &mut String,
+    contract: &Contract,
     object: &Object,
     constructor: &Method,
     crate_name: &str,
@@ -370,7 +463,7 @@ fn register(
         object.check
     )?;
     let created: Vec<_> = std::iter::once("$.context".to_owned())
-        .chain(passed(constructor))
+        .chain(passed(contract, constructor))
         .collect();
     writeln!(
         out,
@@ -390,13 +483,13 @@ fn register(
     )?;
     for (number, method) in methods.numbered() {
         if method.is_async {
-            start(out, number, method)?;
+            start(out, contract, number, method)?;
             continue;
         }
         let run = format!(
             "call.object().{}({})",
             camel_case(&method.name),
-            passed(method).collect::<Vec<_>>().join(", ")
+            passed(contract, method).collect::<Vec<_>>().join(", ")
         );
         writeln!(out, "    case {number}:")?;
         match &method.output {
@@ -417,7 +510,7 @@ fn register(
     Ok(())
 }
 
-fn start(out: &mut String, number: u32, method: &Method) -> Result<()> {
+fn start(out: &mut String, contract: &Contract, number: u32, method: &Method) -> Result<()> {
     let convert = match &method.output {
         ty if ty.is_packed() => format!(
             "$.pack((writer, value) => {})",
@@ -430,7 +523,7 @@ fn start(out: &mut String, number: u32, method: &Method) -> Result<()> {
         "    case {number}:\n      call.start({}, \"{}\", [{}], {convert});\n      return;",
         method.arguments.len() + 1,
         camel_case(&method.name),
-        passed(method).collect::<Vec<_>>().join(", "),
+        passed(contract, method).collect::<Vec<_>>().join(", "),
     )?;
     Ok(())
 }
@@ -449,27 +542,41 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
         ),
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
-            unreachable!("only an argument contains it")
-        }
+        Type::List(inner) => format!(
+            "writer.list({value}, (value) => {})",
+            write_value(module, "value", inner)
+        ),
+        Type::Map(inner) => format!(
+            "writer.map({value}, (value) => {})",
+            write_value(module, "value", inner)
+        ),
+        Type::Bytes | Type::Color | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
 
 /// Reads the arguments of a call. Index 0 is the object.
-fn passed(method: &Method) -> impl Iterator<Item = String> {
+fn passed(contract: &Contract, method: &Method) -> impl Iterator<Item = String> {
     let arguments = method.arguments.iter().zip(1..);
     arguments.map(|((_, ty), index)| match ty {
+        ty if contract.packs(ty) => format!(
+            "call.packed({index}, (reader) => {})",
+            read_value("$w.", ty)
+        ),
         Type::Bool => format!("call.bool({index})"),
         Type::I32 => format!("call.i32({index})"),
         Type::I64 => format!("call.i64({index})"),
         Type::F32 | Type::F64 => format!("call.f64({index})"),
-        Type::Data(name) => format!("$w.$cases{}[call.position({index})]", name.unraw()),
+        Type::Data(name) => {
+            let name = name.unraw();
+            let case = format!("$w.$cases{name}[call.position({index})]");
+            if contract.errors.contains_key(&name.to_string()) {
+                format!("new $w.{name}({case})")
+            } else {
+                case
+            }
+        }
         Type::Color => format!("call.color({index})"),
-        Type::Option(_) | Type::List(_) | Type::Map(_) => format!(
-            "call.packed({index}, (reader) => {})",
-            read_value("$w.", ty)
-        ),
         Type::Bytes => format!("call.bytes({index})"),
         _ => format!("call.text({index})"),
     })
@@ -560,8 +667,69 @@ fn type_from(module: &str, ty: &Type) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clip, notes};
+    use super::super::tests::{clip, notes, paint};
     use super::*;
+
+    #[test]
+    fn data_with_a_structure_goes_both_ways() {
+        let files: BTreeMap<_, _> = render(&paint(), "a-paint").unwrap().into_iter().collect();
+        for (file, expected) in [
+            (
+                "whisker.d.ts",
+                "export type Shade = { type: \"none\" } | { type: \"string\"; value: string } | { type: \"mixed\"; parts: Shape[]; in: Space };\n",
+            ),
+            (
+                "whisker.d.ts",
+                "export declare class Dried extends Error {\n  readonly value: \"out\" | \"module\";\n  constructor(value: \"out\" | \"module\");\n}\n",
+            ),
+            (
+                "whisker.d.ts",
+                "  constructor(value: { code: number; message: string });\n",
+            ),
+            (
+                "whisker.d.ts",
+                "  abstract fill(shade: Shade, space: Space | undefined, order: number[][]): Brush[];\n",
+            ),
+            (
+                "whisker.d.ts",
+                "  protected palette(): Brush[] | undefined;\n",
+            ),
+            (
+                "whisker.js",
+                "    }, (reader) => reader.list(() => $readBrush(reader)));\n",
+            ),
+            (
+                "whisker.js",
+                "export class Spilled extends $.ModuleFailure {\n  $write(writer) {\n    writer.i64(0x",
+            ),
+            (
+                "whisker.js",
+                "    case \"mixed\":\n      writer.position(2);\n      writer.list(value.parts, (value) => $writeShape(writer, value));\n      $writeSpace(writer, value.in);\n      return;\n",
+            ),
+            (
+                "whisker.js",
+                "      return { type: \"mixed\", parts: reader.list(() => $readShape(reader)), in: $readSpace(reader) };\n",
+            ),
+            (
+                "glue.js",
+                "new Paint($.context, call.packed(1, (reader) => $w.$readBrush(reader)), call.packed(2, (reader) => reader.optional(() => reader.text())))",
+            ),
+            (
+                "glue.js",
+                "why(new $w.Dried($w.$casesDried[call.position(1)]))",
+            ),
+            (
+                "glue.js",
+                "$.pack((writer, value) => writer.map(value, (value) => $w.$writeShade(writer, value)))",
+            ),
+        ] {
+            assert!(
+                files[file].contains(expected),
+                "missing {expected:?} in\n{}",
+                files[file]
+            );
+        }
+    }
 
     #[test]
     fn a_view_has_an_element_and_runs_members_of_a_frame() {

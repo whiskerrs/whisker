@@ -11,7 +11,7 @@ use whisker_driver_sys::{
     MobileModuleArgument, MobileModuleClass, ModuleResultCallback, ResolveModuleCallback,
     WhiskerStringRef, WhiskerValueRaw,
 };
-use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
+use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass, Thrown};
 
 use crate::value_codec::{RawValueArena, decode_value};
 
@@ -58,8 +58,8 @@ impl NativeClass for ViewClass {
         self.check
     }
 
-    fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, ModuleError> {
-        Err(ModuleError::Unavailable)
+    fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, Thrown> {
+        Err(ModuleError::Unavailable.into())
     }
 
     fn view(&self) -> u32 {
@@ -81,7 +81,7 @@ impl NativeClass for Glue {
         self.check
     }
 
-    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown> {
         let mut raw = [EMPTY; MAX_ARGUMENTS];
         for (raw, argument) in raw[..arguments.len()].iter_mut().zip(arguments) {
             *raw = encode(argument);
@@ -293,7 +293,7 @@ struct Received {
 }
 
 impl Received {
-    fn decode(self, failed: bool, integer: i64) -> Result<Answer, ModuleError> {
+    fn decode(self, failed: bool, integer: i64) -> Result<Answer, Thrown> {
         if failed {
             return Err(decode_error(&self.units8));
         }
@@ -329,17 +329,18 @@ extern "C" fn reserve(data: *mut c_void, kind: u32, count: usize) -> *mut c_void
     }
 }
 
-fn decode_error(bytes: &[u8]) -> ModuleError {
-    match bytes.split_first() {
+fn decode_error(bytes: &[u8]) -> Thrown {
+    let host = |message: &[u8]| ModuleError::Host {
+        message: String::from_utf8_lossy(message).into_owned(),
+    };
+    let error = match bytes.split_first() {
         Some((0, _)) => ModuleError::Unavailable,
         Some((1, _)) => ModuleError::Detached,
-        Some((_, message)) => ModuleError::Host {
-            message: String::from_utf8_lossy(message).into_owned(),
-        },
-        None => ModuleError::Host {
-            message: "the Host reported an error without a description".into(),
-        },
-    }
+        Some((3, typed)) => return Thrown::unpack(typed),
+        Some((_, message)) => host(message),
+        None => host(b"the Host reported an error without a description"),
+    };
+    error.into()
 }
 
 #[cfg(test)]
@@ -397,8 +398,28 @@ mod tests {
         assert_eq!(GLUE.call(3, &arguments).unwrap().text, None);
         assert_eq!(
             GLUE.call(4, &arguments).unwrap_err(),
-            ModuleError::Host {
+            Thrown::Module(ModuleError::Host {
                 message: "a\0é🎵".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_typed_error_comes_with_its_check_value_and_description() {
+        let bytes = [
+            &[3][..],
+            &2_u32.to_le_bytes(),
+            b"no",
+            &7_u64.to_le_bytes(),
+            &[1],
+        ]
+        .concat();
+        assert_eq!(
+            decode_error(&bytes),
+            Thrown::Typed {
+                check: 7,
+                message: "no".into(),
+                value: vec![1],
             }
         );
     }

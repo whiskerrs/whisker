@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use whisker::__module::{Arguments, Collection, Field};
+use whisker::__module::{Arguments, Field};
 use whisker::WhiskerValue;
 
 #[whisker::data]
@@ -69,11 +69,11 @@ fn a_missing_field_is_none_and_a_whole_number_fits_a_float() {
 fn collections_keep_their_shape() {
     let headers = BTreeMap::from([("Referer".to_owned(), Some(Fit::Center))]);
     assert_eq!(
-        Collection::to_value(&headers),
+        Field::to_value(&headers),
         WhiskerValue::map([("Referer", text("center"))])
     );
     assert_eq!(
-        Collection::to_value(&vec![1_i64, 2]),
+        Field::to_value(&vec![1_i64, 2]),
         WhiskerValue::Array(vec![WhiskerValue::Int(1), WhiskerValue::Int(2)])
     );
 }

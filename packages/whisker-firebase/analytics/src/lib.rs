@@ -21,32 +21,100 @@ pub use whisker_firebase_core::{FirebaseError, Result};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
-use whisker::platform_module::WhiskerValue as Wire;
-use whisker_firebase_core::__private::unwrap_response;
+use whisker::ModuleError;
+use whisker_firebase_core::__private::describe;
 use whisker_firebase_core::FirebaseApp;
 
 const SERVICE: &str = "analytics";
 
-fn module() -> whisker::PlatformModule {
-    whisker::PlatformModule::named("whisker-firebase-analytics:FirebaseAnalytics")
+#[whisker::module]
+#[derive(Debug)]
+struct AnalyticsClient {}
+
+#[whisker::methods(AnalyticsClient)]
+trait AnalyticsClientSpec {
+    fn new() -> Result<Self, NativeError>;
+    fn log_event(
+        &self,
+        name: &str,
+        params: BTreeMap<String, EventValue>,
+    ) -> Result<(), NativeError>;
+    fn set_user_id(&self, id: Option<&str>) -> Result<(), NativeError>;
+    fn set_user_property(&self, name: &str, value: Option<&str>) -> Result<(), NativeError>;
+    fn set_collection_enabled(&self, enabled: bool) -> Result<(), NativeError>;
+    fn set_default_event_parameters(
+        &self,
+        params: BTreeMap<String, EventValue>,
+    ) -> Result<(), NativeError>;
+    fn reset_analytics_data(&self) -> Result<(), NativeError>;
+    async fn app_instance_id(&self) -> Result<Option<String>, NativeError>;
+    fn set_consent(&self, consent: Consent) -> Result<(), NativeError>;
+    fn set_session_timeout(&self, millis: i64) -> Result<(), NativeError>;
 }
 
-fn invoke(method: &str, args: Vec<Wire>) -> Result<()> {
-    match unwrap_response(SERVICE, module().invoke(method, args))? {
-        Wire::Null => Ok(()),
-        _ => Err(FirebaseError::invalid_response(
-            SERVICE,
-            "expected an empty result",
-        )),
+/// A checked [`Param`].
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
+enum EventValue {
+    Text(String),
+    Integer(i64),
+    Double(f64),
+    Items(Vec<BTreeMap<String, ItemValue>>),
+}
+
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
+enum ItemValue {
+    Text(String),
+    Integer(i64),
+    Double(f64),
+}
+
+impl From<ItemValue> for EventValue {
+    fn from(value: ItemValue) -> Self {
+        match value {
+            ItemValue::Text(value) => Self::Text(value),
+            ItemValue::Integer(value) => Self::Integer(value),
+            ItemValue::Double(value) => Self::Double(value),
+        }
+    }
+}
+
+/// An error of the Host. Its code belongs to [`FirebaseError`].
+#[whisker::data]
+#[derive(Clone, Debug)]
+struct NativeError {
+    code: String,
+    message: String,
+}
+
+impl From<ModuleError> for NativeError {
+    fn from(error: ModuleError) -> Self {
+        let (code, message) = describe(error);
+        Self { code, message }
+    }
+}
+
+impl From<NativeError> for FirebaseError {
+    fn from(error: NativeError) -> Self {
+        Self::new(SERVICE, error.code, error.message)
+    }
+}
+
+whisker::runtime_local! {
+    static CLIENT: Result<AnalyticsClient, NativeError> = AnalyticsClient::new();
+}
+
+/// `Analytics` can be sent to another thread, where nothing can reach the Host.
+fn client() -> Result<AnalyticsClient, NativeError> {
+    match whisker::runtime_dispatcher() {
+        Some(_) => CLIENT.with(Clone::clone),
+        None => Err(ModuleError::Unavailable.into()),
     }
 }
 
 fn invalid(message: impl Into<String>) -> FirebaseError {
     FirebaseError::invalid_argument(SERVICE, message)
-}
-
-fn optional(value: Option<&str>) -> Wire {
-    value.map_or(Wire::Null, |value| Wire::String(value.into()))
 }
 
 /// Google Analytics for the default app.
@@ -70,10 +138,7 @@ impl Analytics {
         params: impl IntoIterator<Item = (K, V)>,
     ) -> Result<()> {
         validate_name(name, 40, "event")?;
-        invoke(
-            "logEvent",
-            vec![Wire::String(name.into()), encode_params(params)?],
-        )
+        Ok(client()?.log_event(name, encode_params(params)?)?)
     }
 
     /// Log `screen_view`. Whisker has no native screens for automatic tracking, so call
@@ -91,7 +156,7 @@ impl Analytics {
         if id.is_some_and(|id| id.len() > 256) {
             return Err(invalid("user IDs are limited to 256 characters"));
         }
-        invoke("setUserId", vec![optional(id)])
+        Ok(client()?.set_user_id(id)?)
     }
 
     /// Set a user property (name up to 24 characters, value up to 36); `None` clears it.
@@ -100,16 +165,13 @@ impl Analytics {
         if value.is_some_and(|value| value.chars().count() > 36) {
             return Err(invalid("user property values are limited to 36 characters"));
         }
-        invoke(
-            "setUserProperty",
-            vec![Wire::String(name.into()), optional(value)],
-        )
+        Ok(client()?.set_user_property(name, value)?)
     }
 
     /// Persisted across launches. Pair with the plugin's `collection_enabled = Some(false)`
     /// to collect nothing until the user consents.
     pub fn set_collection_enabled(&self, enabled: bool) -> Result<()> {
-        invoke("setAnalyticsCollectionEnabled", vec![Wire::Bool(enabled)])
+        Ok(client()?.set_collection_enabled(enabled)?)
     }
 
     /// Parameters added to every later event; an empty list clears them.
@@ -117,48 +179,33 @@ impl Analytics {
         &self,
         params: impl IntoIterator<Item = (K, V)>,
     ) -> Result<()> {
-        invoke("setDefaultEventParameters", vec![encode_params(params)?])
+        Ok(client()?.set_default_event_parameters(encode_params(params)?)?)
     }
 
     /// Clear all analytics data on this device and reset the app instance ID.
     pub fn reset_analytics_data(&self) -> Result<()> {
-        invoke("resetAnalyticsData", vec![])
+        Ok(client()?.reset_analytics_data()?)
     }
 
     /// The app instance ID, or `None` while analytics collection is disabled.
     pub async fn app_instance_id(&self) -> Result<Option<String>> {
-        match unwrap_response(
-            SERVICE,
-            module().invoke_async("getAppInstanceId", vec![]).await,
-        )? {
-            Wire::String(id) => Ok(Some(id)),
-            Wire::Null => Ok(None),
-            _ => Err(FirebaseError::invalid_response(SERVICE, "expected an ID")),
-        }
+        Ok(client()?.app_instance_id().await?)
     }
 
     /// Update Consent Mode; unset fields keep their current state.
     pub fn set_consent(&self, consent: Consent) -> Result<()> {
-        let fields = [
-            ("analytics_storage", consent.analytics_storage),
-            ("ad_storage", consent.ad_storage),
-            ("ad_user_data", consent.ad_user_data),
-            ("ad_personalization", consent.ad_personalization),
-        ]
-        .into_iter()
-        .filter_map(|(key, granted)| Some((key.to_owned(), Wire::Bool(granted?))))
-        .collect();
-        invoke("setConsent", vec![Wire::Map(fields)])
+        Ok(client()?.set_consent(consent)?)
     }
 
     /// How long the app may be inactive before a new session starts (default 30 minutes).
     pub fn set_session_timeout(&self, timeout: Duration) -> Result<()> {
         let millis = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
-        invoke("setSessionTimeout", vec![Wire::Int(millis)])
+        Ok(client()?.set_session_timeout(millis)?)
     }
 }
 
 /// Consent Mode signals: `Some(true)` grants, `Some(false)` denies, `None` leaves unchanged.
+#[whisker::data]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Consent {
@@ -257,7 +304,7 @@ fn validate_name(name: &str, max: usize, kind: &str) -> Result<()> {
 
 fn encode_params<K: Into<String>, V: Into<Param>>(
     params: impl IntoIterator<Item = (K, V)>,
-) -> Result<Wire> {
+) -> Result<BTreeMap<String, EventValue>> {
     let params: Vec<(String, Param)> = params
         .into_iter()
         .map(|(key, value)| (key.into(), value.into()))
@@ -265,40 +312,45 @@ fn encode_params<K: Into<String>, V: Into<Param>>(
     if params.len() > 25 {
         return Err(invalid("events are limited to 25 parameters"));
     }
-    encode_list(params, true).map(Wire::Map)
-}
-
-fn encode_list(params: Vec<(String, Param)>, allow_items: bool) -> Result<BTreeMap<String, Wire>> {
     params
         .into_iter()
         .map(|(key, value)| {
-            validate_name(&key, 40, "parameter")?;
-            let wire = match value {
-                Param::String(value) if value.chars().count() > 100 => {
-                    return Err(invalid(format!(
-                        "parameter `{key}` exceeds 100 characters"
-                    )));
-                }
-                Param::String(value) => Wire::String(value),
-                Param::Integer(value) => Wire::Int(value),
-                Param::Double(value) => Wire::Float(value),
-                Param::Items(items) if allow_items && key == "items" && items.len() <= 200 => {
-                    Wire::Array(
-                        items
-                            .into_iter()
-                            .map(|item| encode_list(item, false).map(Wire::Map))
-                            .collect::<Result<_>>()?,
-                    )
-                }
-                Param::Items(_) => {
-                    return Err(invalid(
-                        "item lists are only allowed as the top-level `items` parameter (up to 200 items)",
-                    ));
+            let value = match value {
+                Param::Items(items) if key == "items" && items.len() <= 200 => EventValue::Items(
+                    items
+                        .into_iter()
+                        .map(|item| {
+                            let values = item.into_iter();
+                            values.map(|(key, value)| encode(key, value)).collect()
+                        })
+                        .collect::<Result<_>>()?,
+                ),
+                value => {
+                    let (key, value) = encode(key, value)?;
+                    return Ok((key, value.into()));
                 }
             };
-            Ok((key, wire))
+            Ok((key, value))
         })
         .collect()
+}
+
+fn encode(key: String, value: Param) -> Result<(String, ItemValue)> {
+    validate_name(&key, 40, "parameter")?;
+    let value = match value {
+        Param::String(value) if value.chars().count() > 100 => {
+            return Err(invalid(format!("parameter `{key}` exceeds 100 characters")));
+        }
+        Param::String(value) => ItemValue::Text(value),
+        Param::Integer(value) => ItemValue::Integer(value),
+        Param::Double(value) => ItemValue::Double(value),
+        Param::Items(_) => {
+            return Err(invalid(
+                "item lists are only allowed as the top-level `items` parameter (up to 200 items)",
+            ));
+        }
+    };
+    Ok((key, value))
 }
 
 #[cfg(test)]
@@ -320,11 +372,9 @@ mod tests {
             assert!(validate_name(name, 40, "event").is_err(), "{name}");
         }
         let params = params! { "currency" => "JPY", "value" => 12.5, "count" => 3, "flag" => true };
-        let Wire::Map(wire) = encode_params(params).unwrap() else {
-            panic!()
-        };
-        assert_eq!(wire["flag"], Wire::Int(1));
-        assert_eq!(wire["value"], Wire::Float(12.5));
+        let values = encode_params(params).unwrap();
+        assert_eq!(values["flag"], EventValue::Integer(1));
+        assert_eq!(values["value"], EventValue::Double(12.5));
         assert!(encode_params((0..26).map(|i| (format!("p{i}"), 1))).is_err());
         assert!(encode_params(params! { "name" => "x".repeat(101) }).is_err());
     }
@@ -333,7 +383,12 @@ mod tests {
     fn items_are_only_allowed_at_the_top_level() {
         let item = params! { "item_id" => "sku-1", "price" => 100 };
         let ok = vec![("items".to_string(), Param::Items(vec![item.clone()]))];
-        assert!(encode_params(ok).is_ok());
+        let values = [
+            ("item_id".into(), ItemValue::Text("sku-1".into())),
+            ("price".into(), ItemValue::Integer(100)),
+        ];
+        let items = EventValue::Items(vec![values.into()]);
+        assert_eq!(encode_params(ok).unwrap()["items"], items);
         let misplaced = vec![("products".to_string(), Param::Items(vec![item.clone()]))];
         assert!(encode_params(misplaced).is_err());
         let nested = vec![(

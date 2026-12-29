@@ -6,8 +6,8 @@
 > annotation or type that is not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
-> `whisker-asset`, `whisker-firebase`, and `whisker-status-bar` still use the
-> API described in
+> `whisker-asset`, `whisker-status-bar`, and Firebase's auth, firestore,
+> messaging, and storage still use the API described in
 > [`module-api-design.md`](module-api-design.md), and every other module in
 > `packages/` uses the contract. The implementation plan, the evidence behind
 > this design, and the open questions are tracked in
@@ -452,9 +452,13 @@ listener, or a download that reports progress.
   type that implements `From<ModuleError>`.
 - Kotlin and Swift throw the generated typed error. Any other exception becomes
   `ModuleError::Host { message }` and is converted to `E`.
-- An error type is a `sealed class` that extends `Exception` in Kotlin and an
-  `enum` that conforms to `Error` in Swift. A Kotlin case without values is a
-  class too, so it is written `throw AudioError.Interrupted()`.
+- **An error is an `enum`, or a `struct` when the platform has more codes than one
+  can list,** such as `AuthError { code, message }`.
+- An error type extends `Exception` in Kotlin, as a `sealed class` for an `enum` and
+  a `data class` for a `struct`. It conforms to `Error` in Swift. A Kotlin case
+  without values is a class too, so it is written `throw AudioError.Interrupted()`.
+- In TypeScript an error type is a class that extends `Error` and holds the value:
+  `throw new AuthError({ code, message })`.
 - **An exception from a method that does not return `Result` stops the app** with
   the original stack trace.
 - A panic in a handler reaches the error boundary around the component that created
@@ -1010,7 +1014,6 @@ async fn shows_the_position() {
 | Object (`Player`) | The author's class | Same | Same |
 | `Color` (`#[prop(style)]`) | `Int`, ARGB | `UIColor` / `NSColor` | `string`, `#rrggbbaa` |
 | `MeasureSpace`, `Size` (`#[measure]`) | Same names, `Double` | `MeasureSpace`, `CGSize` | Same names, `number` |
-| `WhiskerValue` | Same name | Same name | Same name |
 
 - **`i64` is `bigint` in TypeScript,** because `number` is not exact beyond 2⁵³.
   Convert a browser value with `BigInt(…)`. `tsc` reports a missing conversion.
@@ -1026,8 +1029,11 @@ async fn shows_the_position() {
 - **`#[whisker::data]` derives nothing.** The author writes `#[derive(…)]` as in
   ordinary Rust. Reading a value from a signal needs `Clone`, and a signal field
   also needs `Default`.
-- **`WhiskerValue`** is only for data without a known shape, such as a Firestore
-  document.
+- **An `enum` with values describes data without a known shape,** such as a Firestore
+  document. There is no built-in type for it.
+- **The value of a case like `Text(String)` is named `value`** in Kotlin and
+  TypeScript: `Param.Text("a").value`, `{ type: "text", value: "a" }`. A case takes one
+  value without a name, or several with names.
 
 ### Where a type can appear
 
@@ -1037,7 +1043,8 @@ async fn shows_the_position() {
 | Object | Yes | Yes | Yes | No |
 
 - Data cannot contain objects. `Option` and `Vec` can.
-- Data can contain a `Vec` of its own type, for trees such as nested menus.
+- Data can contain a `Vec` or a `BTreeMap` of its own type, for trees such as nested
+  menus.
 - A type that cannot be passed is a compile error.
 
 These are also build errors:
@@ -1926,11 +1933,13 @@ Authors do not see this layer.
 
 - Methods and handlers are called by number. Names are looked up only during
   registration.
-- A method's numbers and booleans are passed directly. A handler's arguments are
-  packed into one byte buffer, like a `struct`.
+- A method's numbers, booleans, and cases of an `enum` without values are passed
+  directly. A handler's arguments are packed into one byte buffer, like a `struct`.
 - Strings are `jstring` on Android, and a pointer and length on iOS.
-- A `struct`, `enum`, or list is packed into one byte buffer, because creating
-  objects one by one through JNI is slow.
+- A `struct`, `enum` with values, `Option`, list, or map is packed into one byte
+  buffer, because creating objects one by one through JNI is slow.
+- A typed error is packed with a number that identifies its type, so a method that
+  throws an error of another method gives `ModuleError::Host`.
 - The transport is a table of C functions on iOS, static JNI methods on Android,
   and `wasm-bindgen` on the Web.
 

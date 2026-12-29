@@ -36,6 +36,13 @@ async fn load() {
           onSurface(canvas) {{ askWithSurface(this, 2, (writer) => writer.i32(7), canvas); }}
           close() {{ events.push(`closed ${{this.onAsk(1n)}}`); }}
         }}
+        class Full extends ModuleFailure {{
+          $write(writer) {{
+            writer.i64(-2n);
+            writer.list([true], (value) => writer.bool(value));
+            writer.map(new Map([['é', 7]]), (value) => writer.i32(value));
+          }}
+        }}
         class Clip extends ModuleView {{
           view = document.createElement('video');
           async capture(signal) {{
@@ -117,6 +124,7 @@ async fn load() {
               load: async (text, signal) => {{
                 events.push(text);
                 if (text === 'fail') throw new Error('値');
+                if (text === 'full') throw new Full({{ type: 'disk' }});
                 if (text === 'wait') {{
                   await new Promise((resolve) => signal.addEventListener('abort', resolve));
                   events.push('aborted');
@@ -138,6 +146,7 @@ async fn load() {
               return writer.finish();
             }}
             case 5: throw new RangeError('値');
+            case 19: throw new Full('disk');
           }}
         }});"
     );
@@ -204,6 +213,20 @@ async fn values_and_errors_cross_the_boundary() {
         ModuleError::Host {
             message: "RangeError: 値".into()
         }
+        .into()
+    );
+    assert_eq!(
+        class.call(19, &[object]).unwrap_err(),
+        Thrown::Typed {
+            check: -2_i64 as u64,
+            message: "Full: disk".into(),
+            value: [
+                &[1, 0, 0, 0, 1, 1, 0, 0, 0, 2, 0, 0, 0][..],
+                "é".as_bytes(),
+                &[7, 0, 0, 0]
+            ]
+            .concat(),
+        }
     );
     class.call(1, &[object]).unwrap();
 }
@@ -228,12 +251,13 @@ async fn async_methods_start_after_the_call_and_delay_close() {
     };
     start("wait", 1);
     start("fail", 2);
+    start("full", 3);
     class.call(1, &[object]).unwrap();
     assert_eq!(events(), "");
     JsFuture::from(js_sys::Promise::resolve(&JsValue::NULL))
         .await
         .unwrap();
-    assert_eq!(events(), "wait,fail");
+    assert_eq!(events(), "wait,fail,full");
     class
         .call(7, &[object, Argument::Call((1 << 32) + 1)])
         .unwrap();
@@ -315,9 +339,10 @@ impl module_object::Object for Player {
 }
 
 fn create(method: u32) -> Player {
-    module_object::create(|creator| match creator {
+    module_object::create::<_, ModuleError>(|creator| match creator {
         module_object::Creator::Native(id, class) => {
-            class.call(method, &[Argument::Object(id)]).map(|_| None)
+            class.call(method, &[Argument::Object(id)])?;
+            Ok(None)
         }
         module_object::Creator::Rust(..) => unreachable!("the class is written in JavaScript"),
     })
@@ -352,7 +377,7 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(asked.as_deref(), Some("xxx 67108864"));
         class.call(17, &[object]).unwrap();
         assert_eq!(STEPS.with_borrow_mut(Vec::pop).unwrap().0, 2);
-        let error = class.call(16, &[]).unwrap_err().to_string();
+        let error = ModuleError::from(class.call(16, &[]).unwrap_err()).to_string();
         assert!(error.contains("a constructor cannot call"), "{error}");
         let events = || class.call(8, &[]).unwrap().text.unwrap();
         events();

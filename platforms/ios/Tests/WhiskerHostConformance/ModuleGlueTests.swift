@@ -5,6 +5,16 @@ import XCTest
 
 private struct Unexpected: Error {}
 
+private enum Full: ModuleFailure {
+    case disk
+
+    func whiskerWrite(to writer: inout ModuleWriter) {
+        writer.i64(-2)
+        writer.list([true]) { $0.bool($1) }
+        writer.map(["é": 7]) { $0.i32($1) }
+    }
+}
+
 private final class Counted: ModuleObject {
     static var closes = 0
     func close() { Self.closes += 1 }
@@ -77,6 +87,7 @@ final class ModuleGlueTests: XCTestCase {
             case 6: throw ModuleError.host(message: "é")
             case 7: throw Unexpected()
             case 9: call.start(Counted.self, 1) { _ in .bool(true) }
+            case 17: throw Full.disk
             case 10:
                 call.start(Counted.self, 1) { counted in
                     Self.finished.append("started")
@@ -281,6 +292,14 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(call(5, 0).bytes, [1])
         XCTAssertEqual(call(6, 0).bytes, [2, 0xC3, 0xA9])
         XCTAssertEqual(call(7, 0).bytes, [2] + "Unexpected()".utf8)
+    }
+
+    func testADeclaredErrorIsPackedAfterItsDescriptionAndCheckValue() {
+        let description: [UInt8] = [4, 0, 0, 0] + "disk".utf8
+        let check: [UInt8] = [0xFE] + Array(repeating: 0xFF, count: 7)
+        let list: [UInt8] = [1, 0, 0, 0, 1]
+        let map: [UInt8] = [1, 0, 0, 0, 2, 0, 0, 0, 0xC3, 0xA9, 7, 0, 0, 0]
+        XCTAssertEqual(call(17, 0).bytes, [3] + description + check + list + map)
     }
 
     func testAViewIsMeasuredWithTheLayoutRustPacks() {

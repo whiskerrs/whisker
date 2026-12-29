@@ -267,10 +267,16 @@ extern "C" fn glue(
 }
 
 async fn load() {
-    let Slow(id) = module_object::create::<Slow>(|_| Ok(None)).unwrap();
+    let Slow(id) = module_object::create::<Slow, module_object::ModuleError>(|_| Ok(None)).unwrap();
     SLOW.set(id.number());
     let arguments = &mut [Argument::Object(id), Argument::Call(0)];
-    let answer = module_object::wait::<(), bool>(id, LOAD, arguments, |()| unreachable!()).await;
+    let answer = module_object::wait::<(), bool, module_object::ModuleError>(
+        id,
+        LOAD,
+        arguments,
+        |()| unreachable!(),
+    )
+    .await;
     log(format!("object answered {answer:?}"));
 }
 

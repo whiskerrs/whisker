@@ -401,12 +401,24 @@ private func bits<T: BinaryFloatingPoint>(_ value: T) -> Int64 {
 
 /// One byte for the case of `ModuleError`, then the message.
 private func encode(_ error: Error) -> [UInt8] {
+    if let failure = error as? any ModuleFailure {
+        var writer = ModuleWriter()
+        writer.text(String(describing: failure))
+        failure.whiskerWrite(to: &writer)
+        return [3] + writer.bytes
+    }
     switch error as? ModuleError {
     case .unavailable: return [0]
     case .detached: return [1]
     case .host(let message): return [2] + message.utf8
     case nil: return [2] + String(describing: error).utf8
     }
+}
+
+/// An error that a contract declares. Generated code conforms to it.
+public protocol ModuleFailure: Error {
+    /// Packs the check value and the error.
+    func whiskerWrite(to writer: inout ModuleWriter)
 }
 
 /// What an `async` method returned. Used by generated code.
@@ -564,5 +576,20 @@ public struct ModuleWriter {
     public mutating func optional<T>(_ value: T?, _ write: (inout ModuleWriter, T) -> Void) {
         bool(value != nil)
         if let value { write(&self, value) }
+    }
+
+    public mutating func list<T>(_ items: [T], _ write: (inout ModuleWriter, T) -> Void) {
+        position(UInt32(items.count))
+        for item in items { write(&self, item) }
+    }
+
+    public mutating func map<T>(
+        _ entries: [String: T], _ write: (inout ModuleWriter, T) -> Void
+    ) {
+        position(UInt32(entries.count))
+        for (key, value) in entries {
+            text(key)
+            write(&self, value)
+        }
     }
 }

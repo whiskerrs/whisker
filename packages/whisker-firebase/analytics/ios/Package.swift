@@ -2,23 +2,21 @@
 import PackageDescription
 
 let package = Package(
-    name: "whisker-firebase-crashlytics",
+    name: "whisker-firebase-analytics",
     platforms: [.iOS(.v15), .macOS(.v13)],
-    products: [.library(name: "WhiskerFirebaseCrashlytics", targets: ["WhiskerFirebaseCrashlytics"])],
+    products: [.library(name: "WhiskerFirebaseAnalytics", targets: ["WhiskerFirebaseAnalytics"])],
     dependencies: [
         .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.26"),
         .package(url: "https://github.com/firebase/firebase-ios-sdk.git", exact: "12.19.2"),
     ],
     targets: [
         .target(
-            name: "WhiskerFirebaseCrashlytics",
+            name: "WhiskerFirebaseAnalytics",
             dependencies: [
                 .product(name: "WhiskerModule", package: "whisker"),
                 .product(name: "FirebaseCore", package: "firebase-ios-sdk"),
-                .product(name: "FirebaseCrashlytics", package: "firebase-ios-sdk"),
-            ],
-            path: "ios/Sources/WhiskerFirebaseCrashlytics",
-            plugins: [.plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker")]
+                .product(name: "FirebaseAnalytics", package: "firebase-ios-sdk"),
+            ]
         ),
     ]
 )

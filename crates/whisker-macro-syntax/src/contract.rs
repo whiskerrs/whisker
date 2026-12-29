@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 8;
+pub const GLUE_VERSION: u32 = 9;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -91,9 +91,8 @@ pub enum Type {
     /// `&[u8]`, only as an argument of a synchronous method.
     Bytes,
     Option(Box<Type>),
-    /// `Vec<T>`, only as an argument.
     List(Box<Type>),
-    /// `BTreeMap<String, T>`, only as an argument.
+    /// `BTreeMap<String, T>`
     Map(Box<Type>),
     /// `whisker::css::Color`, only as a style.
     Color,
@@ -170,7 +169,7 @@ impl Type {
     /// Whether a method returns it as bytes instead of as one plain value.
     pub fn is_packed(&self) -> bool {
         match self {
-            Self::Data(_) => true,
+            Self::Data(_) | Self::List(_) | Self::Map(_) => true,
             Self::Option(inner) => **inner != Self::String,
             _ => false,
         }
@@ -189,6 +188,17 @@ pub enum DataKind {
     Struct(Vec<(Ident, Type)>),
     /// Cases without values. The boundary passes the position of the case.
     Enum(Vec<Ident>),
+    /// An enum in which at least one case has values.
+    Cases(Vec<Case>),
+}
+
+/// A case with its values. The value of `Text(String)` is named `value`.
+#[derive(Clone, Debug)]
+pub struct Case {
+    pub name: Ident,
+    pub fields: Vec<(Ident, Type)>,
+    /// `Text(String)` instead of `Text { value: String }`.
+    pub is_tuple: bool,
 }
 
 /// `#[whisker::methods(Type)]`
@@ -221,6 +231,8 @@ pub struct Method {
     /// The value inside `Result` when `fallible`.
     pub output: Type,
     pub fallible: bool,
+    /// The module's own error type. `None` is `ModuleError`.
+    pub error: Option<Ident>,
     pub is_async: bool,
     /// Only in the trait of a View.
     pub prop: Option<Prop>,
@@ -383,18 +395,78 @@ fn parse_enum(item: &ItemEnum) -> Result<Data> {
     let cases = item
         .variants
         .iter()
-        .map(|case| match case.fields {
-            Fields::Unit => Ok(case.ident.clone()),
-            _ => Err(Error::new(
-                case.span(),
-                "cases with values are not implemented yet",
-            )),
-        })
-        .collect::<Result<_>>()?;
+        .map(|case| parse_case(&item.ident, case))
+        .collect::<Result<Vec<_>>>()?;
+    let kind = if cases.iter().all(|case| case.fields.is_empty()) {
+        DataKind::Enum(cases.into_iter().map(|case| case.name).collect())
+    } else {
+        DataKind::Cases(cases)
+    };
     Ok(Data {
         name: item.ident.clone(),
-        kind: DataKind::Enum(cases),
+        kind,
     })
+}
+
+fn parse_case(data: &Ident, case: &syn::Variant) -> Result<Case> {
+    let is_tuple = matches!(case.fields, Fields::Unnamed(_));
+    let fields = match &case.fields {
+        Fields::Unit => Vec::new(),
+        Fields::Named(_) if case.fields.is_empty() => {
+            return Err(Error::new(
+                case.span(),
+                "a case without values has no braces",
+            ));
+        }
+        Fields::Named(fields) => parse_fields(data, fields)?,
+        Fields::Unnamed(fields) => {
+            let mut types = fields.unnamed.iter();
+            let (Some(field), None) = (types.next(), types.next()) else {
+                return Err(Error::new(
+                    case.span(),
+                    "a case with several values needs names, such as `Moved { x: f64, y: f64 }`",
+                ));
+            };
+            let ty = parse_field(data, &field.ty)?;
+            vec![(Ident::new("value", field.ty.span()), ty)]
+        }
+    };
+    if let Some((name, _)) = fields.iter().find(|(name, _)| camel_case(name) == "type") {
+        return Err(Error::new(
+            name.span(),
+            "`type` is what tells the cases apart in TypeScript, so a value needs another name",
+        ));
+    }
+    Ok(Case {
+        name: case.ident.clone(),
+        fields,
+        is_tuple,
+    })
+}
+
+fn parse_fields(data: &Ident, fields: &syn::FieldsNamed) -> Result<Vec<(Ident, Type)>> {
+    let fields = fields.named.iter();
+    fields
+        .map(|field| {
+            let name = field.ident.clone().expect("named field");
+            Ok((name, parse_field(data, &field.ty)?))
+        })
+        .collect()
+}
+
+/// The type of a value inside of `data`.
+fn parse_field(data: &Ident, field: &syn::Type) -> Result<Type> {
+    let ty = parse_type(field)?;
+    if ty.borrows() || contains(&ty, &Type::Unit) {
+        return Err(Error::new(field.span(), "a field cannot have this type"));
+    }
+    if contains(&ty, &Type::Data(data.clone())) {
+        return Err(Error::new(
+            field.span(),
+            "data that contains itself is not implemented yet",
+        ));
+    }
+    Ok(ty)
 }
 
 fn parse_struct(item: &ItemStruct) -> Result<Data> {
@@ -405,21 +477,9 @@ fn parse_struct(item: &ItemStruct) -> Result<Data> {
             "`#[whisker::data]` needs named fields",
         ));
     };
-    let fields = fields
-        .named
-        .iter()
-        .map(|field| {
-            let ty = parse_type(&field.ty)?;
-            if ty.borrows() || contains(&ty, &Type::Unit) {
-                return Err(Error::new(field.ty.span(), "a field cannot have this type"));
-            }
-            not_a_collection(&ty, &field.ty)?;
-            Ok((field.ident.clone().expect("named field"), ty))
-        })
-        .collect::<Result<_>>()?;
     Ok(Data {
         name: item.ident.clone(),
-        kind: DataKind::Struct(fields),
+        kind: DataKind::Struct(parse_fields(&item.ident, fields)?),
     })
 }
 
@@ -576,7 +636,6 @@ fn parse_measure(function: &syn::TraitItemFn) -> Result<Measure> {
                 "the content cannot borrow, because Whisker keeps it to compare it with the next one",
             ));
         }
-        not_a_collection(&ty, argument)?;
         not_common(&name)?;
         content = Some((name, ty));
     }
@@ -602,6 +661,11 @@ fn in_view(method: &Method) -> Result<()> {
             "an operation returns nothing unless it is `async`, because it runs with the next frame. A trait for `#[whisker::module]` needs `new`"
                 .into(),
         );
+    }
+    let is_style = method.prop.as_ref().is_some_and(|prop| prop.is_style);
+    let mut types = method.arguments.iter().map(|(_, ty)| ty);
+    if !is_style && types.any(|ty| matches!(ty, Type::Option(_))) {
+        return error("a View cannot take an `Option` yet".into());
     }
     if method.prop.is_some() && method.arguments.len() != 1 {
         return error("a prop has one value".into());
@@ -685,12 +749,17 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
         let arguments = inputs
             .map(|argument| parse_style(&prop.name, argument))
             .collect::<Result<_>>()?;
-        let (output, fallible) = parse_output(name, &signature.output)?;
+        let Output {
+            value,
+            fallible,
+            error,
+        } = parse_output(name, &signature.output)?;
         return Ok(Method {
             name: name.clone(),
             arguments,
-            output,
+            output: value,
             fallible,
+            error,
             is_async: signature.asyncness.is_some(),
             prop: Some(prop.clone()),
         });
@@ -698,11 +767,16 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
     let arguments = inputs
         .map(|argument| {
             let (name, ty) = parse_argument(argument)?;
-            if matches!(ty, Type::Unit | Type::String | Type::Option(_)) {
-                return Err(Error::new(
-                    argument.span(),
-                    "only `bool`, numbers, `&str`, `&[u8]`, enum, `Vec` and `BTreeMap` arguments are implemented so far",
-                ));
+            let message = match &ty {
+                Type::Unit => Some("an argument cannot be `()`"),
+                Type::String => Some("a text argument is a `&str`"),
+                Type::Option(inner) if **inner == Type::String => {
+                    Some("an optional text argument is an `Option<&str>`")
+                }
+                _ => None,
+            };
+            if let Some(message) = message {
+                return Err(Error::new(argument.span(), message));
             }
             if ty == Type::Bytes && signature.asyncness.is_some() {
                 return Err(Error::new(
@@ -719,7 +793,11 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
             format!("a method takes at most {MAX_ARGUMENTS} arguments"),
         ));
     }
-    let (output, fallible) = parse_output(name, &signature.output)?;
+    let Output {
+        value,
+        fallible,
+        error,
+    } = parse_output(name, &signature.output)?;
     if signature.asyncness.is_some() && !fallible {
         return Err(Error::new(
             name.span(),
@@ -729,8 +807,9 @@ fn parse_method(function: &syn::TraitItemFn) -> Result<Method> {
     Ok(Method {
         name: name.clone(),
         arguments,
-        output,
+        output: value,
         fallible,
+        error,
         is_async: signature.asyncness.is_some(),
         prop,
     })
@@ -870,7 +949,6 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             if contains(&ty, &Type::Unit) {
                 return Err(Error::new(argument.span(), "an argument cannot be `()`"));
             }
-            not_a_collection(&ty, argument)?;
             Ok((name, ty))
         })
         .collect::<Result<_>>()?;
@@ -909,11 +987,17 @@ fn parse_answer(output: &ReturnType) -> Result<Answer> {
     if answer.borrows() {
         return fail("an answer cannot be borrowed");
     }
-    not_a_collection(&answer, ty)?;
     Ok(Answer::Value(answer))
 }
 
-fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
+/// What a method returns.
+struct Output {
+    value: Type,
+    fallible: bool,
+    error: Option<Ident>,
+}
+
+fn parse_output(name: &Ident, output: &ReturnType) -> Result<Output> {
     let is_new = name == "new";
     let missing = |span| {
         Error::new(
@@ -929,7 +1013,11 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
         return if is_new {
             Err(missing(name.span()))
         } else {
-            Ok((Type::Unit, false))
+            Ok(Output {
+                value: Type::Unit,
+                fallible: false,
+                error: None,
+            })
         };
     };
     let parsed = generic(ty);
@@ -939,15 +1027,25 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
     else {
         return Err(missing(ty.span()));
     };
-    if last_segment(error).is_none_or(|segment| segment != "ModuleError") {
-        return Err(Error::new(
-            error.span(),
-            "only `ModuleError` is implemented as an error so far",
-        ));
-    }
+    let error = match last_segment(error) {
+        Some(segment) if segment == "ModuleError" => None,
+        _ => match parse_type(error) {
+            Ok(Type::Data(error)) => Some(error),
+            _ => {
+                return Err(Error::new(
+                    error.span(),
+                    "an error is `ModuleError` or a type with `#[whisker::data]`",
+                ));
+            }
+        },
+    };
     if is_new {
         return match last_segment(value) {
-            Some(segment) if segment == "Self" => Ok((Type::Unit, true)),
+            Some(segment) if segment == "Self" => Ok(Output {
+                value: Type::Unit,
+                fallible: true,
+                error,
+            }),
             _ => Err(missing(ty.span())),
         };
     }
@@ -961,8 +1059,11 @@ fn parse_output(name: &Ident, output: &ReturnType) -> Result<(Type, bool)> {
             "a method cannot return borrowed bytes",
         ));
     }
-    not_a_collection(&value_type, value)?;
-    Ok((value_type, true))
+    Ok(Output {
+        value: value_type,
+        fallible: true,
+        error,
+    })
 }
 
 fn parse_type(ty: &syn::Type) -> Result<Type> {
@@ -1007,7 +1108,6 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
         if parsed.borrows() || contains(&parsed, &Type::Unit) {
             return Err(Error::new(item.span(), "a `Vec` cannot contain this type"));
         }
-        not_a_collection(&parsed, item)?;
         return Ok(Type::List(Box::new(parsed)));
     }
     if let Some((name, arguments)) = generic(ty)
@@ -1027,7 +1127,6 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
                 "a `BTreeMap` cannot contain this type",
             ));
         }
-        not_a_collection(&parsed, value)?;
         return Ok(Type::Map(Box::new(parsed)));
     }
     let Some(name) = plain_name(ty) else {
@@ -1051,10 +1150,7 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
             ty.span(),
             "a contract has only `i32` and `i64` as integers",
         )),
-        "char" | "WhiskerValue" => Err(Error::new(
-            ty.span(),
-            format!("`{name}` is not implemented yet"),
-        )),
+        "char" => Err(Error::new(ty.span(), "a character is a `String`")),
         "NativeSurface" => Err(Error::new(ty.span(), SURFACE_PLACE)),
         _ => Ok(Type::Data(name)),
     }
@@ -1066,20 +1162,6 @@ fn contains(ty: &Type, wanted: &Type) -> bool {
         _ => return ty == wanted,
     };
     contains(inner, wanted)
-}
-
-fn not_a_collection(ty: &Type, at: &impl Spanned) -> Result<()> {
-    let ty = match ty {
-        Type::Option(inner) => inner,
-        ty => ty,
-    };
-    if matches!(ty, Type::List(_) | Type::Map(_)) {
-        return Err(Error::new(
-            at.span(),
-            "`Vec` and `BTreeMap` are implemented only as an argument of a method so far",
-        ));
-    }
-    Ok(())
 }
 
 fn no_generics(generics: &syn::Generics) -> Result<()> {
@@ -1254,6 +1336,17 @@ impl Data {
                 .chain(cases.iter().map(|case| case.unraw().to_string()))
                 .map(Part::Text)
                 .collect(),
+            DataKind::Cases(cases) => {
+                let mut parts = vec![Part::Text(format!("cases {name}"))];
+                for case in cases {
+                    parts.push(Part::Text(format!("case {}", case.name.unraw())));
+                    for (name, ty) in &case.fields {
+                        parts.push(Part::Text(name.unraw().to_string()));
+                        parts.push(Part::Type(ty.clone()));
+                    }
+                }
+                parts
+            }
         }
     }
 }
@@ -1286,6 +1379,9 @@ impl Methods {
                 if method.fallible { "result" } else { "value" }.into(),
             ));
             parts.push(Part::Type(method.output.clone()));
+            if let Some(error) = &method.error {
+                parts.push(Part::Type(Type::Data(error.clone())));
+            }
         }
         if let Some(measure) = &self.measure {
             parts.push(Part::Text(format!("measure {}", measure.name.unraw())));
@@ -1340,13 +1436,26 @@ pub fn check_value(
     parts: &[Part],
     data: &BTreeMap<String, Data>,
 ) -> std::result::Result<u64, String> {
+    check_inside(parts, data, &mut Vec::new())
+}
+
+/// `outer` has the names of the data around `parts`.
+fn check_inside(
+    parts: &[Part],
+    data: &BTreeMap<String, Data>,
+    outer: &mut Vec<String>,
+) -> std::result::Result<u64, String> {
     parts.iter().try_fold(HASH_START, |hash, part| match part {
         Part::Text(text) => Ok(hash_text(hash, text)),
-        Part::Type(ty) => Ok(hash_number(hash, type_value(ty, data)?)),
+        Part::Type(ty) => Ok(hash_number(hash, type_value(ty, data, outer)?)),
     })
 }
 
-fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u64, String> {
+fn type_value(
+    ty: &Type,
+    data: &BTreeMap<String, Data>,
+    outer: &mut Vec<String>,
+) -> std::result::Result<u64, String> {
     Ok(match ty {
         Type::Unit => hash_text(HASH_START, "()"),
         Type::Bool => hash_text(HASH_START, "bool"),
@@ -1359,19 +1468,32 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
         Type::Bytes => hash_text(HASH_START, "bytes"),
         Type::Surface => hash_text(HASH_START, "NativeSurface"),
         Type::Color => unreachable!("only a style has it, which has no part"),
-        Type::Option(inner) => {
-            hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
-        }
-        Type::List(inner) => hash_number(hash_text(HASH_START, "Vec"), type_value(inner, data)?),
-        Type::Map(inner) => {
-            hash_number(hash_text(HASH_START, "BTreeMap"), type_value(inner, data)?)
-        }
+        Type::Option(inner) => hash_number(
+            hash_text(HASH_START, "Option"),
+            type_value(inner, data, outer)?,
+        ),
+        Type::List(inner) => hash_number(
+            hash_text(HASH_START, "Vec"),
+            type_value(inner, data, outer)?,
+        ),
+        Type::Map(inner) => hash_number(
+            hash_text(HASH_START, "BTreeMap"),
+            type_value(inner, data, outer)?,
+        ),
         Type::Data(name) => {
             let name = name.unraw().to_string();
             let found = data
                 .get(&name)
                 .ok_or_else(|| format!("`{name}` has no `#[whisker::data]` in this crate"))?;
-            check_value(&found.parts(), data)?
+            if outer.contains(&name) {
+                return Err(format!(
+                    "`{name}` contains itself, which is not implemented yet"
+                ));
+            }
+            outer.push(name);
+            let check = check_inside(&found.parts(), data, outer)?;
+            outer.pop();
+            check
         }
     })
 }
@@ -1463,10 +1585,6 @@ mod tests {
             ("fn measure(space: MeasureSpace);".into(), "returns"),
             (format!("fn measure(text: &str, {space}"), "cannot borrow"),
             (
-                format!("fn measure(texts: Vec<String>, {space}"),
-                "only as an argument",
-            ),
-            (
                 format!("fn measure(text: String, font_size: f64, {space}"),
                 "takes one value from the app",
             ),
@@ -1533,17 +1651,14 @@ mod tests {
                 format!("{new} fn set(&self, to: Vec<&str>);"),
                 "cannot contain this type",
             ),
+            (format!("{new} fn set(&self, to: String);"), "is a `&str`"),
             (
-                format!("{new} fn set(&self, to: Vec<Vec<bool>>);"),
-                "only as an argument",
+                format!("{new} fn set(&self, to: Option<String>);"),
+                "is an `Option<&str>`",
             ),
             (
-                format!("{new} fn at(&self) -> Result<Option<Vec<bool>>, ModuleError>;"),
-                "only as an argument",
-            ),
-            (
-                format!("{new} fn all(&self) -> Result<Vec<bool>, ModuleError>;"),
-                "only as an argument",
+                format!("{new} fn set(&self) -> Result<(), String>;"),
+                "an error is `ModuleError` or",
             ),
             (
                 format!("{new} fn set(&self, to: BTreeMap<i32, bool>);"),
@@ -1552,14 +1667,6 @@ mod tests {
             (
                 format!("{new} fn set(&self, to: BTreeMap<String, &str>);"),
                 "cannot contain this type",
-            ),
-            (
-                format!("{new} fn set(&self, to: BTreeMap<String, Vec<bool>>);"),
-                "only as an argument",
-            ),
-            (
-                format!("{new} fn all(&self) -> Result<BTreeMap<String, bool>, ModuleError>;"),
-                "only as an argument",
             ),
             (
                 format!("{new} async fn save(&self, to: &[u8]) -> Result<(), ModuleError>;"),
@@ -1589,6 +1696,41 @@ mod tests {
             let message = message(&format!("trait S {{ {source} }}"));
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn an_enum_has_values_when_one_of_its_cases_has() {
+        let parse = |source: &str| parse_data(&syn::parse_str(source).unwrap());
+        let kind = |source: &str| parse(source).unwrap().kind;
+        assert!(matches!(kind("enum A { B, C }"), DataKind::Enum(cases) if cases.len() == 2));
+        let DataKind::Cases(cases) = kind("enum A { B, C(i64), D { x: Vec<Vec<f64>> } }") else {
+            panic!("it has values");
+        };
+        assert!(cases[0].fields.is_empty());
+        assert_eq!(cases[1].fields[0].0, "value");
+        assert_eq!((cases[1].is_tuple, cases[2].is_tuple), (true, false));
+        for (source, expected) in [
+            ("enum A { B(i64, i64) }", "needs names"),
+            ("enum A { B {} }", "has no braces"),
+            ("enum A { B { r#type: i64 } }", "another name"),
+            ("enum A { B(&str) }", "cannot have this type"),
+            ("enum A { B(Vec<A>) }", "contains itself"),
+            ("struct A { b: Vec<A> }", "contains itself"),
+        ] {
+            let message = parse(source).unwrap_err().to_string();
+            assert!(message.contains(expected), "{source}: {message}");
+        }
+    }
+
+    #[test]
+    fn data_that_contains_itself_through_other_data_is_an_error() {
+        let data = ["struct A { b: Vec<B> }", "enum B { C(A) }"].map(|source| {
+            let data = parse_data(&syn::parse_str(source).unwrap()).unwrap();
+            (data.name.to_string(), data)
+        });
+        let parts = data[0].1.parts();
+        let message = check_value(&parts, &data.into()).unwrap_err();
+        assert!(message.contains("contains itself"), "{message}");
     }
 
     #[test]
@@ -1643,6 +1785,10 @@ mod tests {
                 "always has a value",
             ),
             ("#[prop(style)] fn set_font_size(&self);", "one value"),
+            (
+                "#[prop] fn set_a(&self, a: Option<i32>);",
+                "cannot take an `Option`",
+            ),
             ("fn bound(&self);", "reserved for every View"),
             (
                 "fn at(&self) -> Result<f64, ModuleError>;",
@@ -1764,20 +1910,12 @@ mod tests {
                 "cannot borrow bytes",
             ),
             ("impl P { fn on(&self, a: ()) {} }", "cannot be `()`"),
-            (
-                "impl P { fn on(&self, a: Vec<bool>) {} }",
-                "only as an argument of a method",
-            ),
             ("impl P { fn on(&self) -> () {} }", "returns `Done`"),
             ("impl P { fn on(&self) -> &str {} }", "cannot be borrowed"),
             ("impl P { fn on(&self) -> Option<bool> {} }", "gets `null`"),
             (
                 "impl P { fn on(&self) -> Result<bool, E> {} }",
                 "not implemented yet",
-            ),
-            (
-                "impl P { fn on(&self) -> Vec<bool> {} }",
-                "only as an argument of a method",
             ),
             ("impl P { async fn on(&self) {} }", "not implemented yet"),
             ("impl P { fn on() {} }", "not implemented yet"),
@@ -1840,7 +1978,6 @@ mod tests {
         assert_eq!(value("enum A { B, C }"), value("pub enum A { B, C, }"));
         assert_ne!(value("enum A { B, C }"), value("enum A { C, B }"));
         for (source, expected) in [
-            ("enum A { B(bool) }", "not implemented yet"),
             ("enum A {}", "needs a case"),
             ("trait A {}", "needs a struct or an enum"),
         ] {

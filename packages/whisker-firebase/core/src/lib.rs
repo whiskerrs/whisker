@@ -8,6 +8,7 @@ mod project;
 mod timestamp;
 
 use std::collections::BTreeMap;
+use whisker::ModuleError;
 use whisker::platform_module::WhiskerValue;
 
 pub use error::{FirebaseError, Result};
@@ -21,7 +22,61 @@ pub mod __private {
         IOS_CONFIG, android_app, ios_app_target, read_app_file, set_collection_default,
     };
     pub use crate::timestamp::TIMESTAMP_NAME;
-    pub use crate::{string_field, unwrap_response};
+    pub use crate::{describe, string_field, unwrap_response};
+}
+
+const SERVICE: &str = "app";
+
+#[whisker::module]
+struct DefaultApp {}
+
+#[whisker::methods(DefaultApp)]
+trait DefaultAppSpec {
+    fn new() -> Result<Self, NativeError>;
+    fn initialize(&self) -> Result<AppInfo, NativeError>;
+}
+
+#[whisker::data]
+struct AppInfo {
+    name: String,
+    app_id: String,
+    project_id: String,
+    storage_bucket: Option<String>,
+}
+
+/// An error of the Host. Its code belongs to [`FirebaseError`].
+#[whisker::data]
+#[derive(Clone, Debug)]
+struct NativeError {
+    code: String,
+    message: String,
+}
+
+impl From<ModuleError> for NativeError {
+    fn from(error: ModuleError) -> Self {
+        let (code, message) = describe(error);
+        Self { code, message }
+    }
+}
+
+impl From<NativeError> for FirebaseError {
+    fn from(error: NativeError) -> Self {
+        Self::new(SERVICE, error.code, error.message)
+    }
+}
+
+whisker::runtime_local! {
+    static APP: Result<DefaultApp, NativeError> = DefaultApp::new();
+}
+
+/// The code and the message of a [`FirebaseError`] for a Host that could not be reached.
+#[doc(hidden)]
+pub fn describe(error: ModuleError) -> (String, String) {
+    if error == ModuleError::Unavailable && !cfg!(any(target_os = "android", target_os = "ios")) {
+        let message = "Firebase currently supports Android and iOS";
+        return ("unsupported-platform".into(), message.into());
+    }
+    ("bridge-error".into(), error.to_string())
 }
 
 /// The configured default Firebase application.
@@ -38,32 +93,15 @@ impl FirebaseApp {
     /// Initialize (or retrieve) the default app from the bundled configuration file.
     /// Repeated calls reuse the native app. Service entry points call this for you.
     pub fn initialize() -> Result<Self> {
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
-            return Err(FirebaseError::new(
-                "app",
-                "unsupported-platform",
-                "Firebase currently supports Android and iOS",
-            ));
+        if whisker::runtime_dispatcher().is_none() {
+            return Err(NativeError::from(ModuleError::Unavailable).into());
         }
-        let value = unwrap_response(
-            "app",
-            whisker::PlatformModule::named("whisker-firebase-core:FirebaseCore")
-                .invoke("initialize", vec![]),
-        )?;
-        let WhiskerValue::Map(fields) = value else {
-            return Err(FirebaseError::invalid_response(
-                "app",
-                "expected Firebase app information",
-            ));
-        };
+        let info = APP.with(Clone::clone)?.initialize()?;
         Ok(Self {
-            name: string_field("app", &fields, "name")?,
-            app_id: string_field("app", &fields, "app_id")?,
-            project_id: string_field("app", &fields, "project_id")?,
-            storage_bucket: match fields.get("storage_bucket") {
-                Some(WhiskerValue::String(bucket)) if !bucket.is_empty() => Some(bucket.clone()),
-                _ => None,
-            },
+            name: info.name,
+            app_id: info.app_id,
+            project_id: info.project_id,
+            storage_bucket: info.storage_bucket.filter(|bucket| !bucket.is_empty()),
         })
     }
 }
@@ -104,5 +142,50 @@ pub fn unwrap_response(service: &'static str, value: WhiskerValue) -> Result<Whi
             service,
             "expected result envelope",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use whisker::ModuleContext;
+
+    use super::*;
+
+    struct FakeApp;
+
+    impl DefaultAppSpec for FakeApp {
+        fn new(_: ModuleContext<DefaultApp>) -> Result<Self, NativeError> {
+            Ok(Self)
+        }
+
+        fn initialize(&self) -> Result<AppInfo, NativeError> {
+            Ok(AppInfo {
+                name: "[DEFAULT]".into(),
+                app_id: "1:2:android:3".into(),
+                project_id: "demo".into(),
+                storage_bucket: Some(String::new()),
+            })
+        }
+    }
+
+    #[whisker::test]
+    async fn an_empty_bucket_is_none() {
+        whisker::test::set_host::<DefaultApp, FakeApp>();
+        let app = FirebaseApp::initialize().unwrap();
+        assert_eq!(
+            (app.project_id.as_str(), app.storage_bucket),
+            ("demo", None)
+        );
+    }
+
+    #[whisker::test]
+    async fn a_missing_host_is_an_unsupported_platform() {
+        let error = FirebaseApp::initialize().unwrap_err();
+        assert_eq!(
+            (error.service, error.code.as_str()),
+            ("app", "unsupported-platform")
+        );
+        let elsewhere = std::thread::spawn(FirebaseApp::initialize).join().unwrap();
+        assert_eq!(elsewhere.unwrap_err(), error);
     }
 }

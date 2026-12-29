@@ -6,7 +6,7 @@ use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
-use whisker_macro_syntax::contract::{self, Answer, DataKind, Method, Methods, Part, Type};
+use whisker_macro_syntax::contract::{self, Answer, Case, DataKind, Method, Methods, Part, Type};
 
 pub(crate) struct NoArguments;
 
@@ -388,7 +388,8 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
     let data = contract::parse_data(&item)?;
     let name = &data.name;
     let check = check_value(&data.parts());
-    let (read, write, to_value, from_value, argument) = match &data.kind {
+    let packed = quote!(__m::packed_argument(self, packed));
+    let (read, write, to_value, from_value, argument, case) = match &data.kind {
         DataKind::Struct(fields) => {
             let fields: Vec<_> = fields.iter().map(|(field, _)| field).collect();
             let names: Vec<_> = fields
@@ -402,6 +403,7 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                 quote!(::std::option::Option::Some(Self {
                     #(#fields: __m::field_from_value(value, #names)?,)*
                 })),
+                packed,
                 quote!(),
             )
         }
@@ -421,6 +423,7 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                     #(#names => ::std::option::Option::Some(Self::#cases),)*
                     _ => ::std::option::Option::None,
                 }),
+                quote!(__m::Argument::Case(__m::Case::position(self))),
                 quote! {
                     impl __m::Case for #name {
                         fn position(&self) -> u32 {
@@ -430,6 +433,58 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                         }
                     }
                 },
+            )
+        }
+        DataKind::Cases(cases) => {
+            let read = cases.iter().zip(0u32..).map(|(case, position)| {
+                let values = case.fields.iter().map(|_| quote!(__m::Field::read(reader)));
+                let made = made_case(case, values);
+                quote!(#position => #made)
+            });
+            let write = cases.iter().zip(0u32..).map(|(case, position)| {
+                let (pattern, values) = bound_case(case);
+                quote!(#pattern => {
+                    bytes.extend(#position.to_le_bytes());
+                    #(__m::Field::write(#values, bytes);)*
+                })
+            });
+            let to_value = cases.iter().map(|case| {
+                let (pattern, values) = bound_case(case);
+                let case_name = contract::case_name(&case.name);
+                let names = case
+                    .fields
+                    .iter()
+                    .map(|(name, _)| contract::camel_case(name));
+                quote!(#pattern => __m::fields_value([
+                    ("type", __m::case_name_value(#case_name)),
+                    #((#names, __m::Field::to_value(#values)),)*
+                ]))
+            });
+            let from_value = cases.iter().map(|case| {
+                let case_name = contract::case_name(&case.name);
+                let names = case
+                    .fields
+                    .iter()
+                    .map(|(name, _)| contract::camel_case(name));
+                let made = made_case(
+                    case,
+                    names.map(|name| quote!(__m::field_from_value(value, #name)?)),
+                );
+                quote!(#case_name => ::std::option::Option::Some(#made))
+            });
+            (
+                quote!(match reader.position() {
+                    #(#read,)*
+                    other => __m::unknown_case(::std::stringify!(#name), other),
+                }),
+                quote!(match self { #(#write)* }),
+                quote!(match self { #(#to_value,)* }),
+                quote!(match __m::case_type(value)? {
+                    #(#from_value,)*
+                    _ => ::std::option::Option::None,
+                }),
+                packed,
+                quote!(),
             )
         }
     };
@@ -463,15 +518,53 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                 }
             }
 
-            #argument
+            impl __m::Argued for #name {
+                #[allow(unused_variables)]
+                fn argument<'a>(
+                    &self,
+                    packed: &'a mut ::std::vec::Vec<u8>,
+                ) -> __m::Argument<'a> {
+                    #argument
+                }
+            }
+
+            #case
 
             impl __m::Returned for #name {
                 fn from_answer(answer: __m::Answer) -> Self {
-                    __m::unpack(&answer)
+                    __m::Field::unpack(&answer.bytes)
                 }
             }
         };
     })
+}
+
+/// `Self::Moved { x: …, y: … }`, as an expression or a pattern.
+fn made_case(case: &Case, values: impl Iterator<Item = TokenStream>) -> TokenStream {
+    let name = &case.name;
+    let fields = case.fields.iter().map(|(name, _)| name);
+    match () {
+        () if case.fields.is_empty() => quote!(Self::#name),
+        () if case.is_tuple => quote!(Self::#name(#(#values),*)),
+        () => quote!(Self::#name { #(#fields: #values),* }),
+    }
+}
+
+/// The pattern of a case, and the names it gives the values.
+fn bound_case(case: &Case) -> (TokenStream, Vec<Ident>) {
+    let names: Vec<_> = (0..case.fields.len())
+        .map(|index| quote::format_ident!("v{index}"))
+        .collect();
+    let pattern = made_case(case, names.iter().map(|name| quote!(#name)));
+    (pattern, names)
+}
+
+/// The type of `E` in the `Result` of a method.
+fn error_type(method: &Method) -> TokenStream {
+    match &method.error {
+        Some(error) => quote!(#error),
+        None => quote!(__m::ModuleError),
+    }
 }
 
 pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream> {
@@ -513,23 +606,26 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     let new_types: Vec<_> = new.arguments.iter().map(|(_, ty)| rust_type(ty)).collect();
     let new_crossing = boundary(new, quote!(__id));
     let create = contract::CREATE;
+    let error = error_type(new);
 
     let calls = methods.numbered().map(|(number, method)| {
         let documentation = documentation(method);
         let name = &method.name;
         let arguments = parameters(method);
         let value = rust_type(&method.output);
+        let error = error_type(method);
         let mut crossing = boundary(method, quote!(self.__id));
         if method.is_async {
             crossing.push(quote!(__m::Argument::Call(0)));
             let owned = method.arguments.iter().map(|(name, ty)| match ty {
                 Type::Str => quote!(::std::string::String::from(#name)),
+                ty if is_optional_text(ty) => quote!(#name.map(::std::string::String::from)),
                 _ => quote!(#name),
             });
             return quote! {
                 #(#documentation)*
                 #visibility async fn #name(&self, #(#arguments),*)
-                    -> ::std::result::Result<#value, __m::ModuleError>
+                    -> ::std::result::Result<#value, #error>
                 {
                     __m::wait(
                         self.__id,
@@ -546,7 +642,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
         let names = method.arguments.iter().map(|(name, _)| name);
         let (output, function) = if method.fallible {
             (
-                quote!(-> ::std::result::Result<#value, __m::ModuleError>),
+                quote!(-> ::std::result::Result<#value, #error>),
                 quote!(call),
             )
         } else {
@@ -576,11 +672,12 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             let name = &method.name;
             let names: Vec<_> = method.arguments.iter().map(|(name, _)| name).collect();
             let value = rust_type(&method.output);
+            let error = error_type(method);
             if !method.is_async {
                 let arguments = parameters(method);
                 let output = method
                     .fallible
-                    .then(|| quote!(-> ::std::result::Result<#value, __m::ModuleError>));
+                    .then(|| quote!(-> ::std::result::Result<#value, #error>));
                 let signature = quote!(fn #name(&self, #(#arguments),*) #output);
                 return (
                     quote!(#signature;),
@@ -589,16 +686,20 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             }
             let arguments = method.arguments.iter().map(|(name, ty)| match ty {
                 Type::Str => quote!(#name: ::std::string::String),
+                ty if is_optional_text(ty) => {
+                    quote!(#name: ::std::option::Option<::std::string::String>)
+                }
                 ty => {
                     let ty = rust_type(ty);
                     quote!(#name: #ty)
                 }
             });
             let signature = quote! {
-                fn #name(self: ::std::rc::Rc<Self>, #(#arguments),*) -> __m::HostFuture<#value>
+                fn #name(self: ::std::rc::Rc<Self>, #(#arguments),*) -> __m::HostFuture<#value, #error>
             };
             let passed = method.arguments.iter().map(|(name, ty)| match ty {
                 Type::Str => quote!(&#name),
+                ty if is_optional_text(ty) => quote!(#name.as_deref()),
                 _ => quote!(#name),
             });
             (
@@ -654,7 +755,7 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
                 dyn Fn(
                     __m::ModuleContext<#object>,
                     #(#new_types),*
-                ) -> ::std::result::Result<::std::rc::Rc<dyn Calls>, __m::ModuleError>,
+                ) -> ::std::result::Result<::std::rc::Rc<dyn Calls>, #error>,
             >;
 
             impl __m::Object for #object {
@@ -684,12 +785,13 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
             impl #object {
                 #(#new_documentation)*
                 #visibility fn new(#(#new_arguments),*)
-                    -> ::std::result::Result<Self, __m::ModuleError>
+                    -> ::std::result::Result<Self, #error>
                 {
                     __m::create(|__creator| match __creator {
                         __m::Creator::Native(__id, __native) => __native
                             .call(#create, &[#(#new_crossing),*])
-                            .map(|_| ::std::option::Option::None),
+                            .map(|_| ::std::option::Option::None)
+                            .map_err(__m::Failure::from_thrown),
                         __m::Creator::Rust(__constructor, __context) => {
                             let __constructor = __constructor
                                 .downcast_ref::<Constructor>()
@@ -788,6 +890,7 @@ fn view_methods(
             .collect();
         if method.is_async {
             let output = rust_type(&method.output);
+            let error = error_type(method);
             let value = match &values[..] {
                 [] => quote!(::whisker::WhiskerValue::Int(__call)),
                 values => quote!(::whisker::WhiskerValue::Array(
@@ -797,7 +900,7 @@ fn view_methods(
             return quote! {
                 #(#documentation)*
                 #visibility async fn #name(&self, #(#arguments),*)
-                    -> ::std::result::Result<#output, __m::ModuleError>
+                    -> ::std::result::Result<#output, #error>
                 {
                     self.__link.wait(#number, |__call| #value).await
                 }
@@ -1003,13 +1106,14 @@ fn view_methods(
             _ => quote!(#name),
         });
         let output = rust_type(&method.output);
+        let error = error_type(method);
         let last = names.len();
         quote! {
             #number => {
                 #(let #names: #types = #owned;)*
                 let __number = arguments.integer(#last);
                 let __host = ::std::rc::Rc::clone(&self.0);
-                let __body: __m::HostFuture<#output> = ::std::boxed::Box::pin(async move {
+                let __body: __m::HostFuture<#output, #error> = ::std::boxed::Box::pin(async move {
                     <__H as #trait_name>::#name(&*__host, #(#passed),*).await
                 });
                 __m::start_view_call(__number, __body)
@@ -1199,9 +1303,8 @@ fn sent_value(ty: &Type, value: TokenStream, has_cpp_view: bool) -> TokenStream 
     let packed = to_value(ty, value.clone());
     let named = match ty {
         _ if !has_cpp_view => return packed,
-        Type::Data(_) => quote!(::whisker::__module::Field::to_value(#value)),
-        Type::List(_) | Type::Map(_) => {
-            quote!(::whisker::__module::Collection::to_value(#value))
+        Type::Data(_) | Type::List(_) | Type::Map(_) => {
+            quote!(::whisker::__module::Field::to_value(#value))
         }
         _ => return packed,
     };
@@ -1389,15 +1492,23 @@ fn boundary(method: &Method, id: TokenStream) -> Vec<TokenStream> {
         Type::F32 | Type::F64 => quote!(__m::Argument::Number(::std::convert::Into::into(#name))),
         Type::Str => quote!(__m::Argument::Text(#name)),
         Type::Bytes => quote!(__m::Argument::Borrowed(#name)),
-        Type::Data(_) => quote!(__m::Argument::Case(__m::Case::position(&#name))),
-        Type::List(_) | Type::Map(_) => {
-            quote!(__m::Argument::Bytes(&__m::Collection::pack(&#name)))
+        Type::Data(_) => quote!(__m::Argued::argument(&#name, &mut ::std::vec::Vec::new())),
+        ty if is_optional_text(ty) => {
+            quote!(__m::Argument::Bytes(&__m::pack_optional_text(#name)))
+        }
+        Type::Option(_) | Type::List(_) | Type::Map(_) => {
+            quote!(__m::Argument::Bytes(&__m::Field::pack(&#name)))
         }
         _ => unreachable!("the parser rejects other arguments"),
     });
     std::iter::once(quote!(__m::Argument::Object(#id)))
         .chain(arguments)
         .collect()
+}
+
+/// `Option<&str>`
+fn is_optional_text(ty: &Type) -> bool {
+    matches!(ty, Type::Option(inner) if **inner == Type::Str)
 }
 
 fn rust_type(ty: &Type) -> TokenStream {

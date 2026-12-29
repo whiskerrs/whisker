@@ -272,6 +272,33 @@ class ModuleGlueTest {
         ModuleGlue.close(id(56, 1))
     }
 
+    private class Full(val left: Int) : Exception("é"), ModuleFailure {
+        override fun whiskerWrite(writer: ModuleWriter) {
+            writer.i64(-2)
+            writer.i32(left)
+        }
+
+        override fun toString() = "é"
+    }
+
+    @Test
+    fun aDeclaredErrorIsPackedAfterItsDescriptionAndCheckValue() {
+        val expected = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+        expected.put(3).putInt(2).put("é".toByteArray()).putLong(-2).putInt(7)
+        assertArrayEquals(expected.array(), ModuleGlue.describe(Full(7)))
+    }
+
+    @Test
+    fun collectionsArePackedInTheLayoutRustReads() {
+        val writer = ModuleWriter(0)
+        writer.list(listOf(3, null)) { item -> writer.optional(item) { writer.i32(it) } }
+        writer.map(mapOf("a" to true)) { writer.bool(it) }
+        assertArrayEquals(
+            byteArrayOf(2, 0, 0, 0, 1, 3, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 97, 1),
+            writer.finish(),
+        )
+    }
+
     @Test
     fun errorsKeepTheirCase() {
         assertArrayEquals(byteArrayOf(0), ModuleGlue.describe(ModuleError.Unavailable()))

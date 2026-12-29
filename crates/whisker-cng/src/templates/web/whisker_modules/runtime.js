@@ -246,7 +246,7 @@ class Call {
       .then(convert)
       .then(
         (value) => finish(number, false, value),
-        (error) => finish(number, true, String(error)),
+        (error) => finish(number, true, thrown(error)),
       )
       .finally(() => {
         calls.delete(number);
@@ -379,6 +379,19 @@ export class Writer {
     if (value !== undefined) write(value);
   }
 
+  list(items, write) {
+    this.position(items.length);
+    for (const item of items) write(item);
+  }
+
+  map(entries, write) {
+    this.position(entries.size);
+    for (const [key, value] of entries) {
+      this.text(key);
+      write(value);
+    }
+  }
+
   finish() {
     return Uint8Array.from(this.#bytes);
   }
@@ -390,6 +403,24 @@ export function pack(write) {
     write(writer, value);
     return writer.finish();
   };
+}
+
+/** The base of the errors that a contract declares. */
+export class ModuleFailure extends Error {
+  constructor(value) {
+    super(typeof value === "string" ? value : (value.message ?? value.type));
+    this.name = new.target.name;
+    this.value = value;
+  }
+}
+
+/** A description, which the packed value of a declared error follows. */
+function thrown(error) {
+  if (!(error instanceof ModuleFailure)) return String(error);
+  const writer = new Writer();
+  writer.text(String(error));
+  error.$write(writer);
+  return writer.finish();
 }
 
 /** For methods that cannot report an error. Rust stops when it gets the same error. */
@@ -459,4 +490,5 @@ globalThis.__whisker_modules = {
     closeWhenIdle(entry);
   },
   describe: (error) => String(error),
+  thrown,
 };

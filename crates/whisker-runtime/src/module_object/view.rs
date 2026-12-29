@@ -12,8 +12,8 @@ use whisker_engine::whisker_protocol::{NodeId, Operation, WhiskerValue};
 use futures_channel::oneshot;
 
 use super::{
-    Answer, Argument, CALLS, Call, Callee, Case, Collection, Field, Handled, Handlers, HostFuture,
-    Id, Implementation, Live, ModuleError, NativeClass, OBJECTS, Object, Objects, Reader, Receiver,
+    Answer, Argument, CALLS, Call, Callee, Case, Failure, Field, Handled, Handlers, HostFuture, Id,
+    Implementation, Live, ModuleError, NativeClass, OBJECTS, Object, Objects, Reader, Receiver,
     Receiving, Returned, Route, RustMeasure, Target, detach_calls, implementation, routes,
     run_body, target,
 };
@@ -98,7 +98,7 @@ pub fn case_value(case: &impl Case) -> WhiskerValue {
 }
 
 #[doc(hidden)]
-pub fn collection_value(collection: &impl Collection) -> WhiskerValue {
+pub fn collection_value(collection: &impl Field) -> WhiskerValue {
     WhiskerValue::Bytes(collection.pack())
 }
 
@@ -172,7 +172,7 @@ impl<'a> Arguments<'a> {
         }
     }
 
-    pub fn collection<T: Collection + Default>(&self, index: usize) -> T {
+    pub fn collection<T: Field + Default>(&self, index: usize) -> T {
         match &self.0[index] {
             WhiskerValue::Bytes(bytes) => T::unpack(bytes),
             _ => T::default(),
@@ -183,20 +183,20 @@ impl<'a> Arguments<'a> {
 /// Runs an `async` operation, which starts with the next frame. `arguments` receives the number
 /// of the call, which has to be the last argument.
 #[doc(hidden)]
-pub async fn wait_view<R: Returned + 'static>(
+pub async fn wait_view<R: Returned + 'static, E: Failure + 'static>(
     id: Id,
     element: Element,
     member: u32,
     arguments: impl FnOnce(i64) -> WhiskerValue,
-) -> Result<R, ModuleError> {
+) -> Result<R, E> {
     match target(id).ok_or(ModuleError::Detached)? {
         Target::Native(_) => {
             let call = Call::begin(id, Callee::View(element));
             run_view_member(element, member, arguments(call.number));
-            call.await.map(R::from_answer)
+            call.answer().await
         }
         Target::Rust(_) => {
-            let (sender, receiver) = oneshot::channel::<HostFuture<R>>();
+            let (sender, receiver) = oneshot::channel::<HostFuture<R, E>>();
             let starting = Starting::begin(id, Box::new(sender));
             run_view_member(element, member, arguments(starting.0));
             let body = receiver.await.map_err(|_| ModuleError::Detached)?;
@@ -226,10 +226,10 @@ impl Drop for Starting {
 
 /// Hands the body of an `async` operation to [`wait_view`], unless it stopped waiting.
 #[doc(hidden)]
-pub fn start_view_call<R: 'static>(number: i64, body: HostFuture<R>) {
+pub fn start_view_call<R: 'static, E: 'static>(number: i64, body: HostFuture<R, E>) {
     let starting = CALLS.with_borrow_mut(|calls| calls.starting.remove(&number));
     if let Some((_, sender)) = starting {
-        let sender = sender.downcast::<oneshot::Sender<HostFuture<R>>>();
+        let sender = sender.downcast::<oneshot::Sender<HostFuture<R, E>>>();
         let _ = sender.expect("the type of its contract").send(body);
         if let Some(dispatcher) = crate::runtime_dispatcher() {
             dispatcher.post_tasks();
@@ -270,8 +270,8 @@ impl ViewClass {
                 0
             }
 
-            fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, ModuleError> {
-                Err(ModuleError::Unavailable)
+            fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, super::Thrown> {
+                Err(ModuleError::Unavailable.into())
             }
         }
 

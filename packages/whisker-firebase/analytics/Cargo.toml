@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "Firebase Analytics for Whisker"
 readme = "../../../README.md"
-include = ["Cargo.toml", "src/**", "bin/**", "Package.swift", "build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
+include = ["Cargo.toml", "src/**", "bin/**", "android/build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
 
 [lib]
 crate-type = ["rlib"]
@@ -28,8 +28,8 @@ bench = false
 doc = false
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.firebaseanalytics" }
+ios = { manifest = "ios/Package.swift" }
 
 [dependencies]
 whisker = { path = "../../../crates/whisker", version = "0.19.6" }
@@ -39,4 +39,5 @@ serde = { workspace = true }
 anyhow = { workspace = true }
 
 [dev-dependencies]
+whisker = { path = "../../../crates/whisker", features = ["test-util"] }
 whisker-cng = { path = "../../../crates/whisker-cng", version = "0.19.6" }

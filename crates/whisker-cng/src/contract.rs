@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
-    self as syntax, Answer, Data, DataKind, Handler, Handlers, Measure, Method, Methods, Type,
-    camel_case, case_name,
+    self as syntax, Answer, Case, Data, DataKind, Handler, Handlers, Measure, Method, Methods,
+    Type, camel_case, case_name,
 };
 
 mod kotlin;
@@ -26,6 +26,8 @@ pub(crate) use swift::render as render_swift;
 pub(crate) struct Contract {
     pub objects: Vec<Object>,
     pub data: Vec<Data>,
+    /// The check values of the data that methods throw, by name.
+    errors: BTreeMap<String, u64>,
 }
 
 #[derive(Debug)]
@@ -52,9 +54,37 @@ fn measured(measure: &Measure) -> impl Iterator<Item = &(Ident, Type)> {
     measure.content.iter().chain(&measure.styles)
 }
 
+fn fields(kind: &DataKind) -> impl Iterator<Item = &(Ident, Type)> {
+    let (own, cases): (&[_], &[Case]) = match kind {
+        DataKind::Struct(fields) => (fields, &[]),
+        DataKind::Enum(_) => (&[], &[]),
+        DataKind::Cases(cases) => (&[], cases),
+    };
+    own.iter().chain(cases.iter().flat_map(|case| &case.fields))
+}
+
 impl Contract {
     fn is_measured(&self) -> bool {
         self.objects.iter().any(|it| it.methods.measure.is_some())
+    }
+
+    /// The check value of data that methods throw.
+    fn error(&self, data: &Data) -> Option<u64> {
+        let name = data.name.unraw().to_string();
+        self.errors.get(&name).copied()
+    }
+
+    fn is_plain_enum(&self, ty: &Type) -> bool {
+        let Type::Data(name) = ty else {
+            return false;
+        };
+        let mut data = self.data.iter();
+        data.any(|data| data.name.unraw() == name.unraw() && matches!(data.kind, DataKind::Enum(_)))
+    }
+
+    /// Whether an argument crosses as packed bytes. An enum without values is its position.
+    fn packs(&self, ty: &Type) -> bool {
+        ty.is_packed() && !self.is_plain_enum(ty)
     }
 
     /// The data inside packed arguments and answers, which the Host has to read.
@@ -65,7 +95,7 @@ impl Contract {
         let mut waiting: Vec<&Type> = methods
             .flat_map(|method| &method.arguments)
             .map(|(_, ty)| ty)
-            .filter(|ty| matches!(ty, Type::List(_) | Type::Map(_)))
+            .filter(|ty| self.packs(ty))
             .collect();
         let measures = self
             .objects
@@ -86,9 +116,8 @@ impl Contract {
                         .data
                         .iter()
                         .find(|data| data.name.unraw() == name.unraw());
-                    if let Some(DataKind::Struct(fields)) = data.map(|data| &data.kind) {
-                        waiting.extend(fields.iter().map(|(_, ty)| ty));
-                    }
+                    let fields = data.into_iter().flat_map(|data| fields(&data.kind));
+                    waiting.extend(fields.map(|(_, ty)| ty));
                 }
                 _ => {}
             }
@@ -271,17 +300,14 @@ impl Reader {
             let check = syntax::object_check(methods, handlers, &by_name)
                 .map_err(|message| anyhow!(message))
                 .with_context(|| format!("in `{name}`"))?;
-            for (argument, ty) in methods
-                .constructor
-                .iter()
-                .chain(&methods.methods)
-                .flat_map(|method| &method.arguments)
-            {
-                let is_struct = matches!(ty, Type::Data(data)
-                    if matches!(by_name[&data.unraw().to_string()].kind, DataKind::Struct(_)));
-                ensure!(
-                    !is_struct,
-                    "in the methods of `{name}`: `{argument}` is a struct, which cannot be an argument yet"
+            let mut arguments = methods.methods.iter().flat_map(|method| &method.arguments);
+            let packed = arguments.find(|(_, ty)| {
+                matches!(ty, Type::Data(data)
+                    if !matches!(by_name[&data.unraw().to_string()].kind, DataKind::Enum(_)))
+            });
+            if let (Some((argument, _)), None) = (packed, &methods.constructor) {
+                bail!(
+                    "in the methods of `{name}`: `{argument}` has a structure, which a View cannot take yet, except in a `Vec` or `BTreeMap`"
                 );
             }
             objects.push(Object {
@@ -310,9 +336,19 @@ impl Reader {
                 handlers.object
             );
         }
+        let methods = objects.iter().map(|object| &object.methods);
+        let methods = methods.flat_map(|it| it.constructor.iter().chain(&it.methods));
+        let mut errors = BTreeMap::new();
+        for error in methods.filter_map(|method| method.error.as_ref()) {
+            let name = error.unraw().to_string();
+            let check = syntax::check_value(&by_name[&name].parts(), &by_name)
+                .map_err(|message| anyhow!(message))?;
+            errors.insert(name, check);
+        }
         Ok(Some(Contract {
             objects,
             data: self.data,
+            errors,
         }))
     }
 }
@@ -415,6 +451,14 @@ impl Contract {
                     ensure_distinct(&what, camel_case, fields.iter().map(|(name, _)| name))?;
                 }
                 DataKind::Enum(cases) => ensure_distinct(&what, case_name, cases.iter())?,
+                DataKind::Cases(cases) => {
+                    ensure_distinct(&what, case_name, cases.iter().map(|case| &case.name))?;
+                    for case in cases {
+                        let what = format!("`{}::{}`", data.name, case.name);
+                        let fields = case.fields.iter().map(|(name, _)| name);
+                        ensure_distinct(&what, camel_case, fields)?;
+                    }
+                }
             }
         }
         for object in &self.objects {
@@ -545,6 +589,27 @@ mod tests {
         read(&[("lib.rs", source)]).unwrap().unwrap()
     }
 
+    pub(super) fn paint() -> Contract {
+        let source = "
+            #[whisker::module] struct Paint {}
+            #[whisker::methods(Paint)] trait PaintSpec {
+                fn new(brush: Brush, title: Option<&str>) -> Result<Self, Dried>;
+                fn fill(&self, shade: Shade, space: Option<Space>, order: Vec<Vec<i32>>) -> Result<Vec<Brush>, Spilled>;
+                fn why(&self, last: Dried) -> Result<Option<Spilled>, ModuleError>;
+                async fn dry(&self, brush: Brush) -> Result<BTreeMap<String, Shade>, Torn>;
+            }
+            #[whisker::handlers] impl Paint { fn on_paint(&self, shades: Vec<Shade>, last: Dried) {} fn palette(&self) -> Vec<Brush> {} }
+            #[whisker::data] enum Space { Rgb, Lab }
+            #[whisker::data] enum Shade { None, String(String), Mixed { parts: Vec<Shape>, r#in: Space } }
+            #[whisker::data] struct Shape { points: BTreeMap<String, f64> }
+            #[whisker::data] struct Brush { width: Option<f64>, shades: Vec<Shade> }
+            #[whisker::data] enum Dried { Out, Module }
+            #[whisker::data] enum Spilled { All, Some { amount: f64 }, Module(String) }
+            #[whisker::data] struct Torn { code: i32, message: String }
+        ";
+        read(&[("lib.rs", source)]).unwrap().unwrap()
+    }
+
     pub(super) fn notes() -> Contract {
         read(&[("lib.rs", NOTES)]).unwrap().unwrap()
     }
@@ -609,12 +674,10 @@ mod tests {
             (methods.to_owned(), "needs a struct `One`"),
             (format!("#[cfg(unix)] {one} {methods}"), "behind `#[cfg]`"),
             (
-                "#[whisker::module] struct One {} #[whisker::data] struct Two { a: bool }
-                 #[whisker::methods(One)] trait S {
-                     fn new(two: Two) -> Result<Self, ModuleError>;
-                 }"
-                .to_owned(),
-                "`two` is a struct",
+                "#[whisker::view] struct One {} #[whisker::data] struct Two { a: bool }
+                 #[whisker::methods(One)] trait S { fn a(&self, two: Two); }"
+                    .to_owned(),
+                "`two` has a structure",
             ),
             (
                 format!("{one} #[whisker::methods(One)] trait S {{ fn a(&self); }}"),

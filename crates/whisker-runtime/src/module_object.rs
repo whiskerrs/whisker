@@ -61,6 +61,73 @@ impl fmt::Display for ModuleError {
 
 impl std::error::Error for ModuleError {}
 
+/// What a Host threw, before [`Failure`] gives it a type.
+#[doc(hidden)]
+#[derive(Debug, PartialEq)]
+pub enum Thrown {
+    Module(ModuleError),
+    /// The module's own error type.
+    Typed {
+        /// The [`Shape::CHECK`] of the type that the Host packed.
+        check: u64,
+        /// For a caller that expects another type.
+        message: String,
+        value: Vec<u8>,
+    },
+}
+
+impl Thrown {
+    /// Reads the description, the check value and the packed error of a typed one.
+    pub fn unpack(bytes: &[u8]) -> Self {
+        let mut reader = Reader::new(bytes);
+        Self::Typed {
+            message: String::read(&mut reader),
+            check: i64::read(&mut reader) as u64,
+            value: reader.bytes.to_vec(),
+        }
+    }
+}
+
+impl From<ModuleError> for Thrown {
+    fn from(error: ModuleError) -> Self {
+        Self::Module(error)
+    }
+}
+
+impl From<Thrown> for ModuleError {
+    fn from(thrown: Thrown) -> Self {
+        match thrown {
+            Thrown::Module(error) => error,
+            Thrown::Typed { message, .. } => Self::Host { message },
+        }
+    }
+}
+
+/// The error type of a method.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be the error of a module's method",
+    label = "it needs `#[whisker::data]` and `impl From<ModuleError>`"
+)]
+pub trait Failure: From<ModuleError> {
+    fn from_thrown(thrown: Thrown) -> Self;
+}
+
+impl Failure for ModuleError {
+    fn from_thrown(thrown: Thrown) -> Self {
+        thrown.into()
+    }
+}
+
+impl<E: Field + From<ModuleError>> Failure for E {
+    fn from_thrown(thrown: Thrown) -> Self {
+        match thrown {
+            Thrown::Typed { check, value, .. } if check == E::CHECK => E::unpack(&value),
+            thrown => ModuleError::from(thrown).into(),
+        }
+    }
+}
+
 /// What a Rust implementation of a module receives when Whisker creates it.
 #[non_exhaustive]
 pub struct ModuleContext<T> {
@@ -300,7 +367,7 @@ pub enum Argument<'a> {
     Number(f64),
     Case(u32),
     Text(&'a str),
-    /// What [`Collection::pack`] made of a `Vec` or `BTreeMap`.
+    /// What [`Field::pack`] made of an argument that is not one plain value.
     Bytes(&'a [u8]),
     /// A `&[u8]`, which the Host reads without a copy and only during the call.
     Borrowed(&'a [u8]),
@@ -311,11 +378,34 @@ pub enum Argument<'a> {
 /// The position of an enum's case. Implemented by `#[whisker::data]`.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be an argument of a module's method yet",
-    label = "only an enum with `#[whisker::data]` is implemented so far"
+    message = "`{Self}` cannot be an argument of a View yet",
+    label = "of the types with `#[whisker::data]`, only an enum without values is implemented so far"
 )]
 pub trait Case {
     fn position(&self) -> u32;
+}
+
+/// Data as an argument of an object's method. Implemented by `#[whisker::data]`.
+#[doc(hidden)]
+pub trait Argued {
+    /// `packed` holds the bytes of data that is not one plain value.
+    fn argument<'a>(&self, packed: &'a mut Vec<u8>) -> Argument<'a>;
+}
+
+#[doc(hidden)]
+pub fn packed_argument<'a>(value: &impl Field, packed: &'a mut Vec<u8>) -> Argument<'a> {
+    value.write(packed);
+    Argument::Bytes(packed)
+}
+
+#[doc(hidden)]
+pub fn pack_optional_text(text: Option<&str>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    text.is_some().write(&mut bytes);
+    if let Some(text) = text {
+        write_text(text, &mut bytes);
+    }
+    bytes
 }
 
 /// What a Host method returned, before [`Returned`] gives it a type.
@@ -332,7 +422,7 @@ pub struct Answer {
 #[doc(hidden)]
 pub trait NativeClass {
     fn check(&self) -> u64;
-    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError>;
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown>;
 
     /// The number by which a frame names the class of a View.
     fn view(&self) -> u32 {
@@ -362,7 +452,7 @@ pub fn use_rust_hosts() {
 
 /// The body of an `async` method of a Rust implementation.
 #[doc(hidden)]
-pub type HostFuture<R> = Pin<Box<dyn Future<Output = Result<R, ModuleError>>>>;
+pub type HostFuture<R, E> = Pin<Box<dyn Future<Output = Result<R, E>>>>;
 
 #[doc(hidden)]
 pub type SpawnHost = fn(Pin<Box<dyn Future<Output = ()>>>);
@@ -517,9 +607,9 @@ pub enum Creator<'a, T: Object> {
 /// Creates an object that ends with the current Owner. `run` returns the object of a Rust
 /// implementation.
 #[doc(hidden)]
-pub fn create<T: Object + Module>(
-    run: impl FnOnce(Creator<'_, T>) -> Result<Option<Rc<dyn Any>>, ModuleError>,
-) -> Result<T, ModuleError> {
+pub fn create<T: Object + Module, E: Failure>(
+    run: impl FnOnce(Creator<'_, T>) -> Result<Option<Rc<dyn Any>>, E>,
+) -> Result<T, E> {
     assert!(
         crate::runtime_dispatcher().is_some(),
         "{} can only be created on the UI thread, inside Whisker's runtime",
@@ -556,7 +646,7 @@ pub fn create<T: Object + Module>(
     );
     let target = calling(
         || format!("{}::new", T::NAME),
-        || {
+        || -> Result<Target, E> {
             Ok(match implementation {
                 Implementation::Native(class) => {
                     run(Creator::Native(id, class))?;
@@ -935,18 +1025,21 @@ fn target(id: Id) -> Option<Target> {
 
 /// Calls a method that returns `Result`. `S` is the `Rc<dyn …Spec>` of a Rust implementation.
 #[doc(hidden)]
-pub fn call<S: 'static, R: Returned>(
+pub fn call<S: 'static, R: Returned, E: Failure>(
     name: &'static str,
     id: Id,
     method: u32,
     arguments: &[Argument<'_>],
-    rust: impl FnOnce(&S) -> Result<R, ModuleError>,
-) -> Result<R, ModuleError> {
+    rust: impl FnOnce(&S) -> Result<R, E>,
+) -> Result<R, E> {
     let target = target(id).ok_or(ModuleError::Detached)?;
     calling(
         || name.to_owned(),
         || match target {
-            Target::Native(class) => class.call(method, arguments).map(R::from_answer),
+            Target::Native(class) => match class.call(method, arguments) {
+                Ok(answer) => Ok(R::from_answer(answer)),
+                Err(thrown) => Err(E::from_thrown(thrown)),
+            },
             Target::Rust(implementation) => rust(specific(&implementation)),
         },
     )
@@ -966,7 +1059,8 @@ pub fn run<S: 'static>(
     };
     let call = || match target {
         Target::Native(class) => {
-            if let Err(error) = class.call(method, arguments) {
+            if let Err(thrown) = class.call(method, arguments) {
+                let error = ModuleError::from(thrown);
                 panic!("a method without `Result` failed: {error}");
             }
         }
@@ -978,20 +1072,20 @@ pub fn run<S: 'static>(
 /// Calls an `async` method. Nothing starts before the first poll. The last of `arguments` is a
 /// placeholder for the number of the call.
 #[doc(hidden)]
-pub async fn wait<S: 'static, R: Returned + 'static>(
+pub async fn wait<S: 'static, R: Returned + 'static, E: Failure + 'static>(
     id: Id,
     method: u32,
     arguments: &mut [Argument<'_>],
-    rust: impl FnOnce(&S) -> HostFuture<R>,
-) -> Result<R, ModuleError> {
+    rust: impl FnOnce(&S) -> HostFuture<R, E>,
+) -> Result<R, E> {
     let body = match target(id).ok_or(ModuleError::Detached)? {
         Target::Native(class) => {
             let call = Call::begin(id, Callee::Object(class));
             if let Some(last) = arguments.last_mut() {
                 *last = Argument::Call(call.number);
             }
-            class.call(method, arguments)?;
-            return call.await.map(R::from_answer);
+            class.call(method, arguments).map_err(E::from_thrown)?;
+            return call.answer().await;
         }
         Target::Rust(implementation) => rust(specific(&implementation)),
     };
@@ -999,13 +1093,16 @@ pub async fn wait<S: 'static, R: Returned + 'static>(
 }
 
 /// Runs the body of an `async` method of a Rust implementation.
-async fn run_body<R: 'static>(id: Id, body: HostFuture<R>) -> Result<R, ModuleError> {
+async fn run_body<R: 'static, E: Failure + 'static>(
+    id: Id,
+    body: HostFuture<R, E>,
+) -> Result<R, E> {
     let dispatcher = crate::runtime_dispatcher().expect("the object was created in a runtime");
     let (_cancel, registration) = BodyCall::begin(id);
     let Some(spawn) = SPAWN_HOST.get() else {
         let result = Abortable::new(body, registration)
             .await
-            .unwrap_or(Err(ModuleError::Detached));
+            .unwrap_or_else(|_| Err(ModuleError::Detached.into()));
         // What the body sent arrives before its result, as it does on a platform.
         let (sender, receiver) = futures_channel::oneshot::channel();
         dispatcher.post(move || {
@@ -1040,7 +1137,7 @@ async fn run_body<R: 'static>(id: Id, body: HostFuture<R>) -> Result<R, ModuleEr
         Ok(Ok(result)) => result,
         // The caller's error boundary handles a panic, as it does for a synchronous method.
         Ok(Err(panic)) => resume_unwind(panic),
-        Err(_) => Err(ModuleError::Detached),
+        Err(_) => Err(ModuleError::Detached.into()),
     }
 }
 
@@ -1050,7 +1147,7 @@ enum Progress {
         id: Id,
         task: Option<(Waker, RuntimeDispatcher)>,
     },
-    Finished(Result<Answer, ModuleError>),
+    Finished(Result<Answer, Thrown>),
 }
 
 #[derive(Default)]
@@ -1097,10 +1194,17 @@ impl Call {
         });
         Self { number, id, callee }
     }
+
+    async fn answer<R: Returned, E: Failure>(self) -> Result<R, E> {
+        match self.await {
+            Ok(answer) => Ok(R::from_answer(answer)),
+            Err(thrown) => Err(E::from_thrown(thrown)),
+        }
+    }
 }
 
 impl Future for Call {
-    type Output = Result<Answer, ModuleError>;
+    type Output = Result<Answer, Thrown>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         CALLS.with_borrow_mut(|calls| {
@@ -1184,7 +1288,7 @@ fn detach_calls(id: Id) {
         abort.abort();
     }
     for number in numbers {
-        finish(number, Err(ModuleError::Detached));
+        finish(number, Err(ModuleError::Detached.into()));
         if let Some(Target::Native(class)) = target(id) {
             let _ = class.call(CANCEL, &[Argument::Object(id), Argument::Call(number)]);
         }
@@ -1193,7 +1297,7 @@ fn detach_calls(id: Id) {
 
 /// Gives an `async` call its result, on the UI thread. Does nothing after the call was cancelled.
 #[doc(hidden)]
-pub fn finish(call: i64, result: Result<Answer, ModuleError>) {
+pub fn finish(call: i64, result: Result<Answer, Thrown>) {
     let task = CALLS.with_borrow_mut(|calls| match calls.running.get_mut(&call) {
         Some(progress @ Progress::Waiting { .. }) => {
             match std::mem::replace(progress, Progress::Finished(result)) {
@@ -1501,9 +1605,19 @@ pub trait Field: Shape + Sized {
     /// `None` when `value` has another type.
     fn from_value(value: &WhiskerValue) -> Option<Self>;
 
+    fn pack(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.write(&mut bytes);
+        bytes
+    }
+
+    fn unpack(bytes: &[u8]) -> Self {
+        Self::read(&mut Reader::new(bytes))
+    }
+
     /// Text has its own place in an answer, everything else is packed.
     fn from_optional(answer: Answer) -> Option<Self> {
-        unpack(&answer)
+        Option::unpack(&answer.bytes)
     }
 }
 
@@ -1530,6 +1644,15 @@ pub fn case_name_value(name: &str) -> WhiskerValue {
 pub fn case_name(value: &WhiskerValue) -> Option<&str> {
     match value {
         WhiskerValue::String(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The name of an enum's case that has values.
+#[doc(hidden)]
+pub fn case_type(value: &WhiskerValue) -> Option<&str> {
+    match value {
+        WhiskerValue::Map(fields) => case_name(fields.get("type")?),
         _ => None,
     }
 }
@@ -1570,6 +1693,10 @@ impl Shape for NativeSurface {
 
 impl Shape for str {
     const CHECK: u64 = hash_text(HASH_START, "str");
+}
+
+impl Shape for &str {
+    const CHECK: u64 = str::CHECK;
 }
 
 impl Shape for [u8] {
@@ -1711,8 +1838,7 @@ impl Field for String {
     }
 
     fn write(&self, bytes: &mut Vec<u8>) {
-        write_length(self.len(), bytes);
-        bytes.extend(self.as_bytes());
+        write_text(self, bytes);
     }
 
     fn from_optional(answer: Answer) -> Option<Self> {
@@ -1790,66 +1916,80 @@ impl<T: Field> Returned for Option<T> {
     }
 }
 
+fn write_text(text: &str, bytes: &mut Vec<u8>) {
+    write_length(text.len(), bytes);
+    bytes.extend(text.as_bytes());
+}
+
 fn write_length(length: usize, bytes: &mut Vec<u8>) {
     let length = u32::try_from(length).expect("an argument of less than 4 GiB");
     bytes.extend(length.to_le_bytes());
 }
 
-/// A collection, which crosses the boundary as one packed buffer that starts with its length.
-#[doc(hidden)]
-pub trait Collection {
-    fn pack(&self) -> Vec<u8>;
-    fn unpack(bytes: &[u8]) -> Self;
-    /// The value for a View written in C++.
-    fn to_value(&self) -> WhiskerValue;
-}
-
-impl<T: Field> Collection for Vec<T> {
+impl<T: Field> Field for Vec<T> {
     fn to_value(&self) -> WhiskerValue {
         WhiskerValue::Array(self.iter().map(T::to_value).collect())
     }
 
-    fn pack(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        write_length(self.len(), &mut bytes);
-        for item in self {
-            item.write(&mut bytes);
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        match value {
+            WhiskerValue::Array(items) => items.iter().map(T::from_value).collect(),
+            _ => None,
         }
-        bytes
     }
 
-    fn unpack(bytes: &[u8]) -> Self {
-        let mut reader = Reader::new(bytes);
-        (0..reader.length()).map(|_| T::read(&mut reader)).collect()
+    fn read(reader: &mut Reader<'_>) -> Self {
+        (0..reader.length()).map(|_| T::read(reader)).collect()
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        write_length(self.len(), bytes);
+        for item in self {
+            item.write(bytes);
+        }
     }
 }
 
-impl<T: Field> Collection for BTreeMap<String, T> {
+impl<T: Field> Field for BTreeMap<String, T> {
     fn to_value(&self) -> WhiskerValue {
         WhiskerValue::map(self.iter().map(|(key, value)| (key, value.to_value())))
     }
 
-    fn pack(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        write_length(self.len(), &mut bytes);
-        for (key, value) in self {
-            key.write(&mut bytes);
-            value.write(&mut bytes);
-        }
-        bytes
+    fn from_value(value: &WhiskerValue) -> Option<Self> {
+        let WhiskerValue::Map(entries) = value else {
+            return None;
+        };
+        let entries = entries.iter();
+        entries
+            .map(|(key, value)| Some((key.clone(), T::from_value(value)?)))
+            .collect()
     }
 
-    fn unpack(bytes: &[u8]) -> Self {
-        let mut reader = Reader::new(bytes);
+    fn read(reader: &mut Reader<'_>) -> Self {
         (0..reader.length())
-            .map(|_| (String::read(&mut reader), T::read(&mut reader)))
+            .map(|_| (String::read(reader), T::read(reader)))
             .collect()
+    }
+
+    fn write(&self, bytes: &mut Vec<u8>) {
+        write_length(self.len(), bytes);
+        for (key, value) in self {
+            write_text(key, bytes);
+            value.write(bytes);
+        }
     }
 }
 
-#[doc(hidden)]
-pub fn unpack<T: Field>(answer: &Answer) -> T {
-    T::read(&mut Reader::new(&answer.bytes))
+impl<T: Field> Returned for Vec<T> {
+    fn from_answer(answer: Answer) -> Self {
+        Self::unpack(&answer.bytes)
+    }
+}
+
+impl<T: Field> Returned for BTreeMap<String, T> {
+    fn from_answer(answer: Answer) -> Self {
+        Self::unpack(&answer.bytes)
+    }
 }
 
 #[doc(hidden)]
@@ -1896,7 +2036,7 @@ mod tests {
             0
         }
 
-        fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+        fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown> {
             let Some(Argument::Call(call)) = arguments.last() else {
                 panic!("an async call has a number");
             };
@@ -1914,10 +2054,10 @@ mod tests {
         let mut first = Call::begin(id, Callee::Object(&CLASS));
         let mut second = Call::begin(id, Callee::Object(&CLASS));
         assert!(Pin::new(&mut first).poll(&mut context).is_pending());
-        finish(second.number, Err(ModuleError::Unavailable));
+        finish(second.number, Err(ModuleError::Unavailable.into()));
         assert!(matches!(
             Pin::new(&mut second).poll(&mut context),
-            Poll::Ready(Err(ModuleError::Unavailable))
+            Poll::Ready(Err(Thrown::Module(ModuleError::Unavailable)))
         ));
         let cancelled = first.number;
         drop((first, second));
