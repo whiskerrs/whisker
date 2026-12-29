@@ -88,7 +88,7 @@ fn app() -> Element {
     let driven = surface.clone();
     on_mount(move || {
         let surface = driven.clone();
-        let _ = spawn_local(async move {
+        spawn_local(async move {
             until("a target", || heard("created 40x20")).await;
             assert!(is_painted());
             until("idle", || FRAMES.get() > 0).await;
