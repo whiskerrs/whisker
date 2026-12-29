@@ -6,8 +6,8 @@
 > annotation or type that is not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
-> `whisker-asset`, `whisker-firebase`, and `whisker-status-bar` still use the
-> API described in
+> `whisker-asset`, `whisker-status-bar`, and Firebase's auth, firestore,
+> messaging, and storage still use the API described in
 > [`module-api-design.md`](module-api-design.md), and every other module in
 > `packages/` uses the contract. The implementation plan, the evidence behind
 > this design, and the open questions are tracked in
