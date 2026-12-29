@@ -1217,9 +1217,9 @@ handler, and Whisker calls `app()`.
 
 ## Platform events
 
-**Some events reach only one place in the app,** such as the iOS push token in
-`AppDelegate`, and may arrive before any Rust object exists. Whisker gives them to
-every class of a module that adopts `AppEvents`.
+**Some events reach only one place in the app,** such as a tap on a notification on
+iOS, and may arrive before any Rust object exists. Whisker gives them to every class
+of a module that adopts `AppEvents`.
 
 `AppEvents` is a Swift protocol of optional methods with the names and arguments of
 the platform. A class writes the ones it needs, without `override`. **Adopting it is
@@ -1247,42 +1247,50 @@ App developers never see it.
 
 ```swift
 // Receives events and keeps state for the life of the process.
-final class PushStore: NSObject, AppEvents {
-    private(set) var token: Data?
-    private var open: [Push] = []
+final class TapStore: NSObject, AppEvents {
+    private var untaken: [String] = []
+    private var open: [Taps] = []
 
-    // UIApplicationDelegate methods are written as they are.
-    func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        self.token = token
-        open.forEach { $0.onTokenChanged() }
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        untaken.append(response.notification.request.identifier)
+        open.forEach { $0.onTap() }
+        completionHandler()
     }
-    func add(_ push: Push) { open.append(push) }
-    func remove(_ push: Push) { open.removeAll { $0 === push } }
+    func take() -> String? { untaken.isEmpty ? nil : untaken.removeFirst() }
+    func add(_ taps: Taps) { open.append(taps) }
+    func remove(_ taps: Taps) { open.removeAll { $0 === taps } }
 }
 
-// The ordinary object paired with Push in Rust.
-final class Push: PushSpec {
-    init(context: ModuleContext) { super.init(); PushStore.shared.add(self); onTokenChanged() }
-    func token() -> String? { PushStore.shared.token?.base64EncodedString() }
-    func close() { PushStore.shared.remove(self) }
+// The ordinary object paired with Taps in Rust.
+final class Taps: TapsSpec {
+    init(context: ModuleContext) { super.init(); TapStore.shared.add(self) }
+    func take() -> String? { TapStore.shared.take() }
+    func close() { TapStore.shared.remove(self) }
 }
 ```
 
 ```rust
-#[whisker::methods(Push)]
-pub trait PushSpec {
+#[whisker::methods(Taps)]
+pub trait TapsSpec {
     fn new() -> Result<Self, ModuleError>;
-    fn token(&self) -> Result<Option<String>, ModuleError>;
+    fn take(&self) -> Result<Option<String>, ModuleError>;
 }
 
 #[whisker::handlers]
-impl Push {
-    fn on_token_changed(&self) {
-        if let Ok(token) = self.token() { self.current.set(token); }
+impl Taps {
+    fn on_tap(&self) {
+        while let Ok(Some(id)) = self.take() { self.latest.set(id); }
     }
 }
 ```
 
+- **`AppEvents` has four methods today:** the two of `UNUserNotificationCenterDelegate`,
+  `prefersStatusBarHidden(_:)`, and `preferredStatusBarStyle(_:)`. A method with
+  another name is never called, and Swift does not report it.
 - A crate can have several such classes. Whisker finds them by the name of their
   Swift module, so a class with an `@objc(Name)` of its own is not found.
 - A class without `NSObject` is a compile error. One without `init()` stops the app
