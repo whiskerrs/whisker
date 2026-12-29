@@ -7,7 +7,7 @@ use serde::ser::{self, Impossible};
 use std::collections::BTreeMap;
 use whisker_firebase_core::{FirebaseError, Timestamp};
 
-/// Serialize a value into stored Firestore data (no [`FieldValue`] sentinels).
+/// Serialize a value into stored Firestore data (no [`FieldValue`](crate::FieldValue) sentinels).
 pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, FirebaseError> {
     to_field_data(value)?
         .into_value()
@@ -599,7 +599,7 @@ impl Serialize for FieldDataRef<'_> {
     }
 }
 
-/// Build document data from heterogeneous values, including [`FieldValue`] sentinels.
+/// Build document data from heterogeneous values, including [`FieldValue`](crate::FieldValue) sentinels.
 ///
 /// ```ignore
 /// doc.update(&data! {
