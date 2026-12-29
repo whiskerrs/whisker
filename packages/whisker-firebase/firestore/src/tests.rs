@@ -1,6 +1,7 @@
 use super::*;
 use crate::batch::WriteOp;
-use crate::ser::{WriteValue, to_fields, to_write_value};
+use crate::native::{DocumentData, DocumentListener, DocumentListenerSpec, FieldData, NativeError};
+use crate::ser::{to_field_data, to_fields};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,8 +65,9 @@ fn structs_round_trip_through_native_values_and_the_wire() {
         Value::String("Admin".into())
     );
 
-    let wire = native::encode_for_test(&WriteValue::from(value.clone())).unwrap();
-    let decoded = native::decode(wire).unwrap();
+    let wire = FieldData::from(value.clone());
+    wire.validate().unwrap();
+    let decoded = wire.into_value().unwrap();
     assert_eq!(decoded, value);
     assert_eq!(from_value::<Profile>(decoded.clone()).unwrap(), profile());
     // `Value` itself survives a trip through serde without losing special types.
@@ -80,11 +82,11 @@ fn field_values_are_write_only_and_validated() {
         "at" => FieldValue::server_timestamp(),
     })
     .unwrap();
-    assert!(matches!(fields["count"], WriteValue::Transform(_)));
+    assert!(matches!(fields["count"], FieldData::IncrementInteger(1)));
     assert!(to_value(&data! { "at" => FieldValue::server_timestamp() }).is_err());
-    assert!(to_write_value(&vec![FieldValue::delete()]).is_err());
-    assert!(to_write_value(&vec![vec![1]]).is_err());
-    assert!(to_write_value(&u64::MAX).is_err());
+    assert!(to_field_data(&vec![FieldValue::delete()]).is_err());
+    assert!(to_field_data(&vec![vec![1]]).is_err());
+    assert!(to_field_data(&u64::MAX).is_err());
     assert!(to_fields(&5).is_err());
 
     let doc = Firestore { _private: () }.doc("users/alice");
@@ -215,4 +217,109 @@ fn snapshots_decode_fields_by_path() {
         snapshot.data::<User>().unwrap().unwrap().address.city,
         "Tokyo"
     );
+}
+
+struct FakeListener {
+    handlers: whisker::Handlers<DocumentListener>,
+}
+
+impl DocumentListenerSpec for FakeListener {
+    fn new(
+        context: whisker::ModuleContext<DocumentListener>,
+        path: &str,
+        include_metadata_changes: bool,
+    ) -> std::result::Result<Self, NativeError> {
+        assert!(path == "users/alice" && !include_metadata_changes);
+        let handlers = context.handlers;
+        Ok(Self { handlers })
+    }
+}
+
+impl FakeListener {
+    fn change(&self, path: &str) {
+        self.handlers.on_change(DocumentData {
+            path: path.into(),
+            fields: Some([("n".into(), FieldData::Integer(1))].into()),
+            from_cache: true,
+            has_pending_writes: false,
+        });
+    }
+}
+
+#[whisker::test]
+async fn a_listener_lasts_as_long_as_its_registration() {
+    use std::{cell::RefCell, rc::Rc};
+    use whisker::test::{set_host, settled};
+
+    let fakes = set_host::<DocumentListener, FakeListener>();
+    let alice = Firestore { _private: () }.doc("users/alice");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let component = whisker::Owner::new(None);
+    let registration = component
+        .with(|| alice.on_snapshot(move |snapshot| log.borrow_mut().push(snapshot)))
+        .unwrap();
+    component.dispose();
+    settled().await;
+    fakes.alive()[0].change("users/alice");
+    let error = whisker::ModuleError::Host {
+        message: "offline".into(),
+    };
+    fakes.alive()[0].handlers.on_error(error.into());
+    settled().await;
+    let first = seen.borrow_mut().remove(0).unwrap();
+    assert_eq!(first.get::<i64>("n").unwrap(), Some(1));
+    assert!(first.metadata().from_cache && first.reference() == &alice);
+    assert_eq!(seen.borrow()[0].as_ref().unwrap_err().code, "bridge-error");
+    drop(registration);
+    assert!(fakes.alive().is_empty());
+}
+
+#[whisker::test]
+async fn a_callback_can_remove_its_own_listener() {
+    use std::{cell::RefCell, rc::Rc};
+    use whisker::test::{set_host, settled};
+
+    let fakes = set_host::<DocumentListener, FakeListener>();
+    let alice = Firestore { _private: () }.doc("users/alice");
+    let kept = Rc::new(RefCell::new(None));
+    let calls = Rc::new(RefCell::new(0));
+    let (own, count) = (kept.clone(), calls.clone());
+    let registration = alice.on_snapshot(move |_| {
+        *count.borrow_mut() += 1;
+        drop(own.borrow_mut().take());
+    });
+    *kept.borrow_mut() = Some(registration.unwrap());
+    let fake = fakes.alive().remove(0);
+    fake.change("users/alice");
+    fake.change("users/alice");
+    settled().await;
+    assert_eq!(*calls.borrow(), 1);
+    assert!(fakes.alive().is_empty());
+}
+
+#[whisker::test]
+async fn no_host_and_other_threads_are_errors() {
+    let alice = || Firestore { _private: () }.doc("users/alice");
+    let code = |error: FirebaseError| error.code;
+    let listen = move || alice().on_snapshot(|_| {}).map(drop).unwrap_err();
+    assert_eq!(code(listen()), "unsupported-platform");
+    assert_eq!(
+        code(alice().get().await.unwrap_err()),
+        "unsupported-platform"
+    );
+    let elsewhere = std::thread::spawn(listen).join().unwrap();
+    assert_eq!(code(elsewhere), "unsupported-platform");
+}
+
+#[test]
+fn what_the_sdks_would_stop_the_app_for_is_an_error() {
+    let users = Firestore { _private: () }.collection("users");
+    let point = Value::GeoPoint(GeoPoint::new(91.0, 0.0));
+    let nested = Value::Map([("at".into(), point)].into());
+    let filter = users.where_field("home", FilterOp::Equal, nested);
+    assert!(native::listen_query(&filter, Default::default(), |_| {}).is_err());
+    let field = data! { "__reserved__" => 1 };
+    let write = WriteOp::set(&users.doc("a"), &field, SetOptions::merge()).unwrap();
+    assert!(write.validate().is_err());
 }

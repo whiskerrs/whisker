@@ -4,6 +4,7 @@
 //! `{id, value}` or `{id, error}`. One module subscription per runtime fans events out
 //! to callbacks by listener id; native code keeps an `id → SDK registration` table.
 use crate::{Result, unwrap_response};
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -113,6 +114,15 @@ pub fn listen_event(
     })
 }
 
+/// A registration that stops when it drops `listener`, such as a [`Shared`](whisker::Shared).
+pub fn registration(listener: impl Any) -> ListenerRegistration {
+    ListenerRegistration {
+        _inner: Registration::Object {
+            _listener: Box::new(listener),
+        },
+    }
+}
+
 /// Expose a listener as a reactive signal owned by the current component.
 /// The listener is removed when that owner is disposed.
 ///
@@ -150,6 +160,9 @@ enum Registration {
     },
     Event {
         _subscription: ModuleSubscription,
+    },
+    Object {
+        _listener: Box<dyn Any>,
     },
 }
 

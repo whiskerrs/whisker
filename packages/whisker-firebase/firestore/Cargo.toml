@@ -11,16 +11,19 @@ keywords.workspace = true
 categories.workspace = true
 description = "Cloud Firestore for Whisker"
 readme = "../../../README.md"
-include = ["Cargo.toml", "src/**", "Package.swift", "build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
+include = ["Cargo.toml", "src/**", "android/build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.firebasefirestore" }
+ios = { manifest = "ios/Package.swift" }
 
 [dependencies]
 whisker = { path = "../../../crates/whisker", version = "0.19.6" }
 whisker-firebase-core = { path = "../core", version = "0.1.8" }
 serde = { workspace = true }
+
+[dev-dependencies]
+whisker = { path = "../../../crates/whisker", features = ["test-util"] }

@@ -1,75 +1,29 @@
 //! `Serialize` → Firestore write values, mirroring `serde_json::to_value`.
-use crate::value::{BYTES, FIELD_VALUE, GEO_POINT, REFERENCE, TIMESTAMP, Transform};
-use crate::{FieldValue, GeoPoint, Map, Value};
+use crate::native::FieldData;
+use crate::value::{BYTES, FIELD_VALUE, GEO_POINT, REFERENCE, TIMESTAMP, serialize_pair};
+use crate::{GeoPoint, Value};
 use serde::Serialize;
 use serde::ser::{self, Impossible};
 use std::collections::BTreeMap;
 use whisker_firebase_core::{FirebaseError, Timestamp};
 
-/// A value on its way to Firestore: stored data plus write-only transforms.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum WriteValue {
-    Null,
-    Bool(bool),
-    Integer(i64),
-    Double(f64),
-    String(String),
-    Bytes(Vec<u8>),
-    Timestamp(Timestamp),
-    GeoPoint(GeoPoint),
-    Reference(String),
-    Array(Vec<WriteValue>),
-    Map(BTreeMap<String, WriteValue>),
-    Transform(Transform),
-}
-
-impl WriteValue {
-    /// Stored data only; `None` if a transform is present.
-    pub(crate) fn into_value(self) -> Option<Value> {
-        Some(match self {
-            WriteValue::Null => Value::Null,
-            WriteValue::Bool(v) => Value::Bool(v),
-            WriteValue::Integer(v) => Value::Integer(v),
-            WriteValue::Double(v) => Value::Double(v),
-            WriteValue::String(v) => Value::String(v),
-            WriteValue::Bytes(v) => Value::Bytes(v.into()),
-            WriteValue::Timestamp(v) => Value::Timestamp(v),
-            WriteValue::GeoPoint(v) => Value::GeoPoint(v),
-            WriteValue::Reference(v) => Value::Reference(crate::DocumentReference::new(v)),
-            WriteValue::Array(v) => Value::Array(
-                v.into_iter()
-                    .map(WriteValue::into_value)
-                    .collect::<Option<_>>()?,
-            ),
-            WriteValue::Map(v) => Value::Map(
-                v.into_iter()
-                    .map(|(k, v)| Some((k, v.into_value()?)))
-                    .collect::<Option<Map>>()?,
-            ),
-            WriteValue::Transform(_) => return None,
-        })
-    }
-}
-
 /// Serialize a value into stored Firestore data (no [`FieldValue`] sentinels).
 pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, FirebaseError> {
-    to_write_value(value)?
+    to_field_data(value)?
         .into_value()
         .ok_or_else(|| invalid("FieldValue sentinels are only valid in writes"))
 }
 
-pub(crate) fn to_write_value<T: Serialize + ?Sized>(
-    value: &T,
-) -> Result<WriteValue, FirebaseError> {
+pub(crate) fn to_field_data<T: Serialize + ?Sized>(value: &T) -> Result<FieldData, FirebaseError> {
     value.serialize(ValueSerializer).map_err(|e| invalid(&e.0))
 }
 
 /// Serialize document data: the top level must be a map (a struct, map, or `data!`).
 pub(crate) fn to_fields<T: Serialize + ?Sized>(
     value: &T,
-) -> Result<BTreeMap<String, WriteValue>, FirebaseError> {
-    match to_write_value(value)? {
-        WriteValue::Map(fields) => Ok(fields),
+) -> Result<BTreeMap<String, FieldData>, FirebaseError> {
+    match to_field_data(value)? {
+        FieldData::Map(fields) => Ok(fields),
         _ => Err(invalid(
             "document data must serialize to a map (e.g. a struct)",
         )),
@@ -100,7 +54,7 @@ fn err<T>(message: impl Into<String>) -> Result<T, Error> {
 struct ValueSerializer;
 
 impl ser::Serializer for ValueSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     type SerializeSeq = SeqSerializer;
     type SerializeTuple = SeqSerializer;
@@ -110,89 +64,89 @@ impl ser::Serializer for ValueSerializer {
     type SerializeStruct = MapSerializer;
     type SerializeStructVariant = VariantSerializer<MapSerializer>;
 
-    fn serialize_bool(self, v: bool) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Bool(v))
+    fn serialize_bool(self, v: bool) -> Result<FieldData, Error> {
+        Ok(FieldData::Bool(v))
     }
-    fn serialize_i8(self, v: i8) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_i8(self, v: i8) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_i16(self, v: i16) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_i16(self, v: i16) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_i32(self, v: i32) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_i32(self, v: i32) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_i64(self, v: i64) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v))
+    fn serialize_i64(self, v: i64) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v))
     }
-    fn serialize_i128(self, v: i128) -> Result<WriteValue, Error> {
+    fn serialize_i128(self, v: i128) -> Result<FieldData, Error> {
         i64::try_from(v)
-            .map(WriteValue::Integer)
+            .map(FieldData::Integer)
             .or_else(|_| err("integer exceeds Firestore's signed 64-bit range"))
     }
-    fn serialize_u8(self, v: u8) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_u8(self, v: u8) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_u16(self, v: u16) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_u16(self, v: u16) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_u32(self, v: u32) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Integer(v.into()))
+    fn serialize_u32(self, v: u32) -> Result<FieldData, Error> {
+        Ok(FieldData::Integer(v.into()))
     }
-    fn serialize_u64(self, v: u64) -> Result<WriteValue, Error> {
+    fn serialize_u64(self, v: u64) -> Result<FieldData, Error> {
         i64::try_from(v)
-            .map(WriteValue::Integer)
+            .map(FieldData::Integer)
             .or_else(|_| err("integer exceeds Firestore's signed 64-bit range"))
     }
-    fn serialize_u128(self, v: u128) -> Result<WriteValue, Error> {
+    fn serialize_u128(self, v: u128) -> Result<FieldData, Error> {
         i64::try_from(v)
-            .map(WriteValue::Integer)
+            .map(FieldData::Integer)
             .or_else(|_| err("integer exceeds Firestore's signed 64-bit range"))
     }
-    fn serialize_f32(self, v: f32) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Double(v.into()))
+    fn serialize_f32(self, v: f32) -> Result<FieldData, Error> {
+        Ok(FieldData::Double(v.into()))
     }
-    fn serialize_f64(self, v: f64) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Double(v))
+    fn serialize_f64(self, v: f64) -> Result<FieldData, Error> {
+        Ok(FieldData::Double(v))
     }
-    fn serialize_char(self, v: char) -> Result<WriteValue, Error> {
-        Ok(WriteValue::String(v.into()))
+    fn serialize_char(self, v: char) -> Result<FieldData, Error> {
+        Ok(FieldData::String(v.into()))
     }
-    fn serialize_str(self, v: &str) -> Result<WriteValue, Error> {
-        Ok(WriteValue::String(v.into()))
+    fn serialize_str(self, v: &str) -> Result<FieldData, Error> {
+        Ok(FieldData::String(v.into()))
     }
-    fn serialize_bytes(self, v: &[u8]) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Bytes(v.into()))
+    fn serialize_bytes(self, v: &[u8]) -> Result<FieldData, Error> {
+        Ok(FieldData::Bytes(v.into()))
     }
-    fn serialize_none(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Null)
+    fn serialize_none(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Null)
     }
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<WriteValue, Error> {
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<FieldData, Error> {
         value.serialize(self)
     }
-    fn serialize_unit(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Null)
+    fn serialize_unit(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Null)
     }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Null)
+    fn serialize_unit_struct(self, _: &'static str) -> Result<FieldData, Error> {
+        Ok(FieldData::Null)
     }
     fn serialize_unit_variant(
         self,
         _: &'static str,
         _: u32,
         variant: &'static str,
-    ) -> Result<WriteValue, Error> {
-        Ok(WriteValue::String(variant.into()))
+    ) -> Result<FieldData, Error> {
+        Ok(FieldData::String(variant.into()))
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
         name: &'static str,
         value: &T,
-    ) -> Result<WriteValue, Error> {
+    ) -> Result<FieldData, Error> {
         let inner = value.serialize(ValueSerializer)?;
-        let pair = |inner: WriteValue| match inner {
-            WriteValue::Array(mut items) if items.len() == 2 => {
+        let pair = |inner: FieldData| match inner {
+            FieldData::Array(mut items) if items.len() == 2 => {
                 let second = items.pop().unwrap();
                 Ok((items.pop().unwrap(), second))
             }
@@ -200,51 +154,47 @@ impl ser::Serializer for ValueSerializer {
         };
         Ok(match name {
             TIMESTAMP => match pair(inner)? {
-                (WriteValue::Integer(s), WriteValue::Integer(n)) => WriteValue::Timestamp(
-                    Timestamp::new(
-                        s,
-                        u32::try_from(n).map_err(|_| Error("invalid timestamp".into()))?,
-                    )
-                    .map_err(|e| Error(e.message))?,
-                ),
+                (FieldData::Integer(s), FieldData::Integer(n)) => {
+                    let n = u32::try_from(n).map_err(|_| Error("invalid timestamp".into()))?;
+                    Timestamp::new(s, n).map_err(|e| Error(e.message))?.into()
+                }
                 _ => return err("malformed timestamp"),
             },
             GEO_POINT => match pair(inner)? {
-                (WriteValue::Double(latitude), WriteValue::Double(longitude)) => {
+                (FieldData::Double(latitude), FieldData::Double(longitude)) => {
                     let point = GeoPoint::new(latitude, longitude);
                     if !point.is_valid() {
                         return err("latitude must be within ±90 and longitude within ±180");
                     }
-                    WriteValue::GeoPoint(point)
+                    point.into()
                 }
                 _ => return err("malformed geographic point"),
             },
             REFERENCE => match inner {
-                WriteValue::String(path) => {
+                FieldData::String(path) => {
                     crate::reference::validate_document_path(&path)
                         .map_err(|e| Error(e.message))?;
-                    WriteValue::Reference(path)
+                    FieldData::Reference(path)
                 }
                 _ => return err("malformed document reference"),
             },
             BYTES => inner,
             FIELD_VALUE => match pair(inner)? {
-                (WriteValue::String(kind), operand) => {
-                    let operand = operand
-                        .into_value()
-                        .ok_or_else(|| Error("FieldValue sentinels cannot be nested".into()))?;
-                    let arrays = |operand: Value| match operand {
-                        Value::Array(values) => Ok(values),
-                        _ => err("malformed array transform"),
-                    };
-                    WriteValue::Transform(match kind.as_str() {
-                        "server_timestamp" => Transform::ServerTimestamp,
-                        "delete" => Transform::Delete,
-                        "increment" => Transform::Increment(operand),
-                        "array_union" => Transform::ArrayUnion(arrays(operand)?),
-                        "array_remove" => Transform::ArrayRemove(arrays(operand)?),
-                        _ => return err("unknown FieldValue"),
-                    })
+                (FieldData::String(kind), operand) => {
+                    if operand.contains_transform() {
+                        return err("FieldValue sentinels cannot be nested");
+                    }
+                    match (kind.as_str(), operand) {
+                        ("server_timestamp", _) => FieldData::ServerTimestamp,
+                        ("delete", _) => FieldData::Delete,
+                        ("increment", FieldData::Integer(by)) => FieldData::IncrementInteger(by),
+                        ("increment", FieldData::Double(by)) => FieldData::IncrementDouble(by),
+                        ("array_union", FieldData::Array(values)) => FieldData::ArrayUnion(values),
+                        ("array_remove", FieldData::Array(values)) => {
+                            FieldData::ArrayRemove(values)
+                        }
+                        _ => return err("malformed FieldValue"),
+                    }
                 }
                 _ => return err("malformed FieldValue"),
             },
@@ -258,8 +208,8 @@ impl ser::Serializer for ValueSerializer {
         _: u32,
         variant: &'static str,
         value: &T,
-    ) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Map(BTreeMap::from([(
+    ) -> Result<FieldData, Error> {
+        Ok(FieldData::Map(BTreeMap::from([(
             variant.into(),
             value.serialize(ValueSerializer)?,
         )])))
@@ -300,66 +250,66 @@ impl ser::Serializer for ValueSerializer {
     }
 }
 
-pub(crate) struct SeqSerializer(Vec<WriteValue>);
+pub(crate) struct SeqSerializer(Vec<FieldData>);
 
 impl SeqSerializer {
-    fn finish(self) -> Result<WriteValue, Error> {
+    fn finish(self) -> Result<FieldData, Error> {
         for value in &self.0 {
             match value {
-                WriteValue::Array(_) => {
+                FieldData::Array(_) => {
                     return err("Firestore arrays cannot directly contain arrays");
                 }
-                WriteValue::Transform(_) => {
+                value if value.is_transform() => {
                     return err("FieldValue sentinels are not allowed inside arrays");
                 }
                 _ => {}
             }
         }
-        Ok(WriteValue::Array(self.0))
+        Ok(FieldData::Array(self.0))
     }
 }
 
 impl ser::SerializeSeq for SeqSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         self.0.push(value.serialize(ValueSerializer)?);
         Ok(())
     }
-    fn end(self) -> Result<WriteValue, Error> {
+    fn end(self) -> Result<FieldData, Error> {
         self.finish()
     }
 }
 impl ser::SerializeTuple for SeqSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         ser::SerializeSeq::serialize_element(self, value)
     }
-    fn end(self) -> Result<WriteValue, Error> {
+    fn end(self) -> Result<FieldData, Error> {
         // Tuples also carry the special types' parts; nesting is validated by the caller.
-        Ok(WriteValue::Array(self.0))
+        Ok(FieldData::Array(self.0))
     }
 }
 impl ser::SerializeTupleStruct for SeqSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         ser::SerializeSeq::serialize_element(self, value)
     }
-    fn end(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Array(self.0))
+    fn end(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Array(self.0))
     }
 }
 
 #[derive(Default)]
 pub(crate) struct MapSerializer {
-    fields: BTreeMap<String, WriteValue>,
+    fields: BTreeMap<String, FieldData>,
     key: Option<String>,
 }
 
 impl ser::SerializeMap for MapSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
         self.key = Some(key.serialize(KeySerializer)?);
@@ -373,12 +323,12 @@ impl ser::SerializeMap for MapSerializer {
         self.fields.insert(key, value.serialize(ValueSerializer)?);
         Ok(())
     }
-    fn end(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Map(self.fields))
+    fn end(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Map(self.fields))
     }
 }
 impl ser::SerializeStruct for MapSerializer {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
@@ -389,28 +339,28 @@ impl ser::SerializeStruct for MapSerializer {
             .insert(key.into(), value.serialize(ValueSerializer)?);
         Ok(())
     }
-    fn end(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Map(self.fields))
+    fn end(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Map(self.fields))
     }
 }
 
 pub(crate) struct VariantSerializer<S>(&'static str, S);
 
 impl ser::SerializeTupleVariant for VariantSerializer<SeqSerializer> {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         ser::SerializeSeq::serialize_element(&mut self.1, value)
     }
-    fn end(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Map(BTreeMap::from([(
+    fn end(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Map(BTreeMap::from([(
             self.0.into(),
             self.1.finish()?,
         )])))
     }
 }
 impl ser::SerializeStructVariant for VariantSerializer<MapSerializer> {
-    type Ok = WriteValue;
+    type Ok = FieldData;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
@@ -419,10 +369,10 @@ impl ser::SerializeStructVariant for VariantSerializer<MapSerializer> {
     ) -> Result<(), Error> {
         ser::SerializeStruct::serialize_field(&mut self.1, key, value)
     }
-    fn end(self) -> Result<WriteValue, Error> {
-        Ok(WriteValue::Map(BTreeMap::from([(
+    fn end(self) -> Result<FieldData, Error> {
+        Ok(FieldData::Map(BTreeMap::from([(
             self.0.into(),
-            WriteValue::Map(self.1.fields),
+            FieldData::Map(self.1.fields),
         )])))
     }
 }
@@ -553,7 +503,7 @@ fn key_error<T>() -> Result<T, Error> {
 /// when the data is written.
 #[derive(Debug, Clone, Default)]
 pub struct Fields {
-    fields: BTreeMap<String, WriteValue>,
+    fields: BTreeMap<String, FieldData>,
     error: Option<String>,
 }
 
@@ -588,33 +538,63 @@ impl Serialize for Fields {
         }
         let mut map = serializer.serialize_map(Some(self.fields.len()))?;
         for (key, value) in &self.fields {
-            map.serialize_entry(key, &WriteValueRef(value))?;
+            map.serialize_entry(key, &FieldDataRef(value))?;
         }
         map.end()
     }
 }
 
-/// Re-serializes an already converted value (used by [`Fields`]).
-struct WriteValueRef<'a>(&'a WriteValue);
-impl Serialize for WriteValueRef<'_> {
+/// Re-serializes an already converted value.
+pub(crate) struct FieldDataRef<'a>(pub &'a FieldData);
+
+impl<'a> FieldDataRef<'a> {
+    fn all(values: &'a [FieldData]) -> Vec<Self> {
+        values.iter().map(FieldDataRef).collect()
+    }
+}
+
+fn transform<S: ser::Serializer>(
+    serializer: S,
+    kind: &str,
+    operand: impl Serialize,
+) -> Result<S::Ok, S::Error> {
+    serialize_pair(serializer, FIELD_VALUE, kind, operand)
+}
+
+impl Serialize for FieldDataRef<'_> {
     fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
-            WriteValue::Null => serializer.serialize_unit(),
-            WriteValue::Bool(v) => serializer.serialize_bool(*v),
-            WriteValue::Integer(v) => serializer.serialize_i64(*v),
-            WriteValue::Double(v) => serializer.serialize_f64(*v),
-            WriteValue::String(v) => serializer.serialize_str(v),
-            WriteValue::Bytes(v) => crate::Bytes(v.clone()).serialize(serializer),
-            WriteValue::Timestamp(v) => v.serialize(serializer),
-            WriteValue::GeoPoint(v) => v.serialize(serializer),
-            WriteValue::Reference(v) => {
+            FieldData::Null => serializer.serialize_unit(),
+            FieldData::Bool(v) => serializer.serialize_bool(*v),
+            FieldData::Integer(v) => serializer.serialize_i64(*v),
+            FieldData::Double(v) => serializer.serialize_f64(*v),
+            FieldData::String(v) => serializer.serialize_str(v),
+            FieldData::Bytes(v) => crate::Bytes(v.clone()).serialize(serializer),
+            FieldData::Timestamp {
+                seconds,
+                nanoseconds,
+            } => Timestamp::new(*seconds, *nanoseconds as u32)
+                .map_err(ser::Error::custom)?
+                .serialize(serializer),
+            FieldData::GeoPoint {
+                latitude,
+                longitude,
+            } => GeoPoint::new(*latitude, *longitude).serialize(serializer),
+            FieldData::Reference(v) => {
                 crate::DocumentReference::new(v.clone()).serialize(serializer)
             }
-            WriteValue::Array(v) => serializer.collect_seq(v.iter().map(WriteValueRef)),
-            WriteValue::Map(v) => {
-                serializer.collect_map(v.iter().map(|(k, v)| (k, WriteValueRef(v))))
+            FieldData::Array(v) => serializer.collect_seq(v.iter().map(FieldDataRef)),
+            FieldData::Map(v) => {
+                serializer.collect_map(v.iter().map(|(k, v)| (k, FieldDataRef(v))))
             }
-            WriteValue::Transform(v) => FieldValue(v.clone()).serialize(serializer),
+            FieldData::ServerTimestamp => transform(serializer, "server_timestamp", ()),
+            FieldData::Delete => transform(serializer, "delete", ()),
+            FieldData::IncrementInteger(by) => transform(serializer, "increment", by),
+            FieldData::IncrementDouble(by) => transform(serializer, "increment", by),
+            FieldData::ArrayUnion(v) => transform(serializer, "array_union", FieldDataRef::all(v)),
+            FieldData::ArrayRemove(v) => {
+                transform(serializer, "array_remove", FieldDataRef::all(v))
+            }
         }
     }
 }
