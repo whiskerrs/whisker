@@ -47,7 +47,8 @@ final class FirestoreClient: FirestoreClientSpec {
 final class DocumentListener: DocumentListenerSpec {
     private var registration: ListenerRegistration?
 
-    init(context: ModuleContext, _ path: String, _ includeMetadataChanges: Bool) {
+    init(context: ModuleContext, path: String, includeMetadataChanges: Bool) {
+        super.init()
         let database = Database.use()
         registration = database.document(path)
             .addSnapshotListener(includeMetadataChanges: includeMetadataChanges) { [weak self] in
@@ -66,9 +67,11 @@ final class DocumentListener: DocumentListenerSpec {
 final class QueryListener: QueryListenerSpec {
     private var registration: ListenerRegistration?
 
-    init(context: ModuleContext, _ query: QuerySpec, _ includeMetadataChanges: Bool) throws {
+    init(context: ModuleContext, query: QuerySpec, includeMetadataChanges: Bool) throws {
         let database = Database.use()
-        registration = try query.build(database)
+        let query = try query.build(database)
+        super.init()
+        registration = query
             .addSnapshotListener(includeMetadataChanges: includeMetadataChanges) { [weak self] in
                 self?.deliver($0, $1, database)
             }

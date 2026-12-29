@@ -6,11 +6,10 @@
 > annotation or type that is not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
-> `whisker-asset`, `whisker-status-bar`, and Firebase's auth, firestore,
-> messaging, and storage still use the API described in
-> [`module-api-design.md`](module-api-design.md), and every other module in
-> `packages/` uses the contract. The implementation plan, the evidence behind
-> this design, and the open questions are tracked in
+> `whisker-asset`, `whisker-status-bar`, and Firebase's auth and messaging still
+> use the API described in [`module-api-design.md`](module-api-design.md), and
+> every other module in `packages/` uses the contract. The implementation plan,
+> the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before
 > it lands.
@@ -1024,6 +1023,8 @@ async fn shows_the_position() {
 - **`&[u8]` in a synchronous call is borrowed for that call only.** Whoever keeps
   it copies it. `propsApplied` is another call.
 - **A prop of type `&[u8]` takes a `Vec<u8>`** or a signal of one in `render!`.
+- **A Kotlin data class with a `ByteArray` compares it by identity,** as Kotlin
+  does. Compare the contents with `contentEquals`.
 - **Large data is copied as `Vec<u8>`.** If the copy ever matters, the answer is a
   type that wraps platform memory, not an attribute.
 - **`#[whisker::data]` derives nothing.** The author writes `#[derive(…)]` as in
@@ -1031,6 +1032,8 @@ async fn shows_the_position() {
   also needs `Default`.
 - **An `enum` with values describes data without a known shape,** such as a Firestore
   document. There is no built-in type for it.
+- **Data can contain itself in a `Vec` or a `BTreeMap`,** and only directly: `Value`
+  can have a `Vec<Value>`, but two types cannot contain each other.
 - **The value of a case like `Text(String)` is named `value`** in Kotlin and
   TypeScript: `Param.Text("a").value`, `{ type: "text", value: "a" }`. A case takes one
   value without a name, or several with names.
