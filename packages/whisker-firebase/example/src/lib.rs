@@ -574,6 +574,21 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
     )?;
     ensure(taken.code == "email-already-in-use", "duplicate account")?;
 
+    step("auth account changes");
+    let current = AuthCredential::email(&email, "password123");
+    let confirmed = again.user.reauthenticate_with_credential(&current).await?;
+    ensure(confirmed.user.uid == user.uid, "reauthentication")?;
+    again.user.update_password("password456").await?;
+    let old = again.user.reauthenticate_with_credential(&current).await;
+    failure(old, "old password")?;
+    again.user.send_email_verification().await?;
+    let moved = format!("moved-{email}");
+    again.user.verify_before_update_email(&moved).await?;
+    auth.send_password_reset_email(&email).await?;
+    let cleared = ProfileUpdate::new().display_name(None);
+    let cleared = again.user.update_profile(&cleared).await?;
+    ensure(cleared.display_name.is_none(), "cleared display name")?;
+
     step("auth phone number");
     auth.set_app_verification_disabled_for_testing(true)?;
     let phone = &format!("+1650{:07}", millis % 10_000_000);
@@ -632,6 +647,14 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
         )?;
         signed_in.user.delete().await?;
     }
+    let uid = format!("custom-{PLATFORM}-{millis}");
+    let custom = auth
+        .sign_in_with_custom_token(&format!(r#"{{"uid":"{uid}"}}"#))
+        .await?;
+    ensure(custom.user.uid == uid, "custom token")?;
+    let other = failure(user.reload().await, "another user")?;
+    ensure(other.code == "user-mismatch", "another user")?;
+    custom.user.delete().await?;
     registration.remove();
     Ok(())
 }
