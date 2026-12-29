@@ -13,14 +13,19 @@ public interface WhiskerEventSource {
     public fun installWhiskerEventSink(sink: ((String, WhiskerValue) -> Unit)?)
 }
 
+/** A module View whose frame a [WhiskerFrameHost] runs. */
+public interface WhiskerFrameClient {
+    public fun runWhiskerFrame(frameTimeNanos: Long)
+}
+
 /** Implemented by the View that owns a Whisker runtime; runs requested View frames before its tick. */
 public interface WhiskerFrameHost {
-    public fun requestViewFrame(view: WhiskerUI<*>)
+    public fun requestViewFrame(view: WhiskerFrameClient)
 }
 
 /** Lightweight native-element base class with no renderer SDK dependency. */
 public abstract class WhiskerUI<V : View>(context: Context) :
-    WhiskerContainerView(context), WhiskerEventSource {
+    WhiskerContainerView(context), WhiskerEventSource, WhiskerFrameClient {
     private val nativeView: V = createView(context)
     private var eventSink: ((String, WhiskerValue) -> Unit)? = null
     private var frameRequested = false
@@ -62,7 +67,7 @@ public abstract class WhiskerUI<V : View>(context: Context) :
     public open fun onFrame(frameTimeNanos: Long) {}
 
     /** Called by [WhiskerFrameHost] when the requested frame runs. */
-    public fun runWhiskerFrame(frameTimeNanos: Long) {
+    final override fun runWhiskerFrame(frameTimeNanos: Long) {
         if (!frameRequested || !isAttachedToWindow) return
         frameRequested = false
         onFrame(frameTimeNanos)

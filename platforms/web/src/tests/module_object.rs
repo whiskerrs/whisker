@@ -20,6 +20,7 @@ async fn load() {
     let script = format!(
         "{RUNTIME}
         const events = [];
+        let given;
         class Player extends ModuleObject {{
           onStep(step) {{
             notify(this, 0, (writer) => {{
@@ -32,6 +33,7 @@ async fn load() {
           onAsk(step) {{
             return ask(this, 1, (writer) => writer.i64(step), (reader) => reader.text());
           }}
+          onSurface(canvas) {{ askWithSurface(this, 2, (writer) => writer.i32(7), canvas); }}
           close() {{ events.push(`closed ${{this.onAsk(1n)}}`); }}
         }}
         class Clip extends ModuleView {{
@@ -44,7 +46,11 @@ async fn load() {
           propsApplied() {{ events.push(`applied ${{this.view.offsetWidth}}`); }}
           close() {{ events.push(`close ${{this.view.isConnected}}`); }}
         }}
-        registerView('web:Clip', 1n, () => new Clip(), (target, member, call) => {{
+        const create = (context) => {{
+          given = context;
+          return new Clip();
+        }};
+        registerView('web:Clip', 1n, create, (target, member, call) => {{
           if (member === 1) events.push(`src ${{call.text(1)}}`);
           else if (member === 3) events.push(`seek ${{call.f64(1)}} ${{call.bool(2)}}`);
           else if (member === 4) events.push(JSON.stringify(call.packed(1, (reader) => [...reader.map(() => [
@@ -88,6 +94,19 @@ async fn load() {
               const long = player.onAsk(2n ** 26n);
               return `${{player.onAsk(3n)}} ${{long.length}}`;
             }}
+            case 17: {{
+              const canvas = document.createElement('canvas');
+              canvas.id = 'surface';
+              call.object().onSurface(canvas);
+              return;
+            }}
+            case 18:
+              given.requestFrame((time) => {{
+                events.push(`frame ${{time > 0 && time < 1000}}`);
+                given.requestFrame(() => events.push('again'));
+              }});
+              given.requestFrame(() => events.push('second'));
+              return;
             case 16: new Player().onAsk(1n); return;
             case 11: return call.i32(1) + call.f64(2);
             case 12: return call.i64(1) * 2n;
@@ -141,6 +160,19 @@ async fn later() {
             .unwrap();
     });
     JsFuture::from(later).await.unwrap();
+}
+
+/// Waits for a few frames of the browser.
+async fn frames() {
+    for _ in 0..4 {
+        let next = js_sys::Promise::new(&mut |resolve, _| {
+            web_sys::window()
+                .unwrap()
+                .request_animation_frame(&resolve)
+                .unwrap();
+        });
+        JsFuture::from(next).await.unwrap();
+    }
 }
 
 #[wasm_bindgen_test]
@@ -245,6 +277,16 @@ impl module_object::Handled for Player {
         answer: &mut Vec<u8>,
     ) -> bool {
         use module_object::Field;
+        if handler == 2 {
+            let whisker::SurfaceHandle::WebCanvas(canvas) = reader.surface().handle().clone()
+            else {
+                panic!("the platform is the Web");
+            };
+            let canvas: web_sys::HtmlCanvasElement = canvas.unchecked_into();
+            assert_eq!((canvas.id().as_str(), i32::read(reader)), ("surface", 7));
+            STEPS.with_borrow_mut(|steps| steps.push((2, 0, 0.0, 0.0)));
+            return true;
+        }
         if handler == 1 {
             "x".repeat(i64::read(reader) as usize).write(answer);
             return true;
@@ -308,6 +350,8 @@ async fn handlers_reach_the_object_that_called_them() {
         assert_eq!(doubled.unwrap().integer, -1 << 41);
         let asked = class.call(15, &[object]).unwrap().text;
         assert_eq!(asked.as_deref(), Some("xxx 67108864"));
+        class.call(17, &[object]).unwrap();
+        assert_eq!(STEPS.with_borrow_mut(Vec::pop).unwrap().0, 2);
         let error = class.call(16, &[]).unwrap_err().to_string();
         assert!(error.contains("a constructor cannot call"), "{error}");
         let events = || class.call(8, &[]).unwrap().text.unwrap();
@@ -494,6 +538,11 @@ async fn views_receive_every_prop_before_the_operations() {
         r#"[["é",[-3,null,"-1",1.5,true]]],[],bytes 255,7 0,a method that borrows bytes cannot call a handler with an answer"#
     );
 
+    echo.call(18, &[]).unwrap();
+    assert_eq!(events(), "");
+    frames().await;
+    assert_eq!(events(), "frame true,second,again");
+
     let [first, second, third] = [1, 2, 3].map(|call| WhiskerValue::Int((1 << 32) + call));
     present(
         FrameMode::Delta,
@@ -510,9 +559,10 @@ async fn views_receive_every_prop_before_the_operations() {
     present(FrameMode::Delta, vec![run(2, first)]);
     later().await;
     assert_eq!(events(), "aborted");
+    echo.call(18, &[]).unwrap();
     present(FrameMode::Delta, vec![Operation::DeleteNode { node }]);
-    assert_eq!(events(), "");
-    later().await;
+    echo.call(18, &[]).unwrap();
+    frames().await;
     assert_eq!(events(), "aborted,close false");
     present(FrameMode::Snapshot, create());
     events();

@@ -14,29 +14,34 @@ readme = "../../README.md"
 
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/**/*.rs",
-    "android/**/*.kt",
-    "ios/**/*.swift",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "apple/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "windows/**/*.cpp",
-    "README.md",
 ]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-macos = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
-linux = { manifest = "linux/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.surface" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+linux = { module = "linux", feature = "gtk" }
 windows = { sources = "windows" }
+
+[features]
+gtk = ["dep:whisker-linux"]
 
 [dependencies]
 whisker = { path = "../../crates/whisker", version = "0.19.6" }
-serde = { workspace = true, features = ["derive"] }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+whisker-linux = { path = "../../platforms/linux", version = "0.19.6", optional = true }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

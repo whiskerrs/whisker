@@ -586,6 +586,40 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
 
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask_with_surface(
+            object: i64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            surface: *mut ::std::ffi::c_void,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module_with_surface(
+                    object, handler, arguments, count, surface,
+                )
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask_named(
+            object: i64,
+            handler: *const u8,
+            handler_len: usize,
+            arguments: *const ::whisker::__driver_abi::WhiskerValueRaw,
+            surface: *mut ::std::ffi::c_void,
+            result: ::whisker::__driver_abi::ModuleResultCallback,
+            result_data: *mut ::std::ffi::c_void,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module_named(
+                    object, handler, handler_len, arguments, surface, result, result_data,
+                )
+            }
+        }
+
         // Anchor symbol the vendored subsecond fork uses to compute
         // the ASLR slide between this dylib's static layout and its
         // runtime load address. Both the host dylib and every patch

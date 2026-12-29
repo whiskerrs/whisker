@@ -6,6 +6,8 @@ import WhiskerModule
 public final class WhiskerView: NSView, WhiskerFrameHost {
     private var displayLink: CADisplayLink?
     private var viewFrames: [WhiskerFrameClient] = []
+    // Keeps its memory between the frames.
+    private var spareViewFrames: [WhiskerFrameClient] = []
     private var runningViewFrames = false
     private var hostToken: UnsafeMutableRawPointer?
     private var runtimeHandle: UnsafeMutableRawPointer?
@@ -190,7 +192,8 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             { whisker_module_set_resolver($0) },
             finish: whisker_module_finish,
             notify: whisker_module_notify,
-            ask: whisker_module_ask)
+            ask: whisker_module_ask,
+            askWithSurface: whisker_module_ask_with_surface)
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(backingScale),
             IOSHostCapabilities.current.rawValue,
@@ -423,11 +426,14 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     private func runViewFrames(_ timestamp: CFTimeInterval) {
         guard !viewFrames.isEmpty else { return }
-        let due = viewFrames
-        viewFrames = []
+        var due = spareViewFrames
+        spareViewFrames = []
+        swap(&due, &viewFrames)
         runningViewFrames = true
         defer { runningViewFrames = false }
         for view in due { view.runWhiskerFrame(timestamp) }
+        due.removeAll(keepingCapacity: true)
+        spareViewFrames = due
     }
 
     @discardableResult

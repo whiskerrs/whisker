@@ -1,3 +1,4 @@
+import QuartzCore
 import WhiskerCBridge
 import WhiskerModule
 import XCTest
@@ -9,8 +10,19 @@ private final class Counted: ModuleObject {
     func close() { Self.closes += 1 }
 }
 
+private final class Frames: WhiskerFrameHost {
+    var asked: [WhiskerFrameClient] = []
+    func requestViewFrame(_ view: WhiskerFrameClient) { asked.append(view) }
+    func run(_ time: CFTimeInterval) {
+        let due = asked
+        asked = []
+        for view in due { view.runWhiskerFrame(time) }
+    }
+}
+
 private final class Clip: ModuleView, ModuleViewMethods {
     static var calls: [String] = []
+    static var context: ViewContext!
 #if canImport(UIKit)
     let view = UIView()
 #else
@@ -122,6 +134,10 @@ final class ModuleGlueTests: XCTestCase {
             Self.answer = withUnsafeBytes(of: Int32(answer.count)) { Array($0) } + answer
             answered?.pointee = Self.answer.count
             return Self.answer.withUnsafeBufferPointer(\.baseAddress)
+        }, askWithSurface: { id, handler, data, count, surface in
+            let layer = Unmanaged<CAMetalLayer>.fromOpaque(surface!).takeUnretainedValue()
+            let given = UnsafeRawBufferPointer(start: data, count: count)
+            Self.finished.append("\(id) \(handler) \(given.loadUnaligned(as: Int32.self)) \(layer.name!)")
         })
         Self.lock.withLock { Self.sent = [] }
         Self.created = nil
@@ -190,6 +206,16 @@ final class ModuleGlueTests: XCTestCase {
         XCTAssertEqual(Self.repeated("é", 500), String(repeating: "é", count: 500))
         XCTAssertEqual(Self.repeated("a", 0), "")
         XCTAssertNil(Self.repeated("a", 1, handler: 1))
+        _ = call(1, id)
+    }
+
+    func testASurfaceIsPassedBesideThePackedArguments() {
+        let id = Int64(1) << 32 | 15
+        _ = call(0, id)
+        let layer = CAMetalLayer()
+        layer.name = "surface"
+        ModuleGlue.ask(Self.created!, 4, surface: layer) { $0.i32(7) }
+        XCTAssertEqual(Self.finished, ["\(id) 4 7 surface"])
         _ = call(1, id)
     }
 
@@ -274,7 +300,8 @@ final class ModuleGlueTests: XCTestCase {
             Array("test:Label".utf8).withUnsafeBufferPointer {
                 XCTAssertTrue(resolve($0.baseAddress, $0.count, &found))
             }
-        }, finish: { _, _, _, _, _, _ in }, notify: { _, _, _, _ in }, ask: { _, _, _, _, _ in nil })
+        }, finish: { _, _, _, _, _, _ in }, notify: { _, _, _, _ in }, ask: { _, _, _, _, _ in nil },
+        askWithSurface: { _, _, _, _, _ in })
         func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
         var payload = bytes(Int32(found.view)) + bytes(2.0) + bytes(UInt32(2)) + Data("é".utf8)
         payload += bytes(Int64(0x80ff_0102)) + bytes(Int32(700)) + [1] + bytes(1.5)
@@ -300,7 +327,8 @@ final class ModuleGlueTests: XCTestCase {
 
     @MainActor func testViewsReceiveEveryPropBeforeTheOperations() async {
         Clip.calls = []
-        ModuleGlue.registerView("test:Clip", check: 1) { _ in
+        ModuleGlue.registerView("test:Clip", check: 1) { context in
+            Clip.context = context
             let clip = Clip()
             clip.moved()
             return clip
@@ -342,8 +370,9 @@ final class ModuleGlueTests: XCTestCase {
         }, ask: { _, _, _, _, _ in
             XCTFail("a closed View asks nothing")
             return nil
-        })
+        }, askWithSurface: { _, _, _, _, _ in })
 
+        let frames = Frames()
         var placed: [UInt64: ModuleView & ModuleViewMethods] = [:]
         var frame = Data()
         func bytes<T>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
@@ -352,7 +381,8 @@ final class ModuleGlueTests: XCTestCase {
         }
         func apply() {
             frame.withUnsafeBytes { frame in
-                ModuleGlue.applyViews(frame, find: { placed[$0] }, place: { placed[$0] = $1 })
+                ModuleGlue.applyViews(
+                    frame, frames: frames, find: { placed[$0] }, place: { placed[$0] = $1 })
             }
             frame = Data()
         }
@@ -385,6 +415,17 @@ final class ModuleGlueTests: XCTestCase {
             for _ in 0..<10_000 where Clip.calls.filter({ $0 == call }).count < count { await Task.yield() }
             XCTAssertEqual(Clip.calls.filter { $0 == call }.count, count)
         }
+        var shown: [String] = []
+        Clip.context.requestFrame { time in
+            shown.append("first \(time)")
+            Clip.context.requestFrame { shown.append("again \($0)") }
+        }
+        Clip.context.requestFrame { shown.append("second \($0)") }
+        XCTAssertEqual(frames.asked.count, 1)
+        for time in [1.5, 2, 3] { frames.run(time) }
+        XCTAssertEqual(shown, ["first 1.5", "second 1.5", "again 2.0"])
+        Clip.context.requestFrame { _ in shown.append("after the end") }
+
         for call in Int64(1)...3 { record(9, 5 | operation, bytes(call)) }
         record(9, 2 | operation, bytes(Int64(2)))
         apply()
@@ -396,6 +437,9 @@ final class ModuleGlueTests: XCTestCase {
 
         Self.finished = []
         ModuleGlue.closeView(placed[9]!)
+        Clip.context.requestFrame { _ in shown.append("after the end") }
+        frames.run(4)
+        XCTAssertEqual(shown.count, 3)
         XCTAssertEqual(Self.finished, ["3 true [1]"])
         XCTAssertFalse(Clip.calls.contains("close nil"))
         await waitFor(1, "close nil")

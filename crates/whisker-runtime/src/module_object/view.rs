@@ -5,15 +5,17 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use whisker_engine::whisker_protocol::{NodeId, Operation, WhiskerValue};
 
 use futures_channel::oneshot;
 
 use super::{
-    CALLS, Call, Callee, Case, Collection, Field, Handled, Handlers, HostFuture, Id,
-    Implementation, Live, ModuleError, OBJECTS, Object, Objects, Reader, Receiver, Receiving,
-    Returned, Route, RustMeasure, Target, detach_calls, implementation, routes, run_body, target,
+    Answer, Argument, CALLS, Call, Callee, Case, Collection, Field, Handled, Handlers, HostFuture,
+    Id, Implementation, Live, ModuleError, NativeClass, OBJECTS, Object, Objects, Reader, Receiver,
+    Receiving, Returned, Route, RustMeasure, Target, detach_calls, implementation, routes,
+    run_body, target,
 };
 use crate::reactive::{Owner, on_cleanup};
 use crate::runtime_context::current_runtime_context;
@@ -24,6 +26,31 @@ use crate::view::{Element, run_view_member};
 pub struct ViewContext<T> {
     /// Calls the View's `#[whisker::handlers]`.
     pub handlers: Handlers<T>,
+}
+
+type ViewFrame = Box<dyn FnOnce(f64)>;
+
+static REQUEST_FRAME: OnceLock<fn(ViewFrame)> = OnceLock::new();
+
+/// How the Rust Host of this platform calls back with the time of the next frame in milliseconds.
+#[doc(hidden)]
+pub fn set_view_frames(request: fn(ViewFrame)) {
+    let _ = REQUEST_FRAME.set(request);
+}
+
+impl<T: 'static> ViewContext<T> {
+    /// Calls `callback` once before Whisker's own update of the next frame, with the time in
+    /// seconds, unless the View has ended by then. Does nothing in tests, which have no frames.
+    pub fn request_frame(&self, callback: impl FnOnce(f64) + 'static) {
+        let id = self.handlers.id;
+        if let Some(request) = REQUEST_FRAME.get() {
+            request(Box::new(move |time| {
+                if OBJECTS.with_borrow(|objects| objects.get(id).is_some()) {
+                    callback(time / 1000.0);
+                }
+            }));
+        }
+    }
 }
 
 impl<T: Handled> ViewContext<T> {
@@ -127,18 +154,20 @@ impl<'a> Arguments<'a> {
     }
 
     pub fn case<T: Field>(&self, index: usize) -> T {
-        T::read(&mut Reader(&(self.integer(index) as u32).to_le_bytes()))
+        T::read(&mut Reader::new(
+            &(self.integer(index) as u32).to_le_bytes(),
+        ))
     }
 
     /// The content of a `#[measure]`.
     pub fn packed<T: Field>(&self, index: usize) -> T {
-        T::read(&mut Reader(self.bytes(index)))
+        T::read(&mut Reader::new(self.bytes(index)))
     }
 
     /// A style that can be absent.
     pub fn optional<T: Field>(&self, index: usize) -> Option<T> {
         match &self.0[index] {
-            WhiskerValue::Bytes(bytes) => Option::read(&mut Reader(bytes)),
+            WhiskerValue::Bytes(bytes) => Option::read(&mut Reader::new(bytes)),
             _ => None,
         }
     }
@@ -230,6 +259,26 @@ pub struct RustClass {
 #[derive(Clone)]
 pub struct ViewClass(pub(super) Target);
 
+impl ViewClass {
+    /// A class in C++, whose objects only receive handlers with an answer. Everything else goes
+    /// through the element's name.
+    pub fn cpp() -> Self {
+        struct Cpp;
+
+        impl NativeClass for Cpp {
+            fn check(&self) -> u64 {
+                0
+            }
+
+            fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+                Err(ModuleError::Unavailable)
+            }
+        }
+
+        Self(Target::Native(&Cpp))
+    }
+}
+
 /// `None` when this platform has no implementation.
 #[doc(hidden)]
 pub fn view_class<T: Object>() -> Option<ViewClass> {
@@ -251,12 +300,8 @@ pub fn attach_view<T: Object>(view: T, class: ViewClass) -> (Id, WhiskerValue) {
         Target::Native(class) => class.view(),
         Target::Rust(_) => 0,
     };
-    let receiver = T::HANDLERS.map(|handlers| -> Rc<dyn Receiver> {
-        Rc::new(Receiving {
-            object: view,
-            receive: handlers.receive,
-        })
-    });
+    let receiver = T::HANDLERS
+        .map(|handlers| -> Rc<dyn Receiver> { Rc::new(Receiving::new(view, &handlers)) });
     if receiver.is_some() {
         routes().insert(id, Route::Connected(dispatcher));
     }

@@ -34,6 +34,8 @@ thread_local! {
     static RETRYING_FAILED_FRAME: Cell<bool> = const { Cell::new(false) };
     static URGENT_FRAME_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static VIEW_FRAMES: RefCell<Vec<ViewFrame>> = const { RefCell::new(Vec::new()) };
+    /// Takes the place of [`VIEW_FRAMES`] while its callbacks run.
+    static SPARE_VIEW_FRAMES: Cell<Vec<ViewFrame>> = const { Cell::new(Vec::new()) };
     static RUNNING_VIEW_FRAMES: Cell<bool> = const { Cell::new(false) };
     static FRAME_CALLBACK: Closure<dyn FnMut(f64)> = Closure::new(|timestamp_ms| {
         FRAME_SCHEDULED.with(|scheduled| scheduled.set(false));
@@ -553,15 +555,16 @@ pub fn request_view_frame(callback: impl FnOnce(f64) + 'static) {
 }
 
 fn run_view_frames(timestamp_ms: f64) {
-    let due = VIEW_FRAMES.with_borrow_mut(std::mem::take);
-    if due.is_empty() {
+    if VIEW_FRAMES.with_borrow(Vec::is_empty) {
         return;
     }
+    let mut due = VIEW_FRAMES.replace(SPARE_VIEW_FRAMES.take());
     RUNNING_VIEW_FRAMES.set(true);
-    for callback in due {
+    for callback in due.drain(..) {
         callback(timestamp_ms);
     }
     RUNNING_VIEW_FRAMES.set(false);
+    SPARE_VIEW_FRAMES.set(due);
 }
 
 pub(crate) fn request_frame() {

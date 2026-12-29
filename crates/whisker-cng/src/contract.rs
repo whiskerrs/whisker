@@ -536,6 +536,7 @@ mod tests {
                 fn frame(&self, time: f64) -> bool { true }
                 fn placed(&self, by: Option<Fit>) -> Rect { todo!() }
                 fn destroyed(&self) -> Done { Done }
+                fn created(&self, width: i32, surface: NativeSurface, scale: f32) -> Done { Done }
             }
             #[whisker::data] struct Rect { left: f32, layer: i32 }
             #[whisker::data] enum Fit { Cover, Contain }

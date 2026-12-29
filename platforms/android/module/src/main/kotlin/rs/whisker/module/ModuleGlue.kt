@@ -1,11 +1,13 @@
 package rs.whisker.module
 
 import android.content.Context
+import android.view.Surface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import rs.whisker.runtime.WhiskerApplication
 import rs.whisker.runtime.WhiskerAvailableSpace
+import rs.whisker.runtime.WhiskerFrameHost
 import rs.whisker.runtime.WhiskerMeasureRequest
 import rs.whisker.runtime.WhiskerMeasuredSize
 import rs.whisker.runtime.WhiskerValue
@@ -69,6 +71,9 @@ public object ModuleGlue {
     /** Where [applyViews] finds the View of a node and puts a new one. */
     public interface ViewNodes {
         public val context: Context
+
+        /** `null` in tests. */
+        public val frames: WhiskerFrameHost?
 
         public fun find(node: Long): ModuleView?
 
@@ -136,8 +141,10 @@ public object ModuleGlue {
     private fun createView(node: Long, reader: ModuleReader, nodes: ViewNodes): ModuleView? {
         val id = reader.integer()
         val glue = synchronized(classes) { views.getOrNull(reader.integer().toInt() - 1) } ?: return null
-        val created = glue.create(ViewContext(nodes.context))
+        val frames = nodes.frames?.let(::ViewFrames)
+        val created = glue.create(ViewContext(nodes.context).also { it.frames = frames })
         created.glue = glue
+        created.frames = frames
         created.connect(id)
         nodes.place(node, created)
         return created
@@ -150,6 +157,7 @@ public object ModuleGlue {
     @JvmStatic
     public fun closeView(view: ModuleView) {
         view.ended = true
+        view.frames?.end()
         if (view.running == 0) return orCrash { view.close() }
         for ((call, started) in calls.filterValues { it.target === view }) {
             started.job.cancel()
@@ -218,14 +226,35 @@ public object ModuleGlue {
         return answer(from, handler)?.read()
     }
 
+    /** Calls a handler that takes a surface and returns `Done`. */
+    public inline fun ask(
+        from: ModuleInstance,
+        handler: Int,
+        surface: Surface,
+        write: ModuleWriter.() -> Unit,
+    ) {
+        arguments().write()
+        askWithSurface(from, handler, surface)
+    }
+
+    @PublishedApi
+    internal fun askWithSurface(from: ModuleInstance, handler: Int, surface: Surface) {
+        if (canAsk(from)) asking.ask(from.id, handler, surface)
+    }
+
+    private fun canAsk(from: ModuleInstance): Boolean {
+        if (from.ended) return false
+        check(from.id != 0L) { "a constructor cannot call a handler with an answer" }
+        return true
+    }
+
     /** Where the arguments for [answer] go. */
     @PublishedApi
     internal fun arguments(): ModuleWriter = asking.apply { restart() }
 
     @PublishedApi
     internal fun answer(from: ModuleInstance, handler: Int): ModuleReader? {
-        if (from.ended) return null
-        check(from.id != 0L) { "a constructor cannot call a handler with an answer" }
+        if (!canAsk(from)) return null
         val into = answer
         val length = asking.ask(from.id, handler, into)
         if (length < 0) return null
@@ -244,6 +273,8 @@ public object ModuleGlue {
 
         /** Copies the last answer to the start of [into]. */
         fun copy(into: ByteArray)
+
+        fun askWithSurface(id: Long, handler: Int, arguments: ByteArray, count: Int, surface: Surface)
     }
 
     /** Replaced in tests. */
@@ -252,6 +283,9 @@ public object ModuleGlue {
             nativeAsk(id, handler, arguments, count, answer)
 
         override fun copy(into: ByteArray) = nativeAnswer(into)
+
+        override fun askWithSurface(id: Long, handler: Int, arguments: ByteArray, count: Int, surface: Surface) =
+            nativeAskWithSurface(id, handler, arguments, count, surface)
     }
 
     @JvmStatic
@@ -265,6 +299,15 @@ public object ModuleGlue {
 
     @JvmStatic
     private external fun nativeAnswer(into: ByteArray)
+
+    @JvmStatic
+    private external fun nativeAskWithSurface(
+        id: Long,
+        handler: Int,
+        arguments: ByteArray,
+        count: Int,
+        surface: Surface,
+    )
 
     @JvmStatic
     public fun get(id: Long): ModuleObject {
@@ -483,6 +526,9 @@ public class ModuleWriter(capacity: Int = 256) {
 
     internal fun ask(id: Long, handler: Int, answer: ByteArray): Int =
         ModuleGlue.ask.ask(id, handler, bytes, length, answer)
+
+    internal fun ask(id: Long, handler: Int, surface: Surface): Unit =
+        ModuleGlue.ask.askWithSurface(id, handler, bytes, length, surface)
 
     internal fun send(id: Long, handler: Int): Unit = ModuleGlue.send.send(id, handler, bytes, length)
 

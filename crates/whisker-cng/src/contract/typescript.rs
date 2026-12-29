@@ -54,7 +54,7 @@ fn declarations(contract: &Contract) -> Result<String> {
     if contract.objects.iter().any(Object::is_view) {
         writeln!(
             out,
-            "\n/** What a View's class receives when Whisker places it. */\nexport interface ViewContext {{}}"
+            "\n/** What a View's class receives when Whisker places it. */\nexport interface ViewContext {{\n  /**\n   * Calls `callback` once before Whisker's own update of the next frame, with the time in\n   * seconds, unless the View has ended by then.\n   */\n  requestFrame(callback: (time: number) => void): void;\n}}"
         )?;
     }
     if contract.is_measured() {
@@ -164,11 +164,19 @@ fn base_classes(contract: &Contract) -> Result<String> {
             let writes: String = arguments
                 .iter()
                 .zip(&handler.arguments)
+                .filter(|(_, (_, ty))| !matches!(ty, Type::Surface))
                 .map(|(value, (_, ty))| format!("      {};\n", write_value("", value, ty)))
                 .collect();
+            let surface = arguments
+                .iter()
+                .zip(&handler.arguments)
+                .find(|(_, (_, ty))| matches!(ty, Type::Surface));
             let (function, read) = match &handler.answer {
                 Answer::Notification => ("$.notify", String::new()),
-                Answer::Done => ("$.ask", ", () => {}".into()),
+                Answer::Done => match surface {
+                    Some((value, _)) => ("$.askWithSurface", format!(", {value}")),
+                    None => ("$.ask", ", () => {}".into()),
+                },
                 Answer::Value(ty) => (
                     "return $.ask",
                     format!(", (reader) => {}", read_value("", ty)),
@@ -242,7 +250,7 @@ fn read_value(module: &str, ty: &Type) -> String {
         Type::Map(inner) => format!("reader.map(() => {})", read_value(module, inner)),
         Type::Data(name) => format!("{module}$read{}(reader)", name.unraw()),
         Type::Color => "reader.color()".into(),
-        Type::Bytes => unreachable!("no packed value contains it"),
+        Type::Bytes | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -441,7 +449,7 @@ fn write_value(module: &str, value: &str, ty: &Type) -> String {
             "writer.optional({value}, (value) => {})",
             write_value(module, "value", inner)
         ),
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color => {
+        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
             unreachable!("only an argument contains it")
         }
         Type::Unit => String::new(),
@@ -539,6 +547,7 @@ fn type_from(module: &str, ty: &Type) -> String {
         Type::I64 => "bigint".into(),
         Type::Str | Type::String | Type::Color => "string".into(),
         Type::Bytes => "Uint8Array".into(),
+        Type::Surface => "HTMLCanvasElement".into(),
         Type::Option(inner) => format!("{} | undefined", type_from(module, inner)),
         Type::List(inner) if matches!(**inner, Type::Option(_)) => {
             format!("({})[]", type_from(module, inner))
@@ -561,7 +570,10 @@ mod tests {
             .into_iter()
             .collect();
         for (file, expected) in [
-            ("whisker.d.ts", "export interface ViewContext {}"),
+            (
+                "whisker.d.ts",
+                "  requestFrame(callback: (time: number) => void): void;\n}",
+            ),
             (
                 "whisker.d.ts",
                 "  abstract readonly view: HTMLElement | SVGElement;\n",
@@ -584,7 +596,15 @@ mod tests {
                 "whisker.d.ts",
                 "  protected ended(at: number): void;\n  /** `undefined` when the Rust object is gone. */\n  protected frame(time: number): boolean | undefined;\n",
             ),
-            ("whisker.d.ts", "  protected destroyed(): void;\n}"),
+            ("whisker.d.ts", "  protected destroyed(): void;\n"),
+            (
+                "whisker.d.ts",
+                "  protected created(width: number, surface: HTMLCanvasElement, scale: number): void;\n}",
+            ),
+            (
+                "whisker.js",
+                "  created(a0, a1, a2) {\n    $.askWithSurface(this, 4, (writer) => {\n      writer.i32(a0);\n      writer.f32(a2);\n    }, a1);\n  }\n",
+            ),
             (
                 "whisker.js",
                 "  placed(a0) {\n    return $.ask(this, 2, (writer) => {\n      writer.optional(a0, (value) => $writeFit(writer, value));\n    }, (reader) => $readRect(reader));\n  }\n  destroyed() {\n    $.ask(this, 3, (writer) => {\n    }, () => {});\n  }\n",

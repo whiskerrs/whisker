@@ -17,6 +17,8 @@
 pub mod anim_hook;
 mod background_resources;
 mod dispatch;
+#[cfg(target_os = "linux")]
+mod dmabuf;
 pub mod element;
 mod element_registry;
 pub mod event;
@@ -27,6 +29,7 @@ pub mod module;
 pub mod module_measurement;
 #[doc(hidden)]
 pub mod module_object;
+mod native_surface;
 pub mod reactive;
 mod running_method;
 mod runtime_context;
@@ -58,12 +61,18 @@ pub mod __linked_elements {
 #[doc(hidden)]
 pub use dispatch::drain_runtime_dispatches;
 pub use dispatch::{RuntimeDispatcher, runtime_dispatcher};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use dmabuf::DmabufPresenter;
+#[cfg(target_os = "linux")]
+pub use dmabuf::{DmabufFrame, DmabufPlane, DmabufSink};
 pub use element::ElementTag;
 pub use element_registry::{
     ElementAuthoringBinding, ElementModuleDefinition, ElementProviderMetadata, ElementRegistry,
     ElementRegistryBuilder, ElementRegistryError,
 };
 pub use frame_timing::FrameTiming;
+pub use native_surface::{NativeSurface, SurfaceHandle};
 pub use runtime_context::RuntimeContext;
 #[doc(hidden)]
 pub use runtime_context::{WeakRuntimeContext, current_runtime_context};

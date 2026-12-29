@@ -2,13 +2,12 @@
 
 > **Status: agreed design, implemented in part.** Objects with methods,
 > handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
-> Rust on every platform. Views work on every platform, without children. Handlers
-> with an answer do not work in C++ on Windows yet. An annotation or type that is
-> not implemented yet is a compile error.
+> Rust on every platform. Views work on every platform, without children. An
+> annotation or type that is not implemented yet is a compile error.
 > `ModuleContext` and `ViewContext` have the application context and the
 > Activity on Android, and the window and view controller on iOS and macOS.
-> `whisker-asset`, `whisker-firebase`, `whisker-status-bar`, and
-> `whisker-surface` still use the API described in
+> `whisker-asset`, `whisker-firebase`, and `whisker-status-bar` still use the
+> API described in
 > [`module-api-design.md`](module-api-design.md), and every other module in
 > `packages/` uses the contract. The implementation plan, the evidence behind
 > this design, and the open questions are tracked in
@@ -901,10 +900,19 @@ an array. `ViewBuilder::Measurement` answers `#[measure]` and gets a map with
 `"scale-factor"`, the content, and the styles. Such a crate cannot have an `async`
 operation on a View.
 
+It calls a handler without an answer with `Emit("ended", 1.5)`, and one with an
+answer with `Ask("frame", timestamp)`, which returns `std::optional<Value>`. Several
+arguments are an array. A `NativeSurface` is not one of them but the last parameter of
+`Ask`.
+
 On a platform without an implementation, a View is an empty box, and Whisker logs
 a warning once for each type. Its operations do nothing.
 
-A View that works on every frame uses `ViewContext.requestFrame`.
+A View that works on every frame uses `ViewContext.requestFrame`. It calls the
+callback once, before Whisker's own update of the next frame, with the time in
+seconds. After the View has ended it calls nothing. A View that draws all the time
+requests the next frame from the callback, and keeps one callback instead of creating
+one for each frame. In C++, `RequestFrame()` leads to `OnFrame`.
 
 ### `ModuleContext`
 
@@ -1661,19 +1669,22 @@ These are build errors:
 
 ## `NativeSurface`
 
-A GPU render target is an object Whisker provides. Unlike other objects, Rust can
-take the platform handle out of it to pass it to libraries such as wgpu.
+A GPU render target is a value Whisker provides. `handle()` returns what it is on the
+platform, to pass it to libraries such as wgpu.
 
-| Platform | Handle |
-|---|---|
-| Android | `ANativeWindow`. Kotlin passes an `android.view.Surface`, and Whisker converts and releases it |
-| iOS, macOS | `CAMetalLayer` |
-| Web | `<canvas>` |
-| Windows | A DirectComposition surface handle |
-| Linux | A place to hand finished frames to GTK, which is **the opposite direction** from the others |
+| Platform | The Host passes | `SurfaceHandle` |
+|---|---|---|
+| Android | `android.view.Surface` | `AndroidNativeWindow`, an `ANativeWindow` |
+| iOS, macOS | `CAMetalLayer` | `CoreAnimationLayer` |
+| Web | `HTMLCanvasElement` | `WebCanvas` |
+| Windows | A handle from `DCompositionCreateSurfaceHandle` | `DCompSurfaceHandle` |
+| Linux | A `NativeSurface` | `Dmabuf`, which takes finished frames to GTK. This is **the opposite direction** from the others |
 
-The platform creates and destroys the target. The Host calls `destroyed`, waits
-for Rust to clean up, and then calls `end()`. `Shared` does not extend it.
+- **Only a handler that returns `Done` can take one**, and only one. The View that
+  passes it knows when Rust has it.
+- Whisker converts it and releases it when the last clone is gone.
+- The platform can take the target away before that. The View then calls a handler that
+  returns `Done`, such as `destroyed`, and Rust stops drawing before it returns.
 
 ```rust
 #[whisker::view]
@@ -1684,8 +1695,8 @@ pub trait SurfaceViewSpec {}
 
 #[whisker::handlers]
 impl SurfaceView {
-    fn created(&self, surface: NativeSurface, size: SurfaceSize) -> Done { … }
-    fn resized(&self, size: SurfaceSize) -> Done { … }
+    fn created(&self, surface: NativeSurface, width: i32, height: i32) -> Done { … }
+    fn resized(&self, width: i32, height: i32) -> Done { … }
     /// Returns true to request another frame.
     fn frame(&self, time: f64) -> bool { … }
     fn destroyed(&self) -> Done { … }

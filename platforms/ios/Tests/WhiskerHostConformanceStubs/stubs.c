@@ -177,3 +177,12 @@ const uint8_t *whisker_module_ask(int64_t object, uint32_t handler, const uint8_
   *answered = 0;
   return NULL;
 }
+
+void whisker_module_ask_with_surface(int64_t object, uint32_t handler, const uint8_t *arguments,
+                                     size_t count, void *surface) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  (void)surface;
+}

@@ -7,10 +7,10 @@ use whisker::__module::{
     Answer, Argument, ModuleError, NativeClass, ask_packed, finish, notify_packed,
     set_host_spawner, set_native_resolver,
 };
-use whisker::WhiskerValue;
+use whisker::{NativeSurface, SurfaceHandle, WhiskerValue};
 use whisker_engine::whisker_protocol::AvailableSpace;
 
-use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize};
+use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize, request_view_frame};
 
 #[wasm_bindgen]
 extern "C" {
@@ -21,7 +21,19 @@ extern "C" {
     static MODULES: Option<Modules>;
 
     #[wasm_bindgen(method)]
-    fn connect(this: &Modules, memory: &JsValue, finish: &JsValue, notify: &JsValue, ask: &JsValue);
+    fn connect(
+        this: &Modules,
+        memory: &JsValue,
+        finish: &JsValue,
+        notify: &JsValue,
+        ask: &JsValue,
+        ask_with_surface: &JsValue,
+        request_frame: &JsValue,
+    );
+
+    /// Calls what Views asked for with `requestFrame`. The time is in seconds.
+    #[wasm_bindgen(method, catch, js_name = "runFrames")]
+    fn run_frames(this: &Modules, time: f64) -> Result<(), JsValue>;
 
     /// The class's number, or -1.
     #[wasm_bindgen(method)]
@@ -122,18 +134,39 @@ fn connect() {
     // The answer stays at the returned address until the next call.
     let ask = Closure::<dyn Fn(u32, u32, u32, Vec<u8>) -> Option<u32>>::new(
         move |low, high, handler, arguments: Vec<u8>| {
-            ask_packed(id(low, high), handler, &arguments, |answer| {
+            ask_packed(id(low, high), handler, &arguments, None, |answer| {
                 answer.as_ptr() as u32
             })
         },
     );
+    let ask_with_surface = Closure::<dyn Fn(u32, u32, u32, Vec<u8>, JsValue)>::new(
+        move |low, high, handler, arguments: Vec<u8>, canvas| {
+            let surface = NativeSurface::__new(SurfaceHandle::WebCanvas(canvas), None);
+            ask_packed(id(low, high), handler, &arguments, Some(&surface), |_| ());
+        },
+    );
+    let request_frame = Closure::<dyn Fn()>::new(|| {
+        request_view_frame(|time| or_stop(|modules| modules.run_frames(time / 1000.0)));
+    });
     // The page calls them for as long as it lives.
-    let [finish, notify, ask] = [
+    let [finish, notify, ask, ask_with_surface, request_frame] = [
         finish.into_js_value(),
         notify.into_js_value(),
         ask.into_js_value(),
+        ask_with_surface.into_js_value(),
+        request_frame.into_js_value(),
     ];
-    with_modules(|modules| modules.connect(&wasm_bindgen::memory(), &finish, &notify, &ask));
+    let memory = wasm_bindgen::memory();
+    with_modules(|modules| {
+        modules.connect(
+            &memory,
+            &finish,
+            &notify,
+            &ask,
+            &ask_with_surface,
+            &request_frame,
+        );
+    });
 }
 
 fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {

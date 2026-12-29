@@ -6,7 +6,10 @@ use std::rc::Rc;
 use whisker::__module::ask_packed;
 use whisker::prelude::*;
 use whisker::test::{mount, set_host, settled};
-use whisker::{Done, EventCallback, Handlers, ModuleContext, ModuleError, Owner, ViewContext};
+use whisker::{
+    Done, EventCallback, Handlers, ModuleContext, ModuleError, NativeSurface, Owner, SurfaceHandle,
+    ViewContext,
+};
 use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
 #[whisker::data]
@@ -83,6 +86,7 @@ impl Canvas {
 }
 
 struct FakeCanvas {
+    context: ViewContext<Canvas>,
     handlers: Handlers<Canvas>,
     early: Cell<Option<Option<bool>>>,
     redraws: Cell<u32>,
@@ -91,7 +95,8 @@ struct FakeCanvas {
 impl CanvasSpec for FakeCanvas {
     fn new(context: ViewContext<Canvas>) -> Self {
         Self {
-            handlers: context.handlers,
+            handlers: context.handlers.clone(),
+            context,
             early: Cell::default(),
             redraws: Cell::default(),
         }
@@ -247,6 +252,23 @@ impl Gate {
     fn arrived(&self) {
         self.open();
     }
+
+    fn paint(&self, width: i32, surface: NativeSurface, height: i32) -> Done {
+        assert!(matches!(
+            surface.handle(),
+            SurfaceHandle::CoreAnimationLayer(_)
+        ));
+        self.log.set(vec![width, height]);
+        Done
+    }
+}
+
+/// Returns what tells whether someone still has it.
+fn surface() -> (NativeSurface, std::rc::Weak<()>) {
+    let owner = Rc::new(());
+    let alive = Rc::downgrade(&owner);
+    let handle = SurfaceHandle::CoreAnimationLayer(std::ptr::NonNull::dangling());
+    (NativeSurface::__new(handle, Some(owner)), alive)
 }
 
 struct FakeGate {
@@ -338,10 +360,58 @@ async fn generated_glue_gets_packed_bytes() {
     let gate = Gate::new(false).unwrap();
     let ask = |handler, person: i32| {
         let id = whisker::__module::Module::id(gate).number();
-        ask_packed(id, handler, &person.to_le_bytes(), <[u8]>::to_vec)
+        ask_packed(id, handler, &person.to_le_bytes(), None, <[u8]>::to_vec)
     };
     assert_eq!(ask(0, 1), Some(vec![1]));
     assert_eq!(ask(0, 13), Some(vec![0]));
     fakes.alive()[0].handlers.end();
     assert_eq!(ask(0, 1), None);
+}
+
+#[whisker::test]
+async fn a_surface_goes_beside_the_packed_bytes() {
+    let fakes = set_host::<Gate, FakeGate>();
+    let gate = Gate::new(false).unwrap();
+    let (target, alive) = surface();
+    fakes.alive()[0].handlers.paint(4, target.clone(), 3);
+    assert_eq!(gate.log.get(), [4, 3]);
+    let bytes: Vec<u8> = [5_i32, 6].into_iter().flat_map(i32::to_le_bytes).collect();
+    let id = whisker::__module::Module::id(gate).number();
+    ask_packed(id, 2, &bytes, Some(&target), |_| ()).unwrap();
+    assert_eq!(gate.log.get(), [5, 6]);
+    drop(target);
+    assert!(alive.upgrade().is_none());
+}
+
+type ViewFrame = Box<dyn FnOnce(f64)>;
+thread_local!(static FRAMES: RefCell<Vec<ViewFrame>> = RefCell::default());
+
+#[whisker::test]
+async fn a_view_that_has_left_gets_no_frame() {
+    whisker::__module::set_view_frames(|frame| FRAMES.with_borrow_mut(|all| all.push(frame)));
+    let run = || {
+        for frame in FRAMES.take() {
+            frame(1500.0);
+        }
+    };
+    let fakes = set_host::<Canvas, FakeCanvas>();
+    let shown = RwSignal::new(true);
+    mount(render! { Show(when: move || shown.get()) { Canvas() } });
+    settled().await;
+    let fake = &fakes.alive()[0];
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let ask = || {
+        let seen = seen.clone();
+        let see = move |time| seen.borrow_mut().push(time);
+        fake.context.request_frame(see);
+    };
+    ask();
+    run();
+    run();
+    assert_eq!(seen.take(), [1.5], "in seconds, and once");
+    ask();
+    shown.set(false);
+    settled().await;
+    run();
+    assert!(seen.take().is_empty());
 }

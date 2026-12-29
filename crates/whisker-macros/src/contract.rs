@@ -249,12 +249,13 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         let names: Vec<_> = (0..types.len())
             .map(|index| quote::format_ident!("a{index}"))
             .collect();
-        if has_windows_sources && handler.answer != Answer::Notification {
-            return Err(syn::Error::new(
-                name.span(),
-                "a crate with C++ for Windows cannot have a handler with an answer yet",
-            ));
-        }
+        let read = handler.arguments.iter().map(|(_, ty)| match ty {
+            Type::Surface => quote!(reader.surface()),
+            ty => {
+                let ty = rust_type(ty);
+                quote!(<#ty as __m::Field>::read(reader))
+            }
+        });
         let public = handler.arguments.iter().map(|(name, _)| name);
         // `returned` is what the author's function returns, and `answered` what a Rust Host gets.
         let (returned, answered, send, write) = match &handler.answer {
@@ -296,20 +297,31 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         });
         received.push(quote! {
             #number => {
-                let answer = #function(self, #(<#types as __m::Field>::read(reader)),*);
+                let answer = #function(self, #(#read),*);
                 #write
             }
         });
         let event = member_name(name);
-        let positions = 0..types.len();
+        let mut position = 0usize..;
+        let named = handler.arguments.iter().map(|(_, ty)| match ty {
+            // Does not count, because C++ passes it on its own.
+            Type::Surface => quote!(surface?.clone()),
+            _ => {
+                let position = position.next();
+                quote!(arguments.named(#position)?)
+            }
+        });
+        let is_answered = handler.answer != Answer::Notification;
+        let answered = match &handler.answer {
+            Answer::Value(_) => quote!(.map(|answer| __m::Field::to_value(&answer))),
+            _ => quote!(.map(|_| ::whisker::WhiskerValue::Null)),
+        };
         events.push(quote! {
             __m::ViewEvent {
                 name: #event,
+                is_answered: #is_answered,
                 #[allow(unused_variables)]
-                run: |object, arguments| {
-                    #function(object, #(arguments.named(#positions)?),*);
-                    ::std::option::Option::Some(())
-                },
+                run: |object, arguments, surface| #function(object, #(#named),*) #answered,
             }
         });
         // Hot Reload replaces the closure, and one that captures only a pointer-sized value is
@@ -1412,6 +1424,7 @@ fn rust_type(ty: &Type) -> TokenStream {
             quote!(::std::collections::BTreeMap<::std::string::String, #inner>)
         }
         Type::Color => quote!(::whisker::css::Color),
+        Type::Surface => quote!(::whisker::NativeSurface),
         Type::Data(name) => quote!(#name),
     }
 }

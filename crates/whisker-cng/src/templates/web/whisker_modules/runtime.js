@@ -11,12 +11,32 @@ let memory;
 let finish;
 let sendToRust;
 let askRust;
+let askRustWithSurface;
+let requestRustFrame;
 // Handlers called while a method borrows bytes. Running Rust can grow its memory, which detaches
 // every array into it.
 let delayed;
 let view;
 
 export const context = Object.freeze({});
+
+// The entries of Views and their callbacks for the next frame, in turns.
+let frames = [];
+let spareFrames;
+
+/** What a View's class receives. */
+class ViewContext {
+  #entry;
+
+  constructor(entry) {
+    this.#entry = entry;
+  }
+
+  requestFrame(callback) {
+    if (this.#entry.ended) return;
+    if (frames.push(this.#entry, callback) === 2) requestRustFrame();
+  }
+}
 
 // The number of the operation that cancels an `async` one of a View.
 const CANCEL = 2;
@@ -62,12 +82,13 @@ class ModuleInstance {
     else object.#waiting?.push([handler, bytes]);
   }
 
-  static ask(object, handler, bytes) {
+  static ask(object, handler, bytes, surface) {
     if (object.#waiting) throw new Error("a constructor cannot call a handler with an answer");
     if (!object.#id) return undefined;
     if (delayed) {
       throw new Error("a method that borrows bytes cannot call a handler with an answer");
     }
+    if (surface) return askRustWithSurface(...object.#id, handler, bytes, surface);
     return askRust(...object.#id, handler, bytes);
   }
 
@@ -106,6 +127,13 @@ export function ask(object, handler, write, read) {
   if (answer === undefined) return undefined;
   refreshView();
   return read(new Reader(answer));
+}
+
+/** Calls a handler that takes a surface and returns `Done`. */
+export function askWithSurface(object, handler, write, surface) {
+  const writer = new Writer();
+  write(writer);
+  ModuleInstance.ask(object, handler, writer.finish(), surface);
 }
 
 /** `run(method, call)` runs one method by its number and returns its answer. */
@@ -372,22 +400,26 @@ export function crash(error) {
 
 // A Web Worker of a module runs the same WebAssembly without this object, so it has no classes.
 globalThis.__whisker_modules = {
-  connect(from, finishCall, notifyCall, askCall) {
+  connect(from, finishCall, notifyCall, askCall, askWithSurfaceCall, requestFrameCall) {
     memory = from;
     finish = finishCall;
     sendToRust = notifyCall;
     askRust = askCall;
+    askRustWithSurface = askWithSurfaceCall;
+    requestRustFrame = requestFrameCall;
   },
   find: (name) => classes.findIndex((known) => known.name === name),
   check: (index) => classes[index].check,
   call: (index, method, start) => lend(() => classes[index].run(method, new Call(start))),
   isView: (index) => classes[index].create !== undefined,
   createView(index, low, high, parent) {
-    const target = classes[index].create(context);
+    const entry = { host: undefined, running: 0, ended: false };
+    const target = classes[index].create(new ViewContext(entry));
+    entry.host = target;
     ModuleInstance.attach(target, low, high);
     Object.assign(target.view.style, { width: "100%", height: "100%", boxSizing: "border-box" });
     parent.append(target.view);
-    return { host: target, running: 0, ended: false };
+    return entry;
   },
   runView(index, entry, member, start) {
     const call = new Call(start, entry);
@@ -405,6 +437,16 @@ globalThis.__whisker_modules = {
     });
   },
   propsApplied: (entry) => entry.host.propsApplied(),
+  runFrames(time) {
+    const due = frames;
+    frames = spareFrames ?? [];
+    spareFrames = undefined;
+    for (let index = 0; index < due.length; index += 2) {
+      if (!due[index].ended) due[index + 1](time);
+    }
+    due.length = 0;
+    spareFrames = due;
+  },
   closeView(entry) {
     ModuleInstance.detach(entry.host);
     entry.host.view.remove();

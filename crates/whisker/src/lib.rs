@@ -96,6 +96,13 @@ pub use whisker_runtime::module_object::{
     Done, Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
 };
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use whisker_runtime::DmabufPresenter;
+#[cfg(target_os = "linux")]
+pub use whisker_runtime::{DmabufFrame, DmabufPlane, DmabufSink};
+pub use whisker_runtime::{NativeSurface, SurfaceHandle};
+
 /// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
 /// and [`data`](macro@crate::data) expansions.
 #[doc(hidden)]
@@ -390,7 +397,8 @@ pub mod __main_runtime {
 ))]
 pub mod __driver_runtime {
     pub use whisker_driver::ffi_object::{
-        ask_module, finish_module_call, notify_module, set_module_resolver,
+        ask_module, ask_module_named, ask_module_with_surface, finish_module_call, notify_module,
+        set_module_resolver,
     };
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,

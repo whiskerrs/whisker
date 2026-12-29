@@ -455,7 +455,11 @@ fn scroller_at(
 ///
 /// It runs outside Whisker's commit, so it may update the runtime.
 pub fn request_view_frame(callback: impl FnOnce(f64) + 'static) {
-    VIEW_FRAMES.with_borrow_mut(|frames| frames.push(Box::new(callback)));
+    push_view_frame(Box::new(callback));
+}
+
+pub(crate) fn push_view_frame(callback: ViewFrame) {
+    VIEW_FRAMES.with_borrow_mut(|frames| frames.push(callback));
     request_frame();
 }
 

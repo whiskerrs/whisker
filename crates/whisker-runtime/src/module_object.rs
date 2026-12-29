@@ -20,6 +20,7 @@ use futures_util::future::{AbortHandle, AbortRegistration, Abortable};
 
 use crate::RuntimeDispatcher;
 use crate::lifetime::{Execution, NestedExecution};
+use crate::native_surface::NativeSurface;
 use crate::reactive::error::{ErrorPhase, catch};
 use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
@@ -223,8 +224,10 @@ pub trait Handled: Copy + 'static {
 #[doc(hidden)]
 pub struct ViewEvent<T: 'static> {
     pub name: &'static str,
-    /// `None` when the value does not have the types of the handler's arguments.
-    pub run: fn(T, &view::Arguments<'_>) -> Option<()>,
+    /// Whether the C++ side waits for it.
+    pub is_answered: bool,
+    /// `None` when the values do not have the types of the handler's arguments.
+    pub run: fn(T, &view::Arguments<'_>, Option<&NativeSurface>) -> Option<WhiskerValue>,
 }
 
 /// The handlers of a module as a value, because a module may have none.
@@ -571,12 +574,8 @@ pub fn create<T: Object + Module>(
     )?;
     let owner = pending.owner;
     let object = T::from_id(id);
-    let receiver = T::HANDLERS.map(|handlers| -> Rc<dyn Receiver> {
-        Rc::new(Receiving {
-            object,
-            receive: handlers.receive,
-        })
-    });
+    let receiver = T::HANDLERS
+        .map(|handlers| -> Rc<dyn Receiver> { Rc::new(Receiving::new(object, &handlers)) });
     OBJECTS.with_borrow_mut(|objects| {
         objects.slots[id.slot()].live = Some(Live {
             target,
@@ -595,17 +594,53 @@ pub fn create<T: Object + Module>(
 /// The Rust object that the handlers of one Host object reach.
 trait Receiver {
     fn receive(&self, handler: u32, reader: &mut Reader<'_>, answer: &mut Vec<u8>) -> bool;
+    fn receive_named(
+        &self,
+        handler: &str,
+        arguments: &Arguments<'_>,
+        surface: Option<&NativeSurface>,
+    ) -> Option<WhiskerValue>;
     fn object(&self) -> &dyn Any;
 }
 
-struct Receiving<T> {
+struct Receiving<T: 'static> {
     object: T,
     receive: Receive<T>,
+    events: &'static [ViewEvent<T>],
+}
+
+impl<T: Copy + 'static> Receiving<T> {
+    fn new(object: T, handlers: &HandlerTable<T>) -> Self {
+        Self {
+            object,
+            receive: handlers.receive,
+            events: handlers.events,
+        }
+    }
 }
 
 impl<T: Copy + 'static> Receiver for Receiving<T> {
     fn receive(&self, handler: u32, reader: &mut Reader<'_>, answer: &mut Vec<u8>) -> bool {
         (self.receive)(self.object, handler, reader, answer)
+    }
+
+    fn receive_named(
+        &self,
+        handler: &str,
+        arguments: &Arguments<'_>,
+        surface: Option<&NativeSurface>,
+    ) -> Option<WhiskerValue> {
+        let event = self
+            .events
+            .iter()
+            .find(|event| event.is_answered && event.name == handler);
+        let answer = event.and_then(|event| (event.run)(self.object, arguments, surface));
+        if answer.is_none() {
+            eprintln!(
+                "[whisker] no handler with an answer named `{handler}` takes these arguments"
+            );
+        }
+        answer
     }
 
     fn object(&self) -> &dyn Any {
@@ -629,7 +664,7 @@ impl Notification {
     fn apply(self, receiver: &dyn Receiver) {
         match self {
             Self::Packed { handler, arguments } => {
-                receiver.receive(handler, &mut Reader(&arguments), &mut Vec::new());
+                receiver.receive(handler, &mut Reader::new(&arguments), &mut Vec::new());
             }
             Self::Rust(call) => call(receiver),
             Self::End => {}
@@ -775,19 +810,38 @@ pub fn ask_packed<R>(
     id: i64,
     handler: u32,
     arguments: &[u8],
+    surface: Option<&NativeSurface>,
     read: impl FnOnce(&[u8]) -> R,
 ) -> Option<R> {
     // The handler can call the Host, which can ask again.
     let mut answer = ANSWER.take();
     answer.clear();
+    let mut reader = Reader {
+        bytes: arguments,
+        surface,
+    };
     let answered = ask(Id(id), |receiver| {
         receiver
-            .receive(handler, &mut Reader(arguments), &mut answer)
+            .receive(handler, &mut reader, &mut answer)
             .then_some(())
     });
     let read = answered.map(|()| read(&answer));
     ANSWER.set(answer);
     read
+}
+
+/// Runs a handler with an answer for a View written in C++, which knows its name. `None` once the
+/// object has ended.
+#[doc(hidden)]
+pub fn ask_named(
+    id: i64,
+    handler: &str,
+    arguments: &WhiskerValue,
+    surface: Option<&NativeSurface>,
+) -> Option<WhiskerValue> {
+    ask(Id(id), |receiver| {
+        receiver.receive_named(handler, &Arguments::of(arguments), surface)
+    })
 }
 
 /// Runs a handler with an answer, also while Rust waits for the Host.
@@ -1386,13 +1440,30 @@ impl<T> ModuleContext<T> {
 
 /// Reads the values generated glue packs into one buffer.
 #[doc(hidden)]
-pub struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a> {
+    bytes: &'a [u8],
+    /// Comes beside the bytes, because only the platform's boundary can convert it.
+    surface: Option<&'a NativeSurface>,
+}
 
 impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            surface: None,
+        }
+    }
+
     fn take(&mut self, length: usize) -> &'a [u8] {
-        let (taken, rest) = self.0.split_at(length);
-        self.0 = rest;
+        let (taken, rest) = self.bytes.split_at(length);
+        self.bytes = rest;
         taken
+    }
+
+    pub fn surface(&mut self) -> NativeSurface {
+        self.surface
+            .expect("generated glue passes a surface to this handler")
+            .clone()
     }
 
     fn flag(&mut self) -> bool {
@@ -1491,6 +1562,10 @@ impl Shape for f32 {
 
 impl Shape for f64 {
     const CHECK: u64 = hash_text(HASH_START, "f64");
+}
+
+impl Shape for NativeSurface {
+    const CHECK: u64 = hash_text(HASH_START, "NativeSurface");
 }
 
 impl Shape for str {
@@ -1744,7 +1819,7 @@ impl<T: Field> Collection for Vec<T> {
     }
 
     fn unpack(bytes: &[u8]) -> Self {
-        let mut reader = Reader(bytes);
+        let mut reader = Reader::new(bytes);
         (0..reader.length()).map(|_| T::read(&mut reader)).collect()
     }
 }
@@ -1765,7 +1840,7 @@ impl<T: Field> Collection for BTreeMap<String, T> {
     }
 
     fn unpack(bytes: &[u8]) -> Self {
-        let mut reader = Reader(bytes);
+        let mut reader = Reader::new(bytes);
         (0..reader.length())
             .map(|_| (String::read(&mut reader), T::read(&mut reader)))
             .collect()
@@ -1774,7 +1849,7 @@ impl<T: Field> Collection for BTreeMap<String, T> {
 
 #[doc(hidden)]
 pub fn unpack<T: Field>(answer: &Answer) -> T {
-    T::read(&mut Reader(&answer.bytes))
+    T::read(&mut Reader::new(&answer.bytes))
 }
 
 #[doc(hidden)]
@@ -1871,12 +1946,12 @@ mod tests {
     #[test]
     fn reads_the_layout_the_hosts_pack() {
         let bytes = [2, 0, 0, 0, 0xC3, 0xA9, 1, 0, 1, 0, 0, 0, 0];
-        let mut reader = Reader(&bytes);
+        let mut reader = Reader::new(&bytes);
         assert_eq!(String::read(&mut reader), "é");
         assert!(bool::read(&mut reader));
         assert_eq!(Option::<String>::read(&mut reader), None);
         assert_eq!(Option::<String>::read(&mut reader), Some(String::new()));
-        assert!(reader.0.is_empty());
+        assert!(reader.bytes.is_empty());
     }
 
     #[test]

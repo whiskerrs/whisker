@@ -1,15 +1,22 @@
 //! Adapter between generated module glue and the runtime's module objects.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use whisker_driver_sys::{
     CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_NONE, MODULE_ANSWER_UTF8,
     MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_BORROWED, MODULE_ARGUMENT_BYTES,
     MODULE_ARGUMENT_NUMBER, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MobileModuleAnswer,
-    MobileModuleArgument, MobileModuleClass, ResolveModuleCallback, WhiskerStringRef,
+    MobileModuleArgument, MobileModuleClass, ModuleResultCallback, ResolveModuleCallback,
+    WhiskerStringRef, WhiskerValueRaw,
 };
 use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass};
+
+use crate::value_codec::{RawValueArena, decode_value};
+
+#[path = "native_surface.rs"]
+mod native_surface;
 
 static RESOLVE: OnceLock<ResolveModuleCallback> = OnceLock::new();
 
@@ -149,18 +156,77 @@ pub unsafe fn ask_module(
     count: usize,
     answered: *mut usize,
 ) -> *const u8 {
-    let arguments = match count {
-        0 => &[],
-        // SAFETY: the caller guarantees `count` readable bytes.
-        _ => unsafe { std::slice::from_raw_parts(arguments, count) },
-    };
-    let answer = whisker_runtime::module_object::ask_packed(object, handler, arguments, |answer| {
-        (answer.as_ptr(), answer.len())
-    });
+    // SAFETY: the caller guarantees `count` readable bytes.
+    let arguments = unsafe { bytes(arguments, count) };
+    let answer =
+        whisker_runtime::module_object::ask_packed(object, handler, arguments, None, |answer| {
+            (answer.as_ptr(), answer.len())
+        });
     let (data, length) = answer.unwrap_or((std::ptr::null(), 0));
     // SAFETY: the caller guarantees that it can be written.
     unsafe { *answered = length };
     data
+}
+
+unsafe fn bytes<'a>(start: *const u8, count: usize) -> &'a [u8] {
+    match count {
+        0 => &[],
+        // SAFETY: the caller guarantees `count` readable bytes.
+        _ => unsafe { std::slice::from_raw_parts(start, count) },
+    }
+}
+
+/// Calls a handler that takes a surface and returns `Done`, on the UI thread.
+///
+/// # Safety
+///
+/// `arguments` holds `count` bytes. `surface` is an `ANativeWindow`, a `CAMetalLayer`, or a
+/// DirectComposition surface handle, and is valid during the call.
+pub unsafe fn ask_module_with_surface(
+    object: i64,
+    handler: u32,
+    arguments: *const u8,
+    count: usize,
+    surface: *mut c_void,
+) {
+    // SAFETY: the caller guarantees `count` readable bytes.
+    let arguments = unsafe { bytes(arguments, count) };
+    let surface = NonNull::new(surface).expect("the Host passes a surface");
+    // SAFETY: the caller guarantees that it is valid.
+    let surface = unsafe { native_surface::retain(surface) };
+    whisker_runtime::module_object::ask_packed(object, handler, arguments, Some(&surface), |_| ());
+}
+
+/// Calls a handler with an answer for a View written in C++, on the UI thread. Calls `result` with
+/// the answer, unless the object is gone.
+///
+/// # Safety
+///
+/// `handler` holds `handler_len` bytes of UTF-8 and `arguments` a well-formed value. `surface` is
+/// null or as in [`ask_module_with_surface`].
+pub unsafe fn ask_module_named(
+    object: i64,
+    handler: *const u8,
+    handler_len: usize,
+    arguments: *const WhiskerValueRaw,
+    surface: *mut c_void,
+    result: ModuleResultCallback,
+    result_data: *mut c_void,
+) {
+    // SAFETY: the caller guarantees all three.
+    let (handler, arguments, surface) = unsafe {
+        (
+            bytes(handler, handler_len),
+            decode_value(arguments),
+            NonNull::new(surface).map(|surface| native_surface::retain(surface)),
+        )
+    };
+    let handler = std::str::from_utf8(handler).expect("the Host passes UTF-8");
+    let answer =
+        whisker_runtime::module_object::ask_named(object, handler, &arguments, surface.as_ref());
+    if let Some(answer) = answer {
+        result(result_data, &RawValueArena::default().encode(&answer));
+    }
 }
 
 const EMPTY: MobileModuleArgument = MobileModuleArgument {

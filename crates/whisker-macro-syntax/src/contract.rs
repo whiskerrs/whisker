@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Changes whenever generated glue stops matching the Rust side it was written for.
-pub const GLUE_VERSION: u32 = 7;
+pub const GLUE_VERSION: u32 = 8;
 
 /// The boundary passes the object, the arguments and the number of an `async` call in one fixed
 /// array of 16.
@@ -97,6 +97,8 @@ pub enum Type {
     Map(Box<Type>),
     /// `whisker::css::Color`, only as a style.
     Color,
+    /// `NativeSurface`, only as an argument of a handler that returns `Done`.
+    Surface,
     Data(Ident),
 }
 
@@ -262,6 +264,20 @@ pub struct Handler {
     pub name: Ident,
     pub arguments: Vec<(Ident, Type)>,
     pub answer: Answer,
+}
+
+impl Handler {
+    /// The name of its `NativeSurface`, which the Host passes on its own.
+    pub fn surface(&self) -> Option<&Ident> {
+        let mut arguments = self.arguments.iter();
+        arguments.find_map(|(name, ty)| matches!(ty, Type::Surface).then_some(name))
+    }
+
+    /// The arguments that the Host packs.
+    pub fn packed_arguments(&self) -> impl Iterator<Item = &(Ident, Type)> {
+        let arguments = self.arguments.iter();
+        arguments.filter(|(_, ty)| !matches!(ty, Type::Surface))
+    }
 }
 
 /// Whether the Host waits for a handler, and what it gets.
@@ -822,9 +838,23 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
             ));
         }
     }
+    let mut has_surface = false;
     let arguments = inputs
         .map(|argument| {
-            let (name, ty) = parse_argument(argument)?;
+            let (name, ty) = named_argument(argument)?;
+            if plain_name(ty).is_some_and(|name| name == "NativeSurface") {
+                if answer != Answer::Done {
+                    return Err(Error::new(argument.span(), SURFACE_PLACE));
+                }
+                if std::mem::replace(&mut has_surface, true) {
+                    return Err(Error::new(
+                        argument.span(),
+                        "a handler takes only one `NativeSurface`",
+                    ));
+                }
+                return Ok((name, Type::Surface));
+            }
+            let ty = parse_type(ty)?;
             if contains(&ty, &Type::Str) {
                 return Err(Error::new(
                     argument.span(),
@@ -850,6 +880,9 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
         answer,
     })
 }
+
+const SURFACE_PLACE: &str =
+    "a `NativeSurface` can only be an argument of a handler that returns `Done`";
 
 fn parse_answer(output: &ReturnType) -> Result<Answer> {
     let ReturnType::Type(_, ty) = output else {
@@ -1022,6 +1055,7 @@ fn parse_type(ty: &syn::Type) -> Result<Type> {
             ty.span(),
             format!("`{name}` is not implemented yet"),
         )),
+        "NativeSurface" => Err(Error::new(ty.span(), SURFACE_PLACE)),
         _ => Ok(Type::Data(name)),
     }
 }
@@ -1323,6 +1357,7 @@ fn type_value(ty: &Type, data: &BTreeMap<String, Data>) -> std::result::Result<u
         Type::Str => hash_text(HASH_START, "str"),
         Type::String => hash_text(HASH_START, "String"),
         Type::Bytes => hash_text(HASH_START, "bytes"),
+        Type::Surface => hash_text(HASH_START, "NativeSurface"),
         Type::Color => unreachable!("only a style has it, which has no part"),
         Type::Option(inner) => {
             hash_number(hash_text(HASH_START, "Option"), type_value(inner, data)?)
@@ -1746,10 +1781,39 @@ mod tests {
             ),
             ("impl P { async fn on(&self) {} }", "not implemented yet"),
             ("impl P { fn on() {} }", "not implemented yet"),
+            (
+                "impl P { fn on(&self, a: NativeSurface) {} }",
+                "returns `Done`",
+            ),
+            (
+                "impl P { fn on(&self, a: NativeSurface) -> bool {} }",
+                "returns `Done`",
+            ),
+            (
+                "impl P { fn on(&self, a: Option<NativeSurface>) -> Done {} }",
+                "returns `Done`",
+            ),
+            (
+                "impl P { fn on(&self, a: NativeSurface, b: NativeSurface) -> Done {} }",
+                "only one",
+            ),
         ] {
             let message = parse(source).unwrap_err().to_string();
             assert!(message.contains(expected), "{source}: {message}");
         }
+    }
+
+    #[test]
+    fn a_surface_does_not_go_with_the_packed_arguments() {
+        let source = "impl P { fn on(&self, a: i32, b: NativeSurface, c: f32) -> Done {} }";
+        let handlers = parse_handlers(&syn::parse_str(source).unwrap()).unwrap();
+        let handler = &handlers.handlers[0];
+        assert_eq!(handler.surface().unwrap(), "b");
+        let packed: Vec<_> = handler
+            .packed_arguments()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        assert_eq!(packed, ["a", "c"]);
     }
 
     #[test]
