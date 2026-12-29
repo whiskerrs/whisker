@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use whisker_runtime::event::BindType;
 use whisker_runtime::module_object::{
-    Arguments, Field, Id, Measured, ModuleError, OBJECT, Object, Returned, ViewClass, ViewEvent,
-    ViewMeasure, ViewStyles, attach_view, view_class, wait_view, warn_missing_view,
+    Arguments, Failure, Field, Id, Measured, ModuleError, OBJECT, Object, Returned, ViewClass,
+    ViewEvent, ViewMeasure, ViewStyles, attach_view, view_class, wait_view, warn_missing_view,
 };
 use whisker_runtime::reactive::{RwSignal, Signal, StoredValue, effect, on_cleanup, on_mount};
 use whisker_runtime::value::WhiskerValue;
@@ -302,14 +302,14 @@ impl Link {
     }
 
     /// Runs an `async` operation, whose last argument is the number `arguments` receives.
-    pub async fn wait<R: Returned + 'static>(
+    pub async fn wait<R: Returned + 'static, E: Failure + 'static>(
         self,
         member: u32,
         arguments: impl FnOnce(i64) -> WhiskerValue,
-    ) -> Result<R, ModuleError> {
+    ) -> Result<R, E> {
         match self.current().ok_or(ModuleError::Detached)? {
             (element, Target::Object(id)) => wait_view(id, element, member, arguments).await,
-            _ => Err(ModuleError::Unavailable),
+            _ => Err(ModuleError::Unavailable.into()),
         }
     }
 }

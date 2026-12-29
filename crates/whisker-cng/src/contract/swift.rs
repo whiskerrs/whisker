@@ -20,7 +20,7 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
         out.push_str("import QuartzCore\n");
     }
     for data in &contract.data {
-        data_struct(&mut out, data)?;
+        data_type(&mut out, data, contract.error(data))?;
     }
     for data in contract.read_data() {
         read_function(&mut out, data)?;
@@ -31,7 +31,7 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
     writeln!(out, "\npublic func _whiskerRegisterModules_{target}() {{")?;
     for object in &contract.objects {
         match &object.methods.constructor {
-            Some(constructor) => glue(&mut out, object, constructor, crate_name)?,
+            Some(constructor) => glue(&mut out, contract, object, constructor, crate_name)?,
             None => view_glue(&mut out, object, crate_name)?,
         }
     }
@@ -39,10 +39,20 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
     Ok(out)
 }
 
-fn data_struct(out: &mut String, data: &Data) -> Result<()> {
+/// `error` is the check value when methods throw this type.
+fn data_type(out: &mut String, data: &Data, error: Option<u64>) -> Result<()> {
     let object = name(&data.name.unraw().to_string());
-    let fields = match &data.kind {
-        DataKind::Struct(fields) => fields,
+    let mut write = String::new();
+    match &data.kind {
+        DataKind::Struct(fields) => {
+            writeln!(out, "\nstruct {object}: Equatable {{")?;
+            for (field, ty) in fields {
+                writeln!(out, "    var {}: {}", member(field), swift_type(ty))?;
+                let value = format!("value.{}", member(field));
+                writeln!(write, "        {}", write_value(&value, ty))?;
+            }
+            writeln!(out, "}}")?;
+        }
         DataKind::Enum(cases) => {
             let cases: Vec<_> = cases.iter().map(|case| name(&case_name(case))).collect();
             writeln!(
@@ -50,50 +60,110 @@ fn data_struct(out: &mut String, data: &Data) -> Result<()> {
                 "\nenum {object}: UInt32 {{\n    case {}\n}}",
                 cases.join(", ")
             )?;
-            writeln!(
-                out,
-                "\nprivate extension ModuleWriter {{\n    mutating func put(_ value: {object}) {{\n        position(value.rawValue)\n    }}\n}}"
-            )?;
-            return Ok(());
+            writeln!(write, "        position(value.rawValue)")?;
         }
-    };
-    writeln!(out, "\nstruct {object}: Equatable {{")?;
-    for (field, ty) in fields {
-        writeln!(out, "    var {}: {}", member(field), swift_type(ty))?;
+        DataKind::Cases(cases) => {
+            writeln!(out, "\nenum {object}: Equatable {{")?;
+            writeln!(write, "        switch value {{")?;
+            for (position, case) in cases.iter().enumerate() {
+                let types: Vec<_> = case
+                    .fields
+                    .iter()
+                    .map(|(field, ty)| format!("{}{}", case_label(case, field), swift_type(ty)))
+                    .collect();
+                let bound: Vec<_> = (0..types.len())
+                    .map(|index| format!("let v{index}"))
+                    .collect();
+                let name = name(&case_name(&case.name));
+                writeln!(out, "    case {name}{}", in_parentheses(&types))?;
+                writeln!(write, "        case .{name}{}:", in_parentheses(&bound))?;
+                writeln!(write, "            position({position})")?;
+                for (index, (_, ty)) in case.fields.iter().enumerate() {
+                    writeln!(
+                        write,
+                        "            {}",
+                        write_value(&format!("v{index}"), ty)
+                    )?;
+                }
+            }
+            writeln!(out, "}}")?;
+            writeln!(write, "        }}")?;
+        }
     }
-    writeln!(out, "}}\n\nprivate extension ModuleWriter {{")?;
-    writeln!(out, "    mutating func put(_ value: {object}) {{")?;
-    for (field, ty) in fields {
+    writeln!(
+        out,
+        "\nprivate extension ModuleWriter {{\n    mutating func put(_ value: {object}) {{\n{write}    }}\n}}"
+    )?;
+    if let Some(check) = error {
         writeln!(
             out,
-            "        {}",
-            write_value(&format!("value.{}", member(field)), ty)
+            "\nextension {object}: ModuleFailure {{\n    func whiskerWrite(to writer: inout ModuleWriter) {{\n        writer.i64(Int64(bitPattern: {check:#018x}))\n        writer.put(self)\n    }}\n}}"
         )?;
     }
-    writeln!(out, "    }}\n}}")?;
     Ok(())
 }
 
+/// The value of `Text(String)` has no name.
+fn case_label(case: &Case, field: &Ident) -> String {
+    if case.is_tuple {
+        String::new()
+    } else {
+        format!("{}: ", label(field))
+    }
+}
+
+/// Swift warns about an argument label that is escaped without need.
+fn label(field: &Ident) -> String {
+    let label = camel_case(field);
+    match label.as_str() {
+        "inout" | "let" | "var" => name(&label),
+        _ => label,
+    }
+}
+
+fn in_parentheses(values: &[String]) -> String {
+    match values {
+        [] => String::new(),
+        values => format!("({})", values.join(", ")),
+    }
+}
+
+/// The reader moves with every field, and Swift evaluates them from left to right.
 fn read_function(out: &mut String, data: &Data) -> Result<()> {
     let object = name(&data.name.unraw().to_string());
-    let DataKind::Struct(fields) = &data.kind else {
-        writeln!(
-            out,
-            "\nprivate extension ModuleReader {{\n    mutating func read{}() -> {object} {{ packedCase() }}\n}}",
-            data.name.unraw()
-        )?;
-        return Ok(());
+    let body = match &data.kind {
+        DataKind::Enum(_) => "        packedCase()".to_owned(),
+        DataKind::Struct(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(field, ty)| format!("{}: {}", label(field), read_value("", ty)))
+                .collect();
+            format!("        {object}({})", fields.join(", "))
+        }
+        DataKind::Cases(cases) => {
+            let mut body = "        switch i32() {\n".to_owned();
+            for (position, case) in cases.iter().enumerate() {
+                let values: Vec<_> = case
+                    .fields
+                    .iter()
+                    .map(|(field, ty)| format!("{}{}", case_label(case, field), read_value("", ty)))
+                    .collect();
+                let name = name(&case_name(&case.name));
+                let values = in_parentheses(&values);
+                writeln!(
+                    body,
+                    "        case {position}: return {object}.{name}{values}"
+                )?;
+            }
+            body + &format!(
+                "        case let position: fatalError(\"{object} has no case \\(position)\")\n        }}"
+            )
+        }
     };
-    // The reader moves with every field, and Swift evaluates them from left to right.
-    let fields: Vec<_> = fields
-        .iter()
-        .map(|(field, ty)| format!("{}: {}", member(field), read_value("", ty)))
-        .collect();
     writeln!(
         out,
-        "\nprivate extension ModuleReader {{\n    mutating func read{}() -> {object} {{\n        {object}({})\n    }}\n}}",
+        "\nprivate extension ModuleReader {{\n    mutating func read{}() -> {object} {{\n{body}\n    }}\n}}",
         data.name.unraw(),
-        fields.join(", ")
     )?;
     Ok(())
 }
@@ -129,9 +199,9 @@ fn write_value(value: &str, ty: &Type) -> String {
         Type::Option(inner) => {
             format!("optional({value}) {{ $0.{} }}", write_value("$1", inner))
         }
-        Type::List(_) | Type::Map(_) | Type::Bytes | Type::Color | Type::Surface => {
-            unreachable!("only an argument contains it")
-        }
+        Type::List(inner) => format!("list({value}) {{ $0.{} }}", write_value("$1", inner)),
+        Type::Map(inner) => format!("map({value}) {{ $0.{} }}", write_value("$1", inner)),
+        Type::Bytes | Type::Color | Type::Surface => unreachable!("no packed value contains it"),
         Type::Unit => String::new(),
     }
 }
@@ -323,7 +393,13 @@ fn view_glue(out: &mut String, object: &Object, crate_name: &str) -> Result<()> 
     Ok(())
 }
 
-fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &str) -> Result<()> {
+fn glue(
+    out: &mut String,
+    contract: &Contract,
+    object: &Object,
+    constructor: &Method,
+    crate_name: &str,
+) -> Result<()> {
     let methods = &object.methods;
     let class = methods.object.unraw().to_string();
     let host = name(&class);
@@ -335,7 +411,7 @@ fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &st
         object.check
     )?;
     writeln!(out, "        switch method {{")?;
-    let arguments: String = passed(constructor)
+    let arguments: String = passed(contract, constructor)
         .zip(&constructor.arguments)
         .map(|(value, (argument, _))| format!(", {}: {value}", member(argument)))
         .collect();
@@ -362,7 +438,7 @@ fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &st
                 "        case {number}:\n{}",
                 start(
                     method,
-                    passed(method),
+                    passed(contract, method),
                     &format!("($0 as any {class}Methods)"),
                     &format!("call.start({host}.self, {}) {{", method.arguments.len() + 1)
                 )
@@ -373,7 +449,7 @@ fn glue(out: &mut String, object: &Object, constructor: &Method, crate_name: &st
             "{}{find}.{}({})",
             if method.fallible { "try " } else { "" },
             member(&method.name),
-            passed(method).collect::<Vec<_>>().join(", ")
+            passed(contract, method).collect::<Vec<_>>().join(", ")
         );
         let body = match &method.output {
             Type::Unit => run,
@@ -426,19 +502,19 @@ fn start(
 }
 
 /// Reads the arguments of a call. Index 0 is the object.
-fn passed(method: &Method) -> impl Iterator<Item = String> {
+fn passed(contract: &Contract, method: &Method) -> impl Iterator<Item = String> {
     method
         .arguments
         .iter()
         .enumerate()
         .map(|(index, (_, ty))| match ty {
+            ty if contract.packs(ty) => {
+                format!("call.packed({}) {{ {} }}", index + 1, read_value("$0.", ty))
+            }
             Type::Bool => format!("call.bool({})", index + 1),
             Type::I32 | Type::I64 => format!("call.integer({})", index + 1),
             Type::F32 | Type::F64 => format!("call.number({})", index + 1),
             Type::Data(_) => format!("call.position({})", index + 1),
-            Type::List(_) | Type::Map(_) => {
-                format!("call.packed({}) {{ {} }}", index + 1, read_value("$0.", ty))
-            }
             Type::Bytes => format!("call.bytes({})", index + 1),
             _ => format!("call.text({})", index + 1),
         })
@@ -530,8 +606,27 @@ fn name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clip, notes};
+    use super::super::tests::{clip, notes, paint};
     use super::*;
+
+    #[test]
+    fn data_with_a_structure_goes_both_ways() {
+        let glue = render(&paint(), "a-paint", "Paint").unwrap();
+        for expected in [
+            "enum Shade: Equatable {\n    case none\n    case string(String)\n    case mixed(parts: [Shape], in: Space)\n}\n",
+            "        case .mixed(let v0, let v1):\n            position(2)\n            list(v0) { $0.put($1) }\n            put(v1)\n",
+            "        case 0: return Shade.none\n        case 1: return Shade.string(text())\n        case 2: return Shade.mixed(parts: list { $0.readShape() }, in: readSpace())\n",
+            "extension Spilled: ModuleFailure {\n    func whiskerWrite(to writer: inout ModuleWriter) {\n        writer.i64(Int64(bitPattern: 0x",
+            "        map(value.points) { $0.f64($1) }\n",
+            "brush: call.packed(1) { $0.readBrush() }, title: call.packed(2) { $0.optional { $0.text() } }))",
+            ".fill(call.packed(1) { $0.readShade() }, call.packed(2) { $0.optional { $0.readSpace() } }, call.packed(3) { $0.list { $0.list { $0.i32() } } })\n            var writer = ModuleWriter()\n            writer.list(value) { $0.put($1) }\n",
+            ".why(call.position(1))",
+            "    final func palette() -> [Brush]? {\n        ModuleGlue.ask(self, 1) { _ in } read: { $0.list { $0.readBrush() } }\n",
+        ] {
+            assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
+        }
+        assert!(!glue.contains("extension Shade: ModuleFailure"));
+    }
 
     #[test]
     fn a_view_reads_its_arguments_from_the_frame() {

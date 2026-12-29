@@ -6,7 +6,9 @@ use std::convert::Infallible;
 use std::rc::Rc;
 
 use futures_channel::oneshot;
-use whisker::__module::{Answer, Argument, NativeClass, Object, finish, set_native_resolver};
+use whisker::__module::{
+    Answer, Argument, NativeClass, Object, Thrown, finish, set_native_resolver,
+};
 use whisker::prelude::*;
 use whisker::task::{JoinHandle, spawn_local};
 use whisker::test::{mount, set_host, settled};
@@ -254,7 +256,7 @@ impl NativeClass for PageClass {
         1
     }
 
-    fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+    fn call(&self, _: u32, _: &[Argument<'_>]) -> Result<Answer, Thrown> {
         panic!("a View receives everything with a frame")
     }
 }

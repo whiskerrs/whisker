@@ -23,6 +23,12 @@ public class ModuleClass internal constructor(
     @JvmField internal val view: Int = 0,
 )
 
+/** An error that a contract declares. Implemented by generated code. */
+public interface ModuleFailure {
+    /** Packs the check value and the error. */
+    public fun whiskerWrite(writer: ModuleWriter)
+}
+
 /** The generated glue of one View. */
 public interface ViewGlue {
     public fun create(context: ViewContext): ModuleView
@@ -407,13 +413,17 @@ public object ModuleGlue {
         throw thrown
     }
 
-    /** One byte for the case of `ModuleError`, then the message. */
+    /** One byte for the case of `ModuleError` or 3 for a [ModuleFailure], then the message. */
     @JvmStatic
     @JvmName("describe")
     internal fun describe(thrown: Throwable): ByteArray = when (thrown) {
         is ModuleError.Unavailable -> byteArrayOf(0)
         is ModuleError.Detached -> byteArrayOf(1)
         is ModuleError.Host -> byteArrayOf(2) + thrown.message.toByteArray()
+        is ModuleFailure -> byteArrayOf(3) + ModuleWriter().apply {
+            text(thrown.toString())
+            thrown.whiskerWrite(this)
+        }.finish()
         // `OutOfMemoryError` and the like leave the process in an unknown state.
         is Error -> crash(thrown)
         else -> byteArrayOf(2) + thrown.toString().toByteArray()
@@ -516,6 +526,19 @@ public class ModuleWriter(capacity: Int = 256) {
     public inline fun <T : Any> optional(value: T?, write: (T) -> Unit) {
         bool(value != null)
         if (value != null) write(value)
+    }
+
+    public inline fun <T> list(items: List<T>, write: (T) -> Unit) {
+        position(items.size)
+        for (item in items) write(item)
+    }
+
+    public inline fun <T> map(entries: Map<String, T>, write: (T) -> Unit) {
+        position(entries.size)
+        for ((key, value) in entries) {
+            text(key)
+            write(value)
+        }
     }
 
     public fun finish(): ByteArray = bytes.copyOf(length)

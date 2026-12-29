@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use whisker::__module::{Answer, Argument, NativeClass, Object, set_native_resolver};
+use whisker::__module::{Answer, Argument, NativeClass, Object, Thrown, set_native_resolver};
 use whisker::{ModuleContext, ModuleError};
 
 #[whisker::data]
@@ -47,7 +47,7 @@ impl NativeClass for AlbumClass {
         Album::CHECK
     }
 
-    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown> {
         if method == 0 {
             CREATED.set(format!("{:?}", &arguments[1..]));
         }

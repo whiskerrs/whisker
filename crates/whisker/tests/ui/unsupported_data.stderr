@@ -1,0 +1,46 @@
+error[E0277]: `Fill` cannot be an argument of a View yet
+  --> tests/ui/unsupported_data.rs:12:1
+   |
+12 | #[whisker::methods(Photo)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ of the types with `#[whisker::data]`, only an enum without values is implemented so far
+   |
+help: the trait `whisker::__module::Case` is not implemented for `Fill`
+  --> tests/ui/unsupported_data.rs:4:1
+   |
+ 4 | enum Fill {
+   | ^^^^^^^^^
+help: the trait `whisker::__module::Case` is implemented for `LoadError`
+  --> tests/ui/unsupported_data.rs:18:1
+   |
+18 | #[whisker::data]
+   | ^^^^^^^^^^^^^^^^
+note: required by a bound in `whisker::__module::case_value`
+  --> $WORKSPACE/crates/whisker-runtime/src/module_object/view.rs
+   |
+   | pub fn case_value(case: &impl Case) -> WhiskerValue {
+   |                               ^^^^ required by this bound in `case_value`
+   = note: this error originates in the attribute macro `whisker::methods` which comes from the expansion of the attribute macro `whisker::data` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `LoadError` cannot be the error of a module's method
+  --> tests/ui/unsupported_data.rs:26:1
+   |
+26 | #[whisker::methods(Album)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ it needs `#[whisker::data]` and `impl From<ModuleError>`
+   |
+help: the trait `From<ModuleError>` is not implemented for `LoadError`
+  --> tests/ui/unsupported_data.rs:19:1
+   |
+19 | enum LoadError {
+   | ^^^^^^^^^^^^^^
+help: the trait `whisker::__module::Failure` is implemented for `ModuleError`
+  --> $WORKSPACE/crates/whisker-runtime/src/module_object.rs
+   |
+   | impl Failure for ModuleError {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `LoadError` to implement `whisker::__module::Failure`
+note: required by a bound in `whisker::__module::call`
+  --> $WORKSPACE/crates/whisker-runtime/src/module_object.rs
+   |
+   | pub fn call<S: 'static, R: Returned, E: Failure>(
+   |                                         ^^^^^^^ required by this bound in `call`
+   = note: this error originates in the attribute macro `whisker::methods` (in Nightly builds, run with -Z macro-backtrace for more info)

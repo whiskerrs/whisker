@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use wasm_bindgen::prelude::*;
 use whisker::__module::{
-    Answer, Argument, ModuleError, NativeClass, ask_packed, finish, notify_packed,
+    Answer, Argument, ModuleError, NativeClass, Thrown, ask_packed, finish, notify_packed,
     set_host_spawner, set_native_resolver,
 };
 use whisker::{NativeSurface, WhiskerValue};
@@ -95,6 +95,10 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn describe(this: &Modules, error: &JsValue) -> String;
+
+    /// What [`decode_thrown`] reads.
+    #[wasm_bindgen(method)]
+    fn thrown(this: &Modules, error: &JsValue) -> JsValue;
 }
 
 /// One argument in the layout `runtime.js` reads.
@@ -116,11 +120,7 @@ pub(crate) fn install() {
 fn connect() {
     let finish = Closure::<dyn Fn(f64, bool, JsValue)>::new(|call, failed, value: JsValue| {
         let result = if failed {
-            // Without a message the View is gone.
-            Err(match value.as_string() {
-                Some(message) => ModuleError::Host { message },
-                None => ModuleError::Detached,
-            })
+            Err(decode_thrown(&value))
         } else {
             Ok(decode(&value))
         };
@@ -275,7 +275,7 @@ impl NativeClass for JsClass {
         with_modules(|modules| modules.check(self.0)).unwrap_or_default()
     }
 
-    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, ModuleError> {
+    fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown> {
         let mut words = [[0; 2]; MAX_ARGUMENTS];
         for (words, argument) in words[..arguments.len()].iter_mut().zip(arguments) {
             *words = encode(argument);
@@ -284,11 +284,9 @@ impl NativeClass for JsClass {
             modules
                 .call(self.0, method, words.as_ptr())
                 .map(|answer| decode(&answer))
-                .map_err(|error| ModuleError::Host {
-                    message: modules.describe(&error),
-                })
+                .map_err(|error| decode_thrown(&modules.thrown(&error)))
         })
-        .unwrap_or(Err(ModuleError::Unavailable))
+        .unwrap_or(Err(ModuleError::Unavailable.into()))
     }
 }
 
@@ -327,6 +325,17 @@ fn decode(answer: &JsValue) -> Answer {
         decoded.text = answer.as_string();
     }
     decoded
+}
+
+fn decode_thrown(error: &JsValue) -> Thrown {
+    if let Some(packed) = error.dyn_ref::<js_sys::Uint8Array>() {
+        return Thrown::unpack(&packed.to_vec());
+    }
+    // Without a message the View is gone.
+    Thrown::Module(match error.as_string() {
+        Some(message) => ModuleError::Host { message },
+        None => ModuleError::Detached,
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
