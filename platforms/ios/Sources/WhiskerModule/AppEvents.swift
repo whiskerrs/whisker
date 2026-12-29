@@ -54,7 +54,7 @@ public enum AppEventReceivers {
         lock.lock()
         defer { lock.unlock() }
         if let found = created[ObjectIdentifier(type)] { return found }
-        precondition(!(type is ModuleInstance.Type), "Rust creates the objects of \(type)")
+        if type is ModuleInstance.Type { fatalError("Rust creates the objects of \(type)") }
         let object = (type as! NSObject.Type).init()
         created[ObjectIdentifier(type)] = object
         return object
