@@ -2,7 +2,7 @@ name: re-run unassigned jobs
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, host-conformance]
     types: [completed]
 
 permissions:
@@ -16,6 +16,7 @@ jobs:
     # A merge group's ref is gone once its required checks pass.
     if: >-
       github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.conclusion != 'skipped' &&
       github.event.workflow_run.event != 'merge_group' &&
       github.event.workflow_run.run_attempt < 3
     runs-on: ubuntu-latest
