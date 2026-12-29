@@ -10,9 +10,8 @@ use crate::{
     DocumentReference, FilterOp, FirebaseError, GeoPoint, ListenerRegistration, Map, Result, Value,
 };
 use std::collections::BTreeMap;
-use std::rc::Rc;
-use whisker::{ModuleError, Owner, RwSignal, Shared};
-use whisker_firebase_core::__private::{describe, registration};
+use whisker::{ModuleError, RwSignal};
+use whisker_firebase_core::__private::{Callback, describe, listen};
 use whisker_firebase_core::Timestamp;
 
 const SERVICE: &str = "firestore";
@@ -50,7 +49,7 @@ trait FirestoreClientSpec {
 /// Listens until it ends.
 #[whisker::module]
 pub(crate) struct DocumentListener {
-    callback: RwSignal<Callback<DocumentSnapshot>>,
+    callback: RwSignal<Callback<Result<DocumentSnapshot>>>,
 }
 
 #[whisker::methods(DocumentListener)]
@@ -61,18 +60,18 @@ pub(crate) trait DocumentListenerSpec {
 #[whisker::handlers]
 impl DocumentListener {
     fn on_change(&self, document: DocumentData) {
-        call(self.callback, document.try_into());
+        Callback::call(self.callback, document.try_into());
     }
 
     fn on_error(&self, error: NativeError) {
-        call(self.callback, Err(error.into()));
+        Callback::call(self.callback, Err(error.into()));
     }
 }
 
 /// Listens until it ends.
 #[whisker::module]
 struct QueryListener {
-    callback: RwSignal<Callback<QuerySnapshot>>,
+    callback: RwSignal<Callback<Result<QuerySnapshot>>>,
 }
 
 #[whisker::methods(QueryListener)]
@@ -83,11 +82,11 @@ trait QueryListenerSpec {
 #[whisker::handlers]
 impl QueryListener {
     fn on_change(&self, results: QueryData) {
-        call(self.callback, results.try_into());
+        Callback::call(self.callback, results.try_into());
     }
 
     fn on_error(&self, error: NativeError) {
-        call(self.callback, Err(error.into()));
+        Callback::call(self.callback, Err(error.into()));
     }
 }
 
@@ -259,9 +258,9 @@ pub(crate) fn listen_document(
     options: SnapshotOptions,
     callback: impl Fn(Result<DocumentSnapshot>) + 'static,
 ) -> Result<ListenerRegistration> {
-    listen(|| {
+    listen::<_, NativeError>(|| {
         let listener = DocumentListener::new(path, options.include_metadata_changes)?;
-        listener.callback.set(Callback(Some(Rc::new(callback))));
+        listener.callback.set(Callback::new(callback));
         Ok(listener.shared())
     })
 }
@@ -272,39 +271,11 @@ pub(crate) fn listen_query(
     callback: impl Fn(Result<QuerySnapshot>) + 'static,
 ) -> Result<ListenerRegistration> {
     let query = query.try_into()?;
-    listen(|| {
+    listen::<_, NativeError>(|| {
         let listener = QueryListener::new(query, options.include_metadata_changes)?;
-        listener.callback.set(Callback(Some(Rc::new(callback))));
+        listener.callback.set(Callback::new(callback));
         Ok(listener.shared())
     })
-}
-
-/// Only the registration keeps the listener. The component that calls this can go away.
-fn listen<T: Copy + 'static>(
-    start: impl FnOnce() -> HostResult<Shared<T>>,
-) -> Result<ListenerRegistration> {
-    if whisker::runtime_dispatcher().is_none() {
-        return Err(NativeError::from(ModuleError::Unavailable).into());
-    }
-    let creator = Owner::detached_root();
-    let listener = creator.with(start);
-    creator.dispose();
-    Ok(registration(listener?))
-}
-
-struct Callback<T>(Option<Rc<dyn Fn(Result<T>)>>);
-
-impl<T> Default for Callback<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-fn call<T: 'static>(callback: RwSignal<Callback<T>>, snapshot: Result<T>) {
-    // The callback can drop its registration, which frees the signal.
-    if let Some(callback) = callback.with_untracked(|callback| callback.0.clone()) {
-        callback(snapshot);
-    }
 }
 
 impl From<ModuleError> for NativeError {

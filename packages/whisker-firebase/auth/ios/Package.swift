@@ -18,9 +18,7 @@ let package = Package(
                 .product(name: "WhiskerModule", package: "whisker"),
                 .product(name: "FirebaseAuth", package: "firebase-ios-sdk"),
                 .product(name: "GULAppDelegateSwizzler", package: "GoogleUtilities"),
-            ],
-            path: "ios/Sources/WhiskerFirebaseAuth",
-            plugins: [.plugin(name: "WhiskerModuleCodegenPlugin", package: "whisker")]
+            ]
         ),
     ]
 )

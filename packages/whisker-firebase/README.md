@@ -287,7 +287,7 @@ cargo run -p whisker-cli --bin whisker -- --no-tui run ios \
 # Or replace ios with android, using the Android Emulator.
 ```
 
-The example reaches the emulators at `127.0.0.1` on iOS Simulator and `10.0.2.2` on Android Emulator. It exercises typed documents, transforms, queries, batches, listeners and snapshot signals, security rules, anonymous and email sign-in, account linking, uploads, downloads, metadata, and listing. Success appears as `FIREBASE_SMOKE_OK` with the list of services that passed; any subset of the features can be enabled. With the demo configuration, FCM token requests fail with a Messaging error, which the smoke test reports. The app also requests notification permission and shows received messages; on iOS Simulator, send one with:
+The example reaches the emulators at `127.0.0.1` on iOS Simulator and `10.0.2.2` on Android Emulator. It exercises typed documents, transforms, queries, batches, listeners and snapshot signals, security rules, anonymous, email, and phone sign-in, account linking, uploads, downloads, metadata, and listing. Success appears as `FIREBASE_SMOKE_OK` with the list of services that passed; any subset of the features can be enabled. With the demo configuration, FCM token requests fail with a Messaging error, which the smoke test reports. The app also requests notification permission and shows received messages; on iOS Simulator, send one with:
 
 ```sh
 echo '{"aps": {"alert": {"title": "Hello", "body": "From simctl"}}, "gcm.message_id": "1", "kind": "smoke"}' \
