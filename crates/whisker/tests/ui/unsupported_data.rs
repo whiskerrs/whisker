@@ -1,3 +1,6 @@
+// Without this, the paths in the errors depend on the version of rustc.
+extern crate whisker_runtime;
+
 use whisker::ModuleError;
 
 #[whisker::data]

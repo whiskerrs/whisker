@@ -1,20 +1,20 @@
 error[E0277]: `Fill` cannot be an argument of a View yet
-  --> tests/ui/unsupported_data.rs:12:1
+  --> tests/ui/unsupported_data.rs:15:1
    |
-12 | #[whisker::methods(Photo)]
+15 | #[whisker::methods(Photo)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ of the types with `#[whisker::data]`, only an enum without values is implemented so far
    |
-help: the trait `whisker::__module::Case` is not implemented for `Fill`
-  --> tests/ui/unsupported_data.rs:4:1
+help: the trait `whisker_runtime::module_object::Case` is not implemented for `Fill`
+  --> tests/ui/unsupported_data.rs:7:1
    |
- 4 | enum Fill {
+ 7 | enum Fill {
    | ^^^^^^^^^
-help: the trait `whisker::__module::Case` is implemented for `LoadError`
-  --> tests/ui/unsupported_data.rs:18:1
+help: the trait `whisker_runtime::module_object::Case` is implemented for `LoadError`
+  --> tests/ui/unsupported_data.rs:21:1
    |
-18 | #[whisker::data]
+21 | #[whisker::data]
    | ^^^^^^^^^^^^^^^^
-note: required by a bound in `whisker::__module::case_value`
+note: required by a bound in `whisker_runtime::module_object::case_value`
   --> $WORKSPACE/crates/whisker-runtime/src/module_object/view.rs
    |
    | pub fn case_value(case: &impl Case) -> WhiskerValue {
@@ -22,23 +22,23 @@ note: required by a bound in `whisker::__module::case_value`
    = note: this error originates in the attribute macro `whisker::methods` which comes from the expansion of the attribute macro `whisker::data` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `LoadError` cannot be the error of a module's method
-  --> tests/ui/unsupported_data.rs:26:1
+  --> tests/ui/unsupported_data.rs:29:1
    |
-26 | #[whisker::methods(Album)]
+29 | #[whisker::methods(Album)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ it needs `#[whisker::data]` and `impl From<ModuleError>`
    |
 help: the trait `From<ModuleError>` is not implemented for `LoadError`
-  --> tests/ui/unsupported_data.rs:19:1
+  --> tests/ui/unsupported_data.rs:22:1
    |
-19 | enum LoadError {
+22 | enum LoadError {
    | ^^^^^^^^^^^^^^
-help: the trait `whisker::__module::Failure` is implemented for `ModuleError`
+help: the trait `whisker_runtime::module_object::Failure` is implemented for `ModuleError`
   --> $WORKSPACE/crates/whisker-runtime/src/module_object.rs
    |
    | impl Failure for ModuleError {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: required for `LoadError` to implement `whisker::__module::Failure`
-note: required by a bound in `whisker::__module::call`
+   = note: required for `LoadError` to implement `whisker_runtime::module_object::Failure`
+note: required by a bound in `whisker_runtime::module_object::call`
   --> $WORKSPACE/crates/whisker-runtime/src/module_object.rs
    |
    | pub fn call<S: 'static, R: Returned, E: Failure>(
