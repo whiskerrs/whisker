@@ -576,11 +576,7 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
 
     step("auth phone number");
     auth.set_app_verification_disabled_for_testing(true)?;
-    let phone = if PLATFORM == "android" {
-        "+16505550101"
-    } else {
-        "+16505550102"
-    };
+    let phone = &format!("+1650{:07}", millis % 10_000_000);
     let PhoneVerification::CodeSent {
         verification_id,
         resend,
@@ -591,7 +587,7 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
     let first = AuthCredential::phone(&verification_id, &sms_code(&verification_id)?);
     let verified = again.user.link_with_credential(&first).await?;
     ensure(
-        verified.user.phone_number.as_deref() == Some(phone),
+        verified.user.phone_number.as_ref() == Some(phone),
         "linked phone number",
     )?;
     let PhoneVerification::CodeSent {
@@ -615,6 +611,27 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
     notify.until(|| states.borrow().last() == Some(&None)).await;
     let stale = failure(again.user.reload().await, "stale user")?;
     ensure(stale.code == "no-current-user", "stale user")?;
+
+    step("auth provider tokens");
+    // The Auth emulator takes the claims themselves as a token.
+    let claims = |provider: &str| {
+        format!(
+            r#"{{"sub":"{PLATFORM}-{millis}","email":"{provider}-{email}","email_verified":true}}"#
+        )
+    };
+    for credential in [
+        AuthCredential::google(&claims("google"), Some("access")),
+        AuthCredential::apple(&claims("apple"), Some("nonce")),
+        AuthCredential::oauth("microsoft.com", Some(&claims("microsoft")), None),
+    ] {
+        let signed_in = auth.sign_in_with_credential(&credential).await?;
+        let provider = signed_in.additional_user_info.and_then(|i| i.provider_id);
+        ensure(
+            provider.as_deref() == Some(credential.provider_id()),
+            "provider",
+        )?;
+        signed_in.user.delete().await?;
+    }
     registration.remove();
     Ok(())
 }
