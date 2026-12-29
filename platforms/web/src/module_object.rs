@@ -7,7 +7,7 @@ use whisker::__module::{
     Answer, Argument, ModuleError, NativeClass, ask_packed, finish, notify_packed,
     set_host_spawner, set_native_resolver,
 };
-use whisker::{NativeSurface, SurfaceHandle, WhiskerValue};
+use whisker::{NativeSurface, WhiskerValue};
 use whisker_engine::whisker_protocol::AvailableSpace;
 
 use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize, request_view_frame};
@@ -141,7 +141,7 @@ fn connect() {
     );
     let ask_with_surface = Closure::<dyn Fn(u32, u32, u32, Vec<u8>, JsValue)>::new(
         move |low, high, handler, arguments: Vec<u8>, canvas| {
-            let surface = NativeSurface::__new(SurfaceHandle::WebCanvas(canvas), None);
+            let surface = canvas_surface(canvas);
             ask_packed(id(low, high), handler, &arguments, Some(&surface), |_| ());
         },
     );
@@ -327,6 +327,17 @@ fn decode(answer: &JsValue) -> Answer {
         decoded.text = answer.as_string();
     }
     decoded
+}
+
+#[cfg(target_arch = "wasm32")]
+fn canvas_surface(canvas: JsValue) -> NativeSurface {
+    NativeSurface::__new(whisker::SurfaceHandle::WebCanvas(canvas), None)
+}
+
+/// The workspace also builds this crate for the development machine.
+#[cfg(not(target_arch = "wasm32"))]
+fn canvas_surface(_: JsValue) -> NativeSurface {
+    unreachable!("only a browser has a canvas")
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
