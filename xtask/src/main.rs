@@ -18,8 +18,6 @@ mod doc_links;
 #[cfg(test)]
 mod host_sdk_surface;
 #[cfg(test)]
-mod module_contract;
-#[cfg(test)]
 mod package_paths;
 
 fn main() -> Result<()> {

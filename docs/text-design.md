@@ -38,23 +38,24 @@ replace the hidden suffix when `max_lines` is exceeded. The token stays mounted
 while hidden, preserving local state and subscriptions. It cannot be nested in
 another inline Text or used as a standalone root.
 
-Bind `TextHandle::r()` through `Text(element_ref: ...)` when geometry or selection
-is needed. Handles on nested inline Text return `TextQueryError::NotParagraph`.
+Pass an `ElementRef::<Text>::new()` as `Text(element_ref: ...)` when geometry or
+selection is needed. On a nested inline Text its functions return
+`TextQueryError::NotParagraph`.
 
 | API | Contract |
 | --- | --- |
 | `Text::selectable(bool)` | Enables the platform's text-selection interaction |
 | `Text::on_selection_change(...)` | Reports the selected UTF-16 range |
 | `Text::on_text_layout(...)` | Reports visible lines, truncation counts, and content size after frame acceptance |
-| `TextHandle::set_selection(TextRange)` | Queues a validated selection on the displayed paragraph |
-| `TextHandle::clear_selection()` | Removes the current selection |
-| `TextHandle::selected_text().await` | Reads selected text, substituting explicit attachment labels |
-| `TextHandle::bounding_rects(TextRange).await` | Returns visible rectangles relative to the paragraph's content origin |
+| `Text::set_selection(TextRange)` | Queues a validated selection on the displayed paragraph |
+| `Text::clear_selection()` | Removes the current selection |
+| `Text::selected_text().await` | Reads selected text, substituting explicit attachment labels |
+| `Text::bounding_rects(TextRange).await` | Returns visible rectangles relative to the paragraph's content origin |
 
 `TextRange::from_utf8` and `to_utf8` convert Rust string ranges without splitting
 Unicode scalar values. Hosts expand nonempty selection to grapheme boundaries.
 A range covering hidden text only returns no rectangles. Selection and geometry
-queries never include generated truncation text. Handle operations require a
+queries never include generated truncation text. Both require a
 mounted outer Text and accepted layout; a caller can retry `StaleLayout` after
 the next presentation.
 
@@ -146,7 +147,7 @@ actions; Web exposes keyboard-focusable inline controls. Atomic children expose
 their own semantics. Every inline action returns an opaque span and preparation
 ID for Runtime validation before logical tap propagation.
 
-TextHandle commands address an outer paragraph. Async queries carry a correlation
+Selection and queries address an outer paragraph. Async queries carry a correlation
 ID and a prepared-content revision, and never block the UI thread. Pending queries
 are scoped to the caller's Owner; element removal, a stale layout, malformed Host
 responses, or timeout produces a typed error. Late responses cannot call disposed

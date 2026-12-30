@@ -6,9 +6,6 @@
 
 #![warn(missing_docs)]
 
-/// Marks and defines a platform implementation contributed by a module.
-pub use whisker::WhiskerModule;
-
 /// Browser bindings used by Rust-authored Web Host contributions.
 pub use wasm_bindgen;
 /// DOM bindings used by Rust-authored Web Host contributions.

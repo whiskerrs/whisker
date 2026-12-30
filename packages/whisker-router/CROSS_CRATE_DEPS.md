@@ -71,7 +71,7 @@ isn't exposed as a `pub fn on_global_event(name, handler)` in
 implementation is gated on the runtime export.
 
 **Required from runtime**: a `pub fn on_global_event(name: &str,
-handler: impl Fn(CustomEvent) + 'static) -> impl Drop`-ish guard.
+handler: impl Fn(String) + 'static) -> impl Drop`-ish guard.
 
 ## 🟡 4. Touch events in `render!` kwargs
 

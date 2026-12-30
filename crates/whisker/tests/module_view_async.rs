@@ -10,9 +10,10 @@ use whisker::__module::{
     Answer, Argument, NativeClass, Object, Thrown, finish, set_native_resolver,
 };
 use whisker::prelude::*;
+use whisker::runtime::value::WhiskerValue;
 use whisker::task::{JoinHandle, spawn_local};
 use whisker::test::{mount, set_host, settled};
-use whisker::{ModuleError, RuntimeInstance, SurfaceRuntime, ViewContext, WhiskerValue};
+use whisker::{ModuleError, RuntimeInstance, SurfaceRuntime, ViewContext};
 use whisker_engine::whisker_protocol::{
     ApplyResult, FrameMode, FramePacket, MeasurementRequest, MeasurementResponse, Operation,
     RenderCapabilities, SurfaceId,

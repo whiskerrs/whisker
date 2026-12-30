@@ -38,12 +38,10 @@ and its dependency graph after a clean checkout or Cargo dependency change.
 
 ## Module resolution
 
-Whisker modules remain loosely coupled across the language boundary. CNG walks
-the app's Cargo dependency graph and adds each module's checked-in Swift source
-package to the generated native dependency graph. Rust and Swift/Kotlin match
-module, function, event, and element names at runtime. `WhiskerValue` is the
-only argument, result, property, and event-payload value model crossing the
-boundary; no generated per-module contract is required for compilation.
+CNG walks the app's Cargo dependency graph and adds the Swift package of each
+module to the generated native dependency graph. It also writes the Swift side
+of the [module contract](module-contract.md) that the module declares in Rust,
+and compares the two when the first object is created.
 
 ## Version source of truth
 

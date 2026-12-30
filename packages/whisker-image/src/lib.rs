@@ -106,8 +106,9 @@ mod tests {
     use std::rc::Rc;
 
     use whisker::prelude::*;
+    use whisker::runtime::value::WhiskerValue;
     use whisker::test::{mount, set_host, settled};
-    use whisker::{Handlers, ViewContext, WhiskerValue};
+    use whisker::{Handlers, ViewContext};
 
     use super::*;
 

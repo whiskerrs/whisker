@@ -26,7 +26,6 @@ mod frame_timing;
 #[doc(hidden)]
 pub mod lifetime;
 pub mod module;
-pub mod module_measurement;
 #[doc(hidden)]
 pub mod module_object;
 mod native_surface;
@@ -48,7 +47,7 @@ pub mod value;
 pub mod view;
 mod viewport;
 
-/// Link-time registration hooks used by `#[whisker::module_element]`.
+/// Link-time registration hooks for Views that have a C++ implementation.
 ///
 /// This is macro plumbing rather than application API.
 #[cfg(not(target_arch = "wasm32"))]

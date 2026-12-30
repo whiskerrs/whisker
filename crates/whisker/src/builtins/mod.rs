@@ -1,13 +1,17 @@
-use crate::ElementTag;
+use crate::__view::{Named, PointsAt, bind};
+use crate::{ElementRef, ElementTag, TextQueryError, TextRange, TextRect};
 use whisker_runtime::event::{
     AnimationEvent, ScrollEvent, SelectionChangeEvent, TextLayoutEvent, TouchEvent, WheelEvent,
     bind_typed, bind_unit,
 };
-use whisker_runtime::reactive::{Signal, effect, on_cleanup};
+use whisker_runtime::reactive::{Signal, effect};
+use whisker_runtime::text_query::{TextQuery, TextQueryOutput};
+use whisker_runtime::value::WhiskerValue;
 use whisker_runtime::view::{
     BindType, Element, append_child, apply_accessibility, apply_attr, apply_attr_bool,
-    apply_dataset, apply_element_id, apply_text_max_lines, create_element, create_phantom_element,
-    set_attribute_bool, set_attribute_object,
+    apply_element_id, apply_text_max_lines, create_element, create_phantom_element,
+    enable_text_geometry, request_text_query, set_attribute_bool, set_attribute_object,
+    set_text_selection, try_invoke_element_command,
 };
 
 // A trait, not `macro_rules!`: RA's method-completion does NOT
@@ -62,15 +66,6 @@ pub trait ElementBuilder: Sized {
         V: Into<Signal<String>>,
     {
         apply_element_id(self.__element(), v);
-        self
-    }
-
-    /// Structured metadata surfaced through event targets.
-    fn dataset<V>(self, v: V) -> Self
-    where
-        V: Into<Signal<crate::Dataset>>,
-    {
-        apply_dataset(self.__element(), v);
         self
     }
 
@@ -336,19 +331,10 @@ pub trait ElementBuilder: Sized {
 
     // ---- Ref --------------------------------------------------------
 
-    /// Bind an [`ElementRef`](crate::ElementRef) to this element so
-    /// its commands can be invoked after mount. `render!` routes the `element_ref:`
-    /// kwarg here (`View(element_ref: my_ref) { … }`).
-    fn element_ref(self, r: crate::ElementRef) -> Self {
-        let element = self.__element();
-        r.__bind(element);
-        // A branch swap mounts the new element before this cleanup runs, so a
-        // shared ref may already point at the new one.
-        on_cleanup(move || {
-            if r.element() == Some(element) {
-                r.__unbind();
-            }
-        });
+    /// Lets an [`ElementRef`] point at this element. `render!` passes the `element_ref:` argument
+    /// here (`View(element_ref: my_ref) { … }`).
+    fn element_ref(self, r: ElementRef) -> Self {
+        bind(r, self.__element());
         self
     }
 }
@@ -418,18 +404,72 @@ impl ElementBuilder for View {
 ///     }
 /// };
 /// ```
+///
+/// An [`ElementRef`] of this type selects text and asks for it. Ranges are in UTF-16 code units
+/// of the paragraph.
+#[derive(Clone, Copy)]
 pub struct Text {
-    handle: Element,
-    value_node: Element,
+    placed: ElementRef,
 }
+
 impl Text {
-    pub fn builder() -> Self {
+    pub fn builder() -> TextBuilder {
         let handle = create_element(ElementTag::Text);
         let value_node = create_element(ElementTag::RawText);
         append_child(handle, value_node);
-        Self { handle, value_node }
+        TextBuilder { handle, value_node }
     }
 
+    /// Selects `range` with the next frame.
+    pub fn set_selection(&self, range: TextRange) -> Result<(), TextQueryError> {
+        set_text_selection(self.element()?, Some(range))
+    }
+
+    /// Removes the selection with the next frame.
+    pub fn clear_selection(&self) -> Result<(), TextQueryError> {
+        set_text_selection(self.element()?, None)
+    }
+
+    /// The selected text of what is on screen.
+    pub async fn selected_text(&self) -> Result<String, TextQueryError> {
+        match request_text_query(self.element()?, TextQuery::SelectedText).await? {
+            TextQueryOutput::Text(text) => Ok(text),
+            _ => Err(unexpected_text_output()),
+        }
+    }
+
+    /// The visible rectangles of `range`, relative to the content of the paragraph.
+    pub async fn bounding_rects(&self, range: TextRange) -> Result<Vec<TextRect>, TextQueryError> {
+        match request_text_query(self.element()?, TextQuery::BoundingRects(range)).await? {
+            TextQueryOutput::Rects(rects) => Ok(rects),
+            _ => Err(unexpected_text_output()),
+        }
+    }
+
+    fn element(&self) -> Result<Element, TextQueryError> {
+        self.placed.element().ok_or(TextQueryError::NotBound)
+    }
+}
+
+fn unexpected_text_output() -> TextQueryError {
+    TextQueryError::Host("unexpected text query result".into())
+}
+
+impl Named for Text {
+    fn create() -> Self {
+        Self {
+            placed: ElementRef::new(),
+        }
+    }
+}
+
+/// Returned by [`Text::builder`].
+pub struct TextBuilder {
+    handle: Element,
+    value_node: Element,
+}
+
+impl TextBuilder {
     pub fn build(self) -> Element {
         self.handle
     }
@@ -442,12 +482,12 @@ impl Text {
         self
     }
 }
-impl ElementBuilder for Text {
+impl ElementBuilder for TextBuilder {
     fn __element(&self) -> Element {
         self.handle
     }
 }
-impl Text {
+impl TextBuilder {
     /// `value` — the text string (reactive-capable).
     pub fn value<V>(self, v: V) -> Self
     where
@@ -463,10 +503,16 @@ impl Text {
         self
     }
 
-    /// Binds a handle and retains paragraph geometry for range operations.
-    pub fn element_ref(self, reference: crate::ElementRef) -> Self {
-        whisker_runtime::view::enable_text_geometry(self.handle);
-        ElementBuilder::element_ref(self, reference)
+    /// Lets a reference point at this element, and keeps the geometry of the paragraph for
+    /// [`Text::bounding_rects`].
+    pub fn element_ref(self, reference: impl PointsAt<Text>) -> Self {
+        enable_text_geometry(self.handle);
+        let (reference, text) = reference.parts();
+        bind(reference, self.handle);
+        if let Some(text) = text {
+            bind(text.placed, self.handle);
+        }
+        self
     }
 
     /// Enables native text selection on this paragraph.
@@ -498,8 +544,8 @@ impl Text {
 /// the visible items should hold platform views, reach for
 /// [`List`] instead — `ScrollView` keeps every child mounted.
 /// Direction defaults to `Vertical`; flip with
-/// [`axis`](Self::axis). A vertical `ScrollView` can offer the platform's
-/// pull-to-refresh gesture through [`on_refresh`](Self::on_refresh).
+/// [`axis`](ScrollViewBuilder::axis). A vertical `ScrollView` can offer the platform's
+/// pull-to-refresh gesture through [`on_refresh`](ScrollViewBuilder::on_refresh).
 ///
 /// ```ignore
 /// render! {
@@ -511,16 +557,78 @@ impl Text {
 ///     }
 /// }
 /// ```
+///
+/// An [`ElementRef`] of this type scrolls it from code. Both functions do nothing while it is
+/// not on screen.
+///
+/// ```ignore
+/// let page = ElementRef::<ScrollView>::new();
+/// render! {
+///     ScrollView(element_ref: page) { /* ... */ }
+///     Text(value: "Top", on_tap: move |_| page.scroll_to(0.0, true))
+/// }
+/// ```
+#[derive(Clone, Copy)]
 pub struct ScrollView {
-    handle: Element,
-    refresh: RefreshBinding,
+    placed: ElementRef,
 }
+
 impl ScrollView {
-    pub fn builder() -> Self {
-        Self {
+    pub fn builder() -> ScrollViewBuilder {
+        ScrollViewBuilder {
             handle: create_element(ElementTag::ScrollView),
             refresh: RefreshBinding::default(),
         }
+    }
+
+    /// Scrolls to `offset` along the axis, in logical pixels. `smooth` animates it.
+    pub fn scroll_to(&self, offset: f64, smooth: bool) {
+        self.scroll("scrollTo", offset, smooth);
+    }
+
+    /// Scrolls by `offset` from the current position along the axis, in logical pixels. `smooth`
+    /// animates it.
+    pub fn scroll_by(&self, offset: f64, smooth: bool) {
+        self.scroll("scrollBy", offset, smooth);
+    }
+
+    fn scroll(&self, command: &str, offset: f64, smooth: bool) {
+        if let Some(element) = self.placed.element() {
+            let _ = try_invoke_element_command(
+                element,
+                command,
+                WhiskerValue::map([
+                    ("offset", WhiskerValue::Float(offset)),
+                    ("smooth", WhiskerValue::Bool(smooth)),
+                ]),
+            );
+        }
+    }
+}
+
+impl Named for ScrollView {
+    fn create() -> Self {
+        Self {
+            placed: ElementRef::new(),
+        }
+    }
+}
+
+/// Returned by [`ScrollView::builder`].
+pub struct ScrollViewBuilder {
+    handle: Element,
+    refresh: RefreshBinding,
+}
+
+impl ScrollViewBuilder {
+    /// Lets a reference point at this element.
+    pub fn element_ref(self, reference: impl PointsAt<ScrollView>) -> Self {
+        let (reference, view) = reference.parts();
+        bind(reference, self.handle);
+        if let Some(view) = view {
+            bind(view.placed, self.handle);
+        }
+        self
     }
 
     pub fn build(self) -> Element {
@@ -534,12 +642,12 @@ impl ScrollView {
         self
     }
 }
-impl ElementBuilder for ScrollView {
+impl ElementBuilder for ScrollViewBuilder {
     fn __element(&self) -> Element {
         self.handle
     }
 }
-impl ScrollView {
+impl ScrollViewBuilder {
     /// Logical scroll axis (vertical by default).
     pub fn axis<V>(self, v: V) -> Self
     where
@@ -613,14 +721,14 @@ impl ScrollView {
         self
     }
 
-    // ---- scroll events (CustomEvent → bind only) ----------------
+    // ---- scroll events (bind only) ------------------------------
 
     /// `scroll` — fired continuously while scrolling. The
     /// [`ScrollEvent`] `detail` carries the current offset, content
     /// size, per-event delta, and drag state. Android/iOS also notify at drag
     /// begin/end without offset movement, with release velocity and cancellation
-    /// in [`crate::event::ScrollDetail`]. This allows app-owned paging using instant
-    /// [`crate::ScrollViewHandle::scroll_to`] commands.
+    /// in [`crate::event::ScrollDetail`]. This allows app-owned paging with an instant
+    /// [`ScrollView::scroll_to`].
     pub fn on_scroll<F: Fn(ScrollEvent) + 'static>(self, f: F) -> Self {
         bind_typed(self.handle, "scroll", BindType::Bind, f);
         self

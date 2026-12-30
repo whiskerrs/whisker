@@ -314,7 +314,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
         let is_answered = handler.answer != Answer::Notification;
         let answered = match &handler.answer {
             Answer::Value(_) => quote!(.map(|answer| __m::Field::to_value(&answer))),
-            _ => quote!(.map(|_| ::whisker::WhiskerValue::Null)),
+            _ => quote!(.map(|_| ::whisker::__module::WhiskerValue::Null)),
         };
         events.push(quote! {
             __m::ViewEvent {
@@ -508,12 +508,12 @@ pub(crate) fn data(item: Item) -> Result<TokenStream> {
                     #write
                 }
 
-                fn to_value(&self) -> ::whisker::WhiskerValue {
+                fn to_value(&self) -> ::whisker::__module::WhiskerValue {
                     #to_value
                 }
 
                 #[allow(unused_variables)]
-                fn from_value(value: &::whisker::WhiskerValue) -> ::std::option::Option<Self> {
+                fn from_value(value: &::whisker::__module::WhiskerValue) -> ::std::option::Option<Self> {
                     #from_value
                 }
             }
@@ -894,9 +894,9 @@ fn view_methods(
             let output = rust_type(&method.output);
             let error = error_type(method);
             let value = match &values[..] {
-                [] => quote!(::whisker::WhiskerValue::Int(__call)),
-                values => quote!(::whisker::WhiskerValue::Array(
-                    ::std::vec![#(#values,)* ::whisker::WhiskerValue::Int(__call)]
+                [] => quote!(::whisker::__module::WhiskerValue::Int(__call)),
+                values => quote!(::whisker::__module::WhiskerValue::Array(
+                    ::std::vec![#(#values,)* ::whisker::__module::WhiskerValue::Int(__call)]
                 )),
             };
             return quote! {
@@ -909,9 +909,11 @@ fn view_methods(
             };
         }
         let value = match &values[..] {
-            [] => quote!(::whisker::WhiskerValue::Null),
+            [] => quote!(::whisker::__module::WhiskerValue::Null),
             [value] => value.clone(),
-            values => quote!(::whisker::WhiskerValue::Array(::std::vec![#(#values),*])),
+            values => quote!(::whisker::__module::WhiskerValue::Array(
+                ::std::vec![#(#values),*]
+            )),
         };
         quote! {
             #(#documentation)*

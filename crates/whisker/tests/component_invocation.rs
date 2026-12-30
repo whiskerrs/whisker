@@ -72,7 +72,7 @@ impl DynRenderer for Recorder {
         _h: Element,
         _name: &str,
         _bind_type: whisker::runtime::view::BindType,
-        _cb: Box<dyn Fn(whisker::WhiskerValue) + 'static>,
+        _cb: Box<dyn Fn(whisker::runtime::value::WhiskerValue) + 'static>,
     ) {
     }
     fn set_root(&self, _p: Element) {}

@@ -7,7 +7,8 @@ use whisker::__module::{
     Answer, Argument, ModuleError, NativeClass, Thrown, ask_packed, finish, notify_packed,
     set_host_spawner, set_native_resolver,
 };
-use whisker::{NativeSurface, WhiskerValue};
+use whisker::NativeSurface;
+use whisker::runtime::value::WhiskerValue;
 use whisker_engine::whisker_protocol::AvailableSpace;
 
 use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize, request_view_frame};

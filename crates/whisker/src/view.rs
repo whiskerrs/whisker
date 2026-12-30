@@ -159,6 +159,8 @@ impl<T: Named> Referent for T {
 pub fn bind(reference: impl Into<ElementRef>, element: Element) {
     let reference = reference.into();
     reference.__bind(element);
+    // A swap of branches mounts the new element before this cleanup runs, so a shared reference
+    // may already point at the new one.
     on_cleanup(move || {
         if reference.element() == Some(element) {
             reference.__unbind();
@@ -175,13 +177,13 @@ pub trait PointsAt<T> {
     fn parts(self) -> (ElementRef, Option<T>);
 }
 
-impl<T: View> PointsAt<T> for ElementRef<T> {
+impl<T: Named> PointsAt<T> for ElementRef<T> {
     fn parts(self) -> (ElementRef, Option<T>) {
         (self.into(), Some(self.__value()))
     }
 }
 
-impl<T: View> PointsAt<T> for ElementRef {
+impl<T: Named> PointsAt<T> for ElementRef {
     fn parts(self) -> (ElementRef, Option<T>) {
         (self, None)
     }

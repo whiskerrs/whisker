@@ -26,10 +26,9 @@ const RESERVED: [&str; 4] = ["close", "shared", "end", "from_host"];
 const RESERVED_IN_VIEWS: [&str; 5] = ["new", "props_applied", "bound", "builder", "view"];
 
 /// What the builder of every element has. A prop or an event with such a name would hide it.
-const BUILDER_FUNCTIONS: [&str; 48] = [
+const BUILDER_FUNCTIONS: [&str; 47] = [
     "style",
     "id",
-    "dataset",
     "accessibility",
     "child",
     "element_ref",

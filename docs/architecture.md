@@ -271,10 +271,10 @@ See [list-design.md](list-design.md) for virtualization and scroll reconciliatio
 
 The crates under [`packages/`](../packages/) provide routing, animation,
 widgets, and platform services on top of the public framework API. A module
-can expose native functions, events, or an element such as an image or media
-view. Its platform implementation supplies the native behavior while the shared
+can offer an object, or a View such as an image or media view. Its platform implementation supplies the native behavior while the shared
 scene controls its place in the UI. Start with
-[module-api-design.md](module-api-design.md) when adding a module.
+[module-api-design.md](module-api-design.md) and the
+[module contract](module-contract.md) when adding a module.
 
 ## How an application is built and reloaded
 

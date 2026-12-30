@@ -24,9 +24,9 @@
 //! a single import root so app code never needs to know which inner
 //! crate owns which symbol. The conceptual groupings:
 //!
-//! - **Macros** ([`component`], [`main`], [`module_element`], [`compose`],
-//!   [`render`]) — proc macros that generate or invoke the same public builder
-//!   APIs available to ordinary Rust code.
+//! - **Macros** ([`component`], [`main`], [`compose`], [`render`]) — proc macros
+//!   that generate or invoke the same public builder APIs available to ordinary
+//!   Rust code.
 //! - **Reactive primitives** — [`signal()`], [`computed()`], [`effect()`],
 //!   [`on_cleanup`], [`on_mount`], [`provide_context`], [`use_context`],
 //!   [`resource()`], and their handle types ([`Signal`], [`ReadSignal`],
@@ -42,9 +42,8 @@
 //!   shared `style` / semantics / `on_<event>` methods.
 //! - **Platform bridges** — [`module`](macro@module) and
 //!   [`methods`](macro@methods) for objects implemented by the Host,
-//!   [`view`](macro@view) for those on screen,
-//!   [`PlatformModule`] for function-shaped native modules, [`ElementRef`]
-//!   for the elements on screen.
+//!   [`view`](macro@view) for those on screen, and [`ElementRef`] for the
+//!   elements on screen.
 //! - **Typed control options** — see [`attrs`] for ScrollView options.
 //!
 //! Everything intended for direct user code is also pulled into
@@ -61,6 +60,8 @@ extern crate self as whisker;
 
 pub use whisker_config as config;
 pub use whisker_config::store;
+/// The inside of Whisker, for its Hosts and macros. It can change in any release.
+#[doc(hidden)]
 pub use whisker_runtime as runtime;
 
 pub use whisker_css as css;
@@ -83,14 +84,9 @@ pub use whisker_runtime::element::ElementTag;
 /// `-> Element` without an internal `runtime::view` import.
 pub use whisker_runtime::view::Element;
 
-#[doc(hidden)]
-pub use whisker_macros::builtin_element;
 #[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
 pub use whisker_macros::test;
-pub use whisker_macros::{
-    WhiskerModule, component, compose, data, handlers, main, methods, module, module_element,
-    render, view,
-};
+pub use whisker_macros::{component, compose, data, handlers, main, methods, module, render, view};
 
 pub use whisker_runtime::module_object::{
     Done, Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
@@ -111,18 +107,6 @@ pub use whisker_runtime::module_object as __module;
 #[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
 pub mod test;
 
-/// A platform implementation contributed by a Whisker module package.
-///
-/// `Definition` is intentionally associated: Desktop, Web, Android, and iOS
-/// bind the same shared schema to different native implementation types.
-pub trait WhiskerModule {
-    /// Platform-specific declaration consumed by the generated application.
-    type Definition;
-
-    /// Builds this platform's declaration.
-    fn definition() -> Self::Definition;
-}
-
 pub mod back;
 mod element_ref;
 pub mod focus;
@@ -134,31 +118,20 @@ pub mod focus;
 pub mod __view;
 
 pub use __view::EventCallback;
-pub use element_ref::{ElementRef, RefError, ScrollViewHandle, TextHandle};
+pub use element_ref::ElementRef;
 pub use whisker_engine::whisker_protocol::LayoutRect as TextRect;
 pub use whisker_runtime::text_query::TextQueryError;
 
-pub use whisker_runtime::module::PlatformModule;
-pub use whisker_runtime::module_measurement::{CustomMeasurePayload, ModuleMeasureContext};
-
 pub use attrs::ScrollSnap;
-pub use whisker_runtime::event::Dataset;
-/// The universal tagged-union value model. Crosses the native
-/// boundary as both module args/returns and event payloads, so it
-/// lives at the crate root rather than buried under
-/// `platform_module` (where it's also re-exported for back-compat).
-pub use whisker_value::WhiskerValue;
 
-/// Typed event objects handed to `on_<event>` handlers on built-in
-/// elements and `#[whisker::module_element]` view methods.
+/// Typed event objects handed to `on_<event>` handlers of elements.
 ///
-/// A `View(on_tap: |e| …)` handler receives a [`TouchEvent`](event::TouchEvent);
-/// `on_animationend` an [`AnimationEvent`](event::AnimationEvent);
-/// component-specific state events a [`CustomEvent`](event::CustomEvent).
+/// A `View(on_tap: |e| …)` handler receives a [`TouchEvent`](event::TouchEvent), and
+/// `on_animationend` an [`AnimationEvent`](event::AnimationEvent).
 pub mod event {
     pub use whisker_runtime::event::{
-        AnimationEvent, BindType, CustomEvent, Event, LayoutCompleteDetail, LayoutCompleteEvent,
-        Point, ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
+        AnimationEvent, BindType, Event, LayoutCompleteDetail, LayoutCompleteEvent, Point,
+        ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
         SelectionChangeEvent, SelectionDetail, Size, SnapDetail, SnapEvent, Target,
         TextLayoutDetail, TextLayoutEvent, TextLineInfo, Touch, TouchEvent, WheelEvent,
     };
@@ -264,23 +237,10 @@ pub mod __element_builder {
 #[path = "builtins/mod.rs"]
 pub mod __tags;
 
-pub use __tags::{ElementBuilder, Fragment, InlineTruncation, List, ScrollView, Text, View};
-
-/// Whisker platform module invocation entry point.
-///
-/// API surface for calling Host modules through the active Host binding:
-/// the [`WhiskerValue`] tagged-union type plus the
-/// [`invoke`](platform_module::invoke) /
-/// [`invoke_async`](platform_module::invoke_async) entry points. The
-/// platform side may be Swift/Kotlin over FFI or a direct Rust implementation.
-///
-/// The `#[whisker::platform_module]` proc macro generates type-safe
-/// Rust proxies that wrap `invoke` / `invoke_async`; reach into this
-/// module directly only when you need the raw [`WhiskerValue`] enum.
-pub mod platform_module {
-    pub use whisker_runtime::module::{invoke, invoke_async};
-    pub use whisker_runtime::value::{WhiskerModuleError, WhiskerValue};
-}
+pub use __tags::{
+    ElementBuilder, Fragment, InlineTruncation, List, ScrollView, ScrollViewBuilder, Text,
+    TextBuilder, View,
+};
 
 /// Internal runtime entry points used by code the `#[whisker::main]` macro
 /// expands to. Not stable, not for direct use.
@@ -485,9 +445,7 @@ pub mod __hot {
 /// - **Control flow** — [`ForEach`], [`Show`], plus the
 ///   function-shaped prop types ([`EachFn`], [`KeyFn`], [`ItemFn`],
 ///   [`WhenFn`], [`Fallback`]).
-/// - **Refs** — [`ElementRef`] (construct with `ElementRef::new()`),
-///   and the typed
-///   handles ([`ScrollViewHandle`], [`TextHandle`], [`RefError`]).
+/// - **Refs** — [`ElementRef`] (construct with `ElementRef::<Video>::new()`).
 /// - **CSS** — [`Css`](crate::css::Css), the builder API,
 ///   numeric extension traits (`8.px()`, `45.deg()`, …), and the
 ///   `css!` macro.
@@ -498,7 +456,7 @@ pub mod __hot {
 ///
 /// Framework-level code (custom control flow, custom routers, tests
 /// that bootstrap reactive scopes) reaches past the prelude into
-/// [`crate::runtime`] / [`crate::owner`] / [`crate::platform_module`].
+/// [`crate::owner`].
 pub mod prelude {
     pub use crate::Children;
     pub use crate::css::ext::*;
@@ -516,8 +474,7 @@ pub mod prelude {
     pub use crate::{Element, ElementTag};
     pub use crate::{
         ElementRef, EventCallback, ListHandle, ListHandleError, ListRef, ListScrollTarget,
-        ListSnapshot, RefError, ScrollAlignment, ScrollAxis, ScrollBehavior, ScrollViewHandle,
-        TextHandle,
+        ListSnapshot, ScrollAlignment, ScrollAxis, ScrollBehavior,
     };
     pub use crate::{ErrorBoundary, ErrorBoundaryProps, ErrorFallback, ErrorInfo, Reset};
     pub use crate::{ForEach, ForEachProps, Show, ShowProps};
@@ -527,9 +484,7 @@ pub mod prelude {
     // disjoint.
     pub use crate::attrs::{ScrollSnap, ScrollSnapStop};
     pub use crate::css::css;
-    pub use crate::{
-        Accessibility, AccessibilityChecked, AccessibilityRole, AccessibilityState, Dataset,
-    };
+    pub use crate::{Accessibility, AccessibilityChecked, AccessibilityRole, AccessibilityState};
     // Re-exporting the public builder names is what lets RA complete
     // `Vie|` → `View`, `Te|` → `Text`, etc. inside render! — the
     // macro source position is a value-expression context, so RA does

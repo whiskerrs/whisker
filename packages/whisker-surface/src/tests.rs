@@ -1,8 +1,9 @@
 use std::ptr::NonNull;
 
 use whisker::__module::{ViewClass, ask_named, attach_view};
+use whisker::runtime::value::WhiskerValue;
 use whisker::test::{Fakes, mount, set_host, settled};
-use whisker::{Handlers, ViewContext, WhiskerValue};
+use whisker::{Handlers, ViewContext};
 
 use super::*;
 

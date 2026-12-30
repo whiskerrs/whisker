@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use whisker::__module::{Arguments, Field};
-use whisker::WhiskerValue;
+use whisker::runtime::value::WhiskerValue;
 
 #[whisker::data]
 #[derive(Clone, Copy, Debug, PartialEq)]
