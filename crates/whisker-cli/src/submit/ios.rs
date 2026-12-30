@@ -7,7 +7,7 @@
 //! the ipa itself, so they can't drift from what is actually being
 //! uploaded.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Args as ClapArgs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -45,7 +45,8 @@ pub fn run(args: Args) -> Result<()> {
     let m = manifest::resolve_for_target(args.manifest_path.as_deref(), Target::IosSimulator)?;
     let ipa_path = super::artifact(
         args.path,
-        whisker_build::ios::exported_ipa(&m.workspace_root, &m.package),
+        whisker_build::ios::exported_ipa(&m.workspace_root, &m.package)
+            .context("no .ipa from an earlier build"),
         "whisker build ipa",
     )?;
     let info = ipa::inspect(&ipa_path)?;

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use whisker_cng::{GenerationReport, GenerationTarget as Target, generate};
+use whisker_cng::{GenerationReport, GenerationTarget as Target, Project, generate};
 
 struct App(PathBuf);
 
@@ -129,11 +129,21 @@ fn main() {
     whisker_cng::run(|app| {
         app.name("GenerationTest").bundle_id("test.generation");
         app.android(|android| { android.min_sdk(24); });
+        app.project(|project| {
+            if let whisker_cng::Project::Android(android) = project {
+                android.app.application_id.push_str(".edited");
+            }
+            Ok(())
+        });
     });
 }"#,
     );
     let isolated = generate(&app.manifest(), &[]).unwrap();
     assert_eq!(isolated.projects.len(), 6);
+    let Project::Android(android) = &isolated.projects[&Target::Android].project else {
+        panic!("not an Android project");
+    };
+    assert_eq!(android.app.application_id, "test.generation.edited");
     assert_eq!(isolated.config.android.min_sdk, Some(24));
     assert!(app.0.join("gen/android/settings.gradle.kts").is_file());
     assert!(

@@ -59,8 +59,6 @@ fn mk_config(workspace_root: PathBuf, target: Target) -> Config {
         Target::Android => {
             cfg.android = Some(crate::AndroidParams {
                 project_dir: workspace_root.join("android"),
-                application_id: "rs.whisker.examples.helloworld".into(),
-                launcher_activity: ".MainActivity".into(),
                 abi: "arm64-v8a".into(),
             });
         }
@@ -68,7 +66,6 @@ fn mk_config(workspace_root: PathBuf, target: Target) -> Config {
             cfg.ios = Some(crate::IosParams {
                 project_dir: workspace_root.join("ios"),
                 scheme: "HelloWorld".into(),
-                bundle_id: "rs.whisker.examples.helloWorld".into(),
                 device_override: None,
             });
         }

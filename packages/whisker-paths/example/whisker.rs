@@ -10,9 +10,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.pathsexample")
-                .application_id("rs.whisker.pathsexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.pathsexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });

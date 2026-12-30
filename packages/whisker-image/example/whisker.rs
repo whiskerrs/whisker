@@ -10,9 +10,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.imageexample")
-                .application_id("rs.whisker.imageexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.imageexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });

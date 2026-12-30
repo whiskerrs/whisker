@@ -433,7 +433,7 @@ pub(super) fn original_binary_path(config: &Config) -> Result<PathBuf> {
             let executable = whisker_build::desktop::linux_executable(
                 &params.target_dir,
                 whisker_build::Profile::Debug,
-                &params.generated_package,
+                &params.executable,
             );
             if !executable.is_file() {
                 anyhow::bail!(
@@ -454,7 +454,7 @@ pub(super) fn original_binary_path(config: &Config) -> Result<PathBuf> {
                 .target_dir
                 .join(triple)
                 .join("debug")
-                .join(format!("{}.exe", params.generated_package));
+                .join(format!("{}.exe", params.executable));
             if !executable.is_file() {
                 anyhow::bail!(
                     "no Windows executable at {} — the initial cargo build did not produce it",

@@ -13,7 +13,7 @@
 //! `com.example.app`) get separate keys, so a leaked dev keystore
 //! never touches production.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use rand::Rng;
 use rand::distributions::Alphanumeric;
@@ -50,14 +50,7 @@ pub fn run(args: AndroidArgs) -> Result<()> {
     )?;
     let application_id = match args.id {
         Some(id) => id,
-        // Same resolution `whisker run android` uses: explicit
-        // android.application_id, else the shared bundle_id.
-        None => manifest::android_application_id(&m.config).ok_or_else(|| {
-            anyhow!(
-                "whisker.rs: app.android(|a| a.application_id(\"…\")) (or app.bundle_id) \
-                 is required — or pass --id <application_id>"
-            )
-        })?,
+        None => m.application_id()?.to_owned(),
     };
 
     let store = super::open_or_bootstrap(&m.crate_dir)?;
