@@ -77,7 +77,6 @@ pub(super) fn declarations(inputs: &WebInputs) -> Result<WebProject> {
             },
         );
     }
-    let resources = module_glue::add(&mut files, &inputs.typescript_modules)?;
     Ok(WebProject {
         wasm: RustBuild {
             manifest: ProjectPath::new("Cargo.toml")?,
@@ -116,7 +115,8 @@ pub(super) fn declarations(inputs: &WebInputs) -> Result<WebProject> {
             ),
         ],
         files,
-        resources,
+        resources: vec![],
+        typescript: BTreeMap::new(),
         html_attributes: BTreeMap::new(),
         body_before: vec![],
         body_after: vec![],

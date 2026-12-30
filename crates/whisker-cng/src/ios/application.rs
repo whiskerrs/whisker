@@ -122,19 +122,11 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
                 &crate::application::device_family(&inputs.devices),
             ),
         ]),
-        dependencies: vec![
-            AppleDependency::SwiftProduct {
-                package: "whisker_modules".into(),
-                product: "WhiskerModules".into(),
-                weak: false,
-                platform_filters: vec![],
-            },
-            AppleDependency::BuildOutput {
-                path: output.clone(),
-                weak: false,
-                platform_filters: vec![],
-            },
-        ],
+        dependencies: vec![AppleDependency::BuildOutput {
+            path: output.clone(),
+            weak: false,
+            platform_filters: vec![],
+        }],
         embeds: vec![AppleEmbed {
             source: AppleEmbedSource::BuildOutput { path: output },
             destination: ProjectPath::new("Frameworks")?,
@@ -200,13 +192,7 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
         ]
         .into(),
         default_configuration: Some("Debug".into()),
-        swift_packages: [(
-            "whisker_modules".into(),
-            SwiftPackage::Local {
-                path: ProjectPath::new("whisker_modules")?,
-            },
-        )]
-        .into(),
+        swift_packages: BTreeMap::new(),
         schemes: [(
             inputs.scheme.clone(),
             AppleScheme {
@@ -256,13 +242,6 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
                 entry: FileEntry::text(render(template, &vars)?),
             },
         );
-    }
-    for (path, entry) in crate::ios_modules::module_files(
-        &inputs.modules,
-        inputs.host_sdk.as_deref().unwrap_or(&inputs.workspace_root),
-        crate::modules::ModulePlatform::Ios,
-    )? {
-        apple.files.insert(path, ProjectFile::Generated { entry });
     }
     Ok(apple)
 }

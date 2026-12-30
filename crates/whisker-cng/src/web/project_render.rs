@@ -10,8 +10,9 @@ const OUTPUT_ROOT: &str = ".whisker/web-output";
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebProjectInputs {
     pub project: WebProject,
-    /// By crate name.
-    pub typescript: BTreeMap<String, TypeScriptSources>,
+    /// Where folders of TypeScript are.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -27,21 +28,20 @@ pub struct WebBuildPlan {
     pub base_path: String,
     /// Distribution destination -> staged source; only these files are published.
     pub distribution: BTreeMap<ProjectPath, ProjectPath>,
-    /// By crate name.
-    #[serde(default)]
-    pub typescript: BTreeMap<String, TypeScriptSources>,
+    /// By the distribution folder that receives the JavaScript.
+    pub typescript: BTreeMap<ProjectPath, TypeScriptSources>,
 }
-/// The TypeScript of one module.
+/// A folder of TypeScript.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TypeScriptSources {
     pub folder: PathBuf,
-    /// Whether to check the types with `whisker_modules/<crate>/tsconfig.json`.
+    /// Whether to check the types with the `tsconfig.json` in the generated folder.
     pub checked: bool,
 }
 impl WebBuildPlan {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            self.version == 2,
             "unsupported Web build plan version; regenerate gen/web"
         );
         ensure!(
@@ -253,14 +253,23 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
                 .all(|c| c.is_ascii_alphanumeric() || c == '_'),
         "Web Cargo library target does not match wasm declaration"
     );
+    let mut typescript = BTreeMap::new();
+    for (path, source) in &web.typescript {
+        let config = ProjectPath::new(format!("{}/tsconfig.json", path.as_str()))?;
+        let sources = TypeScriptSources {
+            folder: inputs.packages.resolve(source)?,
+            checked: files.contains_key(&config),
+        };
+        typescript.insert(path.clone(), sources);
+    }
     let plan = WebBuildPlan {
-        version: 1,
+        version: 2,
         wasm: wasm.clone(),
         document: doc.clone(),
         generated_artifacts: web.generated_artifacts.clone(),
         base_path: web.base_path.clone(),
         distribution,
-        typescript: inputs.typescript.clone(),
+        typescript,
     };
     plan.validate()?;
     insert(

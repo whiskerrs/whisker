@@ -11,7 +11,6 @@ use whisker_config::Config;
 use whisker_plugin::FileEntry;
 use whisker_plugin::project::{AppleProject, Project};
 
-use crate::modules::ResolvedModule;
 use crate::render::render;
 
 pub mod application;
@@ -40,12 +39,6 @@ pub struct MacosInputs {
     pub user_crate_path: PathBuf,
     /// Cargo workspace root the run-script phase builds from.
     pub workspace_root: PathBuf,
-    /// Modules whose macOS SwiftPM packages join the aggregator.
-    pub modules: Vec<ResolvedModule>,
-    /// Local Swift package root for the Host SDK, named `whisker`. `None`
-    /// resolves the released package unless `workspace_root` is a Whisker
-    /// source checkout.
-    pub host_sdk: Option<PathBuf>,
     /// `MACOSX_DEPLOYMENT_TARGET` of the application target.
     pub minimum_system_version: String,
     /// Bumped whenever the generated project shape changes.
@@ -58,30 +51,13 @@ pub struct MacosInputs {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MacosProjectInputs {
     pub project: AppleProject,
-    /// Symbolic links to create beside the files, with the paths they point to.
-    pub links: BTreeMap<whisker_plugin::project::ProjectPath, PathBuf>,
+    /// Where links to packages lead.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
-}
-
-/// Generates or reuses the complete `gen/macos` project.
-pub fn sync(out_dir: &Path, inputs: &MacosInputs) -> Result<bool> {
-    sync_project(
-        out_dir,
-        &MacosProjectInputs {
-            project: application::declarations(inputs)?,
-            links: crate::ios_modules::module_links(
-                &inputs.modules,
-                crate::modules::ModulePlatform::Macos,
-            )?,
-            project_name: inputs.app_name.clone(),
-            app_crate_dir: Some(inputs.user_crate_path.clone()),
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
 }
 
 /// Render all native metadata and stage declared source/resource files.
@@ -101,7 +77,7 @@ pub fn sync_project(out: &Path, inputs: &MacosProjectInputs) -> Result<bool> {
         out,
         inputs,
         render_project(inputs)?,
-        &inputs.links,
+        &crate::ios::links(&inputs.project.files, &inputs.packages)?,
         &inputs.project_name,
     )
 }
@@ -130,8 +106,6 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         workspace_root,
-        modules: Vec::new(),
-        host_sdk: None,
         minimum_system_version,
         template_version: 15,
         cargo_selection: crate::CargoSelection::default(),

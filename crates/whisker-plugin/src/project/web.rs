@@ -1,6 +1,6 @@
 //! Static Web document, resources, and progressive Web app declarations
 
-use super::{ProjectFiles, ProjectPath, Resource, RustBuild};
+use super::{PackagePath, ProjectFiles, ProjectPath, Resource, RustBuild};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -51,6 +51,10 @@ pub struct WebProject {
     /// Resources copied relative to the Web distribution root.
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Folders of TypeScript, by the distribution folder that receives their JavaScript.
+    /// A build checks the types of a folder with a `tsconfig.json` staged at the same path.
+    #[serde(default)]
+    pub typescript: BTreeMap<ProjectPath, PackagePath>,
     /// Optional Web App Manifest and its output path.
     pub manifest: Option<WebAppManifest>,
     /// Registrations keyed by stable ID; each resolved scope must be distinct.

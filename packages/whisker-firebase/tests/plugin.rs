@@ -42,13 +42,7 @@ impl App {
             )?
             .project()
         } else {
-            ios::inputs_from(
-                &self.config(),
-                self.0.join("whisker_modules"),
-                self.0.clone(),
-                "fixture".into(),
-            )?
-            .project()
+            ios::inputs_from(&self.config(), self.0.clone(), "fixture".into())?.project()
         }
     }
     fn compose(&self, platform: &str, config: &Config) -> anyhow::Result<Project> {
@@ -117,7 +111,7 @@ fn configuration_reaches_native_renderers_and_preserves_the_application() {
     assert!(target.resources.iter().any(|r| matches!(r, AppleResource::Copy { resource } if resource.destination.as_str() == "GoogleService-Info.plist")));
     let files = ios::render_project(&ios::IosProjectInputs {
         project: *ios,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "FirebaseTest".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),

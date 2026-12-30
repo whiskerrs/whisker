@@ -6,6 +6,7 @@ use whisker_plugin::project::*;
 
 pub mod application;
 mod metadata;
+pub(crate) mod modules;
 mod project_render;
 pub use project_render::{
     DesktopBuildPlan, DesktopProjectInputs, distribution_files, load_build_plan, render_project,
@@ -25,9 +26,6 @@ pub struct DesktopInputs {
     pub user_package: String,
     pub user_crate_path: PathBuf,
     pub host_dependency: String,
-    pub rust_modules: Vec<crate::RustModuleInput>,
-    /// Directories of Windows C++ module sources compiled into the application.
-    pub windows_sources: Vec<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
 }
 pub fn inputs_from(
@@ -69,8 +67,6 @@ pub fn inputs_from(
         user_package: package,
         user_crate_path: root,
         host_dependency,
-        rust_modules: vec![],
-        windows_sources: vec![],
         cargo_selection: crate::CargoSelection::default().for_platform(platform),
     })
 }

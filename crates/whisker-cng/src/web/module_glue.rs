@@ -5,37 +5,57 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use whisker_plugin::FileEntry;
-use whisker_plugin::project::{ProjectFile, ProjectFiles, ProjectPath, Resource, ResourceKind};
+use whisker_plugin::project::*;
 
-use super::TypeScriptSources;
 use crate::contract::typescript;
 use crate::modules::ResolvedModule;
 
 const FOLDER: &str = "whisker_modules";
 
-/// One module whose Web implementation is TypeScript.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct TypeScriptModule {
-    /// Cargo package name.
-    pub package: String,
-    pub sources: TypeScriptSources,
-    /// Generated files by name.
-    pub glue: BTreeMap<String, String>,
-}
-
-pub(crate) fn typescript_modules(modules: &[ResolvedModule]) -> Result<Vec<TypeScriptModule>> {
-    let modules = modules
+/// Adds the modules whose Web implementation is TypeScript.
+pub(crate) fn link(web: &mut WebProject, modules: &[ResolvedModule]) -> Result<()> {
+    let modules: Vec<_> = modules
         .iter()
-        .filter_map(|module| Some((module, module.typescript()?)));
-    modules
-        .map(|(module, sources)| {
-            generate(module, sources)
-                .with_context(|| format!("generate the JavaScript code of `{}`", module.package))
-        })
-        .collect()
+        .filter_map(|module| Some((module, module.typescript()?)))
+        .collect();
+    if modules.is_empty() {
+        return Ok(());
+    }
+    let runtime = include_str!("../templates/web/whisker_modules/runtime.js");
+    add(web, FOLDER, "runtime.js", runtime)?;
+    add(web, FOLDER, "package.json", "{ \"type\": \"module\" }\n")?;
+    for (module, sources) in modules {
+        let package = &module.package;
+        let folder = format!("{FOLDER}/{package}");
+        let glue = glue(module, sources)
+            .with_context(|| format!("generate the JavaScript code of `{package}`"))?;
+        for (name, text) in glue {
+            add(web, &folder, &name, &text)?;
+        }
+        web.typescript
+            .insert(ProjectPath::new(&folder)?, module.package_path(sources)?);
+        // The browser runs module scripts in order, so Rust finds the classes when it starts.
+        web.head.push(WebHtmlContribution {
+            id: format!("{package}-glue"),
+            element: HtmlElement {
+                name: "script".into(),
+                attributes: [
+                    ("type".into(), Some("module".into())),
+                    (
+                        "src".into(),
+                        Some(format!("{}{folder}/glue.js", web.base_path)),
+                    ),
+                ]
+                .into(),
+                children: vec![],
+            },
+        });
+    }
+    Ok(())
 }
 
-fn generate(module: &ResolvedModule, sources: &Path) -> Result<TypeScriptModule> {
+/// Generated files by name.
+fn glue(module: &ResolvedModule, sources: &Path) -> Result<BTreeMap<String, String>> {
     let contract = module.contract()?.context(
         "a Web implementation in TypeScript needs a struct with `#[whisker::module]` in the crate",
     )?;
@@ -50,74 +70,26 @@ fn generate(module: &ResolvedModule, sources: &Path) -> Result<TypeScriptModule>
         .map(|(name, text)| (name.to_owned(), text))
         .collect();
     // The author of a published module has checked it, and the app developer may not have `tsc`.
-    let checked = module.registry_version.is_none() && module.git.is_none();
-    if checked {
+    if module.registry_version.is_none() && module.git.is_none() {
         let config = serde_json::to_string_pretty(&typescript::tsconfig(sources))?;
         glue.insert("tsconfig.json".into(), config);
     }
-    Ok(TypeScriptModule {
-        package: module.package.clone(),
-        sources: TypeScriptSources {
-            folder: sources.to_path_buf(),
-            checked,
-        },
-        glue,
-    })
+    Ok(glue)
 }
 
-pub(super) fn sources(modules: &[TypeScriptModule]) -> BTreeMap<String, TypeScriptSources> {
-    modules
-        .iter()
-        .map(|module| (module.package.clone(), module.sources.clone()))
-        .collect()
-}
-
-/// Imports that run before the application starts, so that Rust finds the classes.
-pub(super) fn imports(modules: &[TypeScriptModule], base_path: &str) -> String {
-    modules
-        .iter()
-        .map(|module| {
-            format!(
-                "      import \"{base_path}{FOLDER}/{}/glue.js\";\n",
-                module.package
-            )
-        })
-        .collect()
-}
-
-/// Adds the generated files and returns those the browser loads.
-pub(super) fn add(files: &mut ProjectFiles, modules: &[TypeScriptModule]) -> Result<Vec<Resource>> {
-    let mut resources = Vec::new();
-    if modules.is_empty() {
-        return Ok(resources);
+/// Stages a file, and publishes it if the browser loads it.
+fn add(web: &mut WebProject, folder: &str, name: &str, text: &str) -> Result<()> {
+    let path = ProjectPath::new(format!("{folder}/{name}"))?;
+    if name.ends_with(".js") {
+        web.resources.push(Resource {
+            source: path.clone(),
+            destination: path.clone(),
+            kind: ResourceKind::File,
+        });
     }
-    let shared = [
-        (
-            "runtime.js",
-            include_str!("../templates/web/whisker_modules/runtime.js"),
-        ),
-        ("package.json", "{ \"type\": \"module\" }\n"),
-    ];
-    let shared = shared
-        .into_iter()
-        .map(|(name, text)| (name.to_owned(), text));
-    let own = modules.iter().flat_map(|module| {
-        let files = module.glue.iter();
-        files.map(|(name, text)| (format!("{}/{name}", module.package), text.as_str()))
-    });
-    for (name, text) in shared.chain(own) {
-        let path = ProjectPath::new(format!("{FOLDER}/{name}"))?;
-        if name.ends_with(".js") {
-            resources.push(Resource {
-                source: path.clone(),
-                destination: path.clone(),
-                kind: ResourceKind::File,
-            });
-        }
-        let entry = FileEntry::text(text);
-        files.insert(path, ProjectFile::Generated { entry });
-    }
-    Ok(resources)
+    let entry = FileEntry::text(text);
+    web.files.insert(path, ProjectFile::Generated { entry });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -151,22 +123,39 @@ mod tests {
         (root, module)
     }
 
-    #[test]
-    fn the_page_loads_the_classes_from_the_base_path() {
-        let (root, module) = module("web-glue", CONTRACT);
+    fn inputs(module: ResolvedModule, base_path: &str) -> Result<super::super::WebProjectInputs> {
+        let root = module.manifest_dir.clone();
         let mut config = whisker_config::Config::default();
-        config.name("App");
-        let mut inputs =
-            super::super::inputs_from(&config, "app".into(), root.clone(), "\"1\"".into()).unwrap();
-        inputs.base_path = "/sub/".into();
-        inputs.typescript_modules = typescript_modules(&[module]).unwrap();
+        config.name("App").web(|web| {
+            web.base_path(base_path);
+        });
+        let inputs =
+            super::super::inputs_from(&config, "app".into(), root.clone(), "\"1\"".into())?;
+        let Project::Web(mut project) = inputs.project()? else {
+            unreachable!()
+        };
+        link(&mut project, &[module])?;
+        Ok(super::super::WebProjectInputs {
+            project: *project,
+            packages: [("a-door".to_owned(), root)].into_iter().collect(),
+            app_crate_dir: None,
+            cargo_selection: inputs.cargo_selection,
+            template_version: 1,
+        })
+    }
+
+    #[test]
+    fn the_page_loads_the_classes_before_the_application() {
+        let (root, module) = module("web-glue", CONTRACT);
         let out = root.join("gen/web");
-        super::super::sync(&out, &inputs).unwrap();
+        super::super::sync_project(&out, &inputs(module, "/sub").unwrap()).unwrap();
 
         let page = std::fs::read_to_string(out.join("index.html")).unwrap();
-        assert!(page.contains("import \"/sub/whisker_modules/a-door/glue.js\";"));
+        let glue = "<script src=\"/sub/whisker_modules/a-door/glue.js\" type=\"module\">";
+        assert!(page.find(glue).unwrap() < page.find("import init").unwrap());
         let plan = super::super::load_build_plan(&out).unwrap();
-        let sources = &plan.typescript["a-door"];
+        let folder = ProjectPath::new("whisker_modules/a-door").unwrap();
+        let sources = &plan.typescript[&folder];
         assert_eq!(sources.folder, root.join("web"));
         assert!(sources.checked);
         let published: Vec<_> = plan.distribution.keys().map(ProjectPath::as_str).collect();
@@ -187,9 +176,11 @@ mod tests {
     fn only_local_modules_are_checked() {
         let (root, mut module) = module("web-glue-published", CONTRACT);
         module.registry_version = Some("1.2.3".into());
-        let modules = typescript_modules(&[module]).unwrap();
-        assert!(!modules[0].sources.checked);
-        assert!(!modules[0].glue.contains_key("tsconfig.json"));
+        let out = root.join("gen/web");
+        super::super::sync_project(&out, &inputs(module, "/").unwrap()).unwrap();
+        let plan = super::super::load_build_plan(&out).unwrap();
+        assert!(plan.typescript.values().all(|sources| !sources.checked));
+        assert!(!out.join("whisker_modules/a-door/tsconfig.json").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -197,12 +188,12 @@ mod tests {
     fn explains_sources_that_cannot_be_connected() {
         let (root, module) = module("web-glue-errors", CONTRACT);
         std::fs::write(root.join("web/whisker.ts"), "").unwrap();
-        let error = format!("{:#}", typescript_modules(&[module]).unwrap_err());
+        let error = format!("{:#}", inputs(module, "/").unwrap_err());
         assert!(error.contains("whisker.ts has the name of a generated file"));
         std::fs::remove_dir_all(root).unwrap();
 
         let (root, module) = self::module("web-glue-nothing", "pub fn nothing() {}");
-        let error = format!("{:#}", typescript_modules(&[module]).unwrap_err());
+        let error = format!("{:#}", inputs(module, "/").unwrap_err());
         assert!(error.contains("#[whisker::module]"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -13,7 +13,6 @@ fn inputs() -> IosInputs {
         .bundle_id("test.whisker.fixture");
     inputs_from(
         &config,
-        "whisker_modules".into(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
         "native-fixture".into(),
     )
@@ -25,7 +24,7 @@ fn base() -> IosProjectInputs {
     };
     IosProjectInputs {
         project: *project,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "NativeFixture".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
@@ -344,7 +343,6 @@ fn iphone_only_app_targets_the_iphone_device_family() {
         });
     let inputs = inputs_from(
         &config,
-        "whisker_modules".into(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
         "native-fixture".into(),
     )
@@ -569,4 +567,21 @@ fn xcode_builds_app_and_embedded_share_extension() {
         .is_file()
     );
     eprintln!("native fixture built at {}", root.display());
+}
+
+#[test]
+fn a_link_cannot_replace_a_generated_file() {
+    for path in ["Info.plist", "sources", "Info.plist/file", "Free"] {
+        let mut inputs = base();
+        let source = PackagePath {
+            package: "a".into(),
+            path: ProjectPath::new("ios").unwrap(),
+        };
+        let link = ProjectFile::PackageLink { source };
+        inputs
+            .project
+            .files
+            .insert(ProjectPath::new(path).unwrap(), link);
+        assert_eq!(render_project(&inputs).is_ok(), path == "Free", "{path}");
+    }
 }

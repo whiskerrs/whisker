@@ -1937,8 +1937,9 @@ and returning to the existing app does not stop, for example, music kept in
   contains a folder with the glue and links to the module's own files.
 - `whisker module generate` writes the same files locally for editor completion. It
   is optional.
-- Linking becomes a standard plugin, so that modules are linked by the plugin
-  mechanism like everything else in the Host project.
+- A standard plugin, `whisker-modules`, links the modules, so that they reach the
+  Host project by the plugin mechanism like everything else. Android still uses its
+  Gradle plugin.
 - **The CLI aligns every module's Whisker SDK version with the app's.** Glue uses
   the SDK and breaks when versions differ. A module states versions only for its
   external libraries.

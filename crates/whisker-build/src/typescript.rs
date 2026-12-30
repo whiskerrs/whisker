@@ -36,8 +36,8 @@ pub(crate) fn check(project_dir: &Path, plan: &WebBuildPlan) -> Result<()> {
         std::thread::scope(|scope| {
             let running: Vec<_> = group
                 .iter()
-                .map(|(package, sources)| {
-                    scope.spawn(|| check_module(project_dir, package, &sources.folder))
+                .map(|(path, sources)| {
+                    scope.spawn(|| check_folder(project_dir, path.as_str(), &sources.folder))
                 })
                 .collect();
             for thread in running {
@@ -58,12 +58,9 @@ pub(crate) fn check(project_dir: &Path, plan: &WebBuildPlan) -> Result<()> {
     bail!(failures.join("\n"))
 }
 
-fn check_module(project_dir: &Path, package: &str, sources: &Path) -> Result<()> {
+fn check_folder(project_dir: &Path, path: &str, sources: &Path) -> Result<()> {
     let compiler = compiler(sources);
-    let config = project_dir
-        .join("whisker_modules")
-        .join(package)
-        .join("tsconfig.json");
+    let config = project_dir.join(path).join("tsconfig.json");
     let result = Command::new(&compiler)
         .current_dir(sources.parent().unwrap_or(sources))
         .arg("--project")
@@ -80,7 +77,7 @@ fn check_module(project_dir: &Path, package: &str, sources: &Path) -> Result<()>
         ""
     };
     bail!(
-        "the TypeScript of `{package}` does not compile:\n{report}{}{help}",
+        "the TypeScript of `{path}` does not compile:\n{report}{}{help}",
         String::from_utf8_lossy(&result.stderr)
     )
 }
@@ -98,10 +95,10 @@ fn compiler(sources: &Path) -> PathBuf {
 /// The JavaScript to publish, by its place in the distribution.
 pub(crate) fn javascript(plan: &WebBuildPlan) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     let mut files = BTreeMap::new();
-    for (package, sources) in &plan.typescript {
-        let destination = format!("whisker_modules/{package}");
-        collect(&sources.folder, &destination, &mut files)
-            .with_context(|| format!("read the TypeScript of `{package}`"))?;
+    for (path, sources) in &plan.typescript {
+        let path = path.as_str();
+        collect(&sources.folder, path, &mut files)
+            .with_context(|| format!("read the TypeScript of `{path}`"))?;
     }
     Ok(files)
 }
@@ -209,13 +206,13 @@ mod tests {
             .to_string(),
         );
         let plan = serde_json::from_value(serde_json::json!({
-            "version": 1,
+            "version": 2,
             "wasm": {
                 "manifest": "Cargo.toml", "package": "a", "target": "a", "kind": "cdylib",
                 "features": [], "default_features": true,
             },
             "document": "index.html", "base_path": "/", "generated_artifacts": {},
-            "distribution": {}, "typescript": { "door": { "folder": sources, "checked": true } },
+            "distribution": {}, "typescript": { "whisker_modules/door": { "folder": sources, "checked": true } },
         }));
         (root, plan.unwrap())
     }
@@ -272,7 +269,10 @@ mod tests {
         let (root, plan) = project("invalid");
         door(&root, "");
         let error = check(&root.join("app"), &plan).unwrap_err().to_string();
-        assert!(error.contains("TypeScript of `door`"), "{error}");
+        assert!(
+            error.contains("TypeScript of `whisker_modules/door`"),
+            "{error}"
+        );
         assert!(error.contains("web/Door.ts(3,"), "{error}");
         door(&root, "enum Wide { Yes }");
         assert!(check(&root.join("app"), &plan).is_err());
@@ -285,7 +285,10 @@ mod tests {
         for text in ["\nexport enum Wide { Yes }", "\nexport const = 1;"] {
             std::fs::write(root.join("door/web/Door.ts"), text).unwrap();
             let error = format!("{:#}", javascript(&plan).unwrap_err());
-            assert!(error.contains("TypeScript of `door`"), "{error}");
+            assert!(
+                error.contains("TypeScript of `whisker_modules/door`"),
+                "{error}"
+            );
             assert!(error.contains("Door.ts:2:"), "{error}");
         }
         std::fs::remove_dir_all(root).unwrap();

@@ -60,15 +60,10 @@ fn android_app_applies_the_gradle_plugin_once() {
 fn ios_app_uploads_symbols_only_when_enabled() {
     let dir = std::env::temp_dir().join(format!("whisker-crashlytics-test-{}", std::process::id()));
     let project = || {
-        ios::inputs_from(
-            &config(),
-            dir.join("whisker_modules"),
-            dir.clone(),
-            "fixture".into(),
-        )
-        .unwrap()
-        .project()
-        .unwrap()
+        ios::inputs_from(&config(), dir.clone(), "fixture".into())
+            .unwrap()
+            .project()
+            .unwrap()
     };
     let Project::Ios(ios) = apply(project(), &Default::default()) else {
         panic!()

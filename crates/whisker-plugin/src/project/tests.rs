@@ -172,6 +172,18 @@ fn project_paths_are_portable_and_validated_on_the_wire() {
 }
 
 #[test]
+fn only_apple_projects_have_links() {
+    let link = json!({"kind": "package_link", "source": {"package": "door", "path": "ios"}});
+    for index in 0..FIXTURES.len() {
+        let mut value = fixture(index);
+        value["project"]["files"]["Door"] = link.clone();
+        let project: Project = serde_json::from_value(value).unwrap();
+        let apple = matches!(project, Project::Ios(_) | Project::Macos(_));
+        assert_eq!(project.validate_structure().is_ok(), apple);
+    }
+}
+
+#[test]
 fn binary_resources_survive_the_model() {
     let Project::Windows(project) = parse(fixture(3)) else {
         unreachable!()

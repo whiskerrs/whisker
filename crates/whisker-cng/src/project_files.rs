@@ -10,6 +10,8 @@ pub(crate) fn stage_declared(
     for (path, file) in declared {
         match file {
             ProjectFile::Generated { entry } => insert(files, path.clone(), entry.clone())?,
+            // The Apple backend creates links after it has written the files.
+            ProjectFile::PackageLink { .. } => {}
             ProjectFile::AppFile { source } | ProjectFile::AppDirectory { source } => {
                 let root = root.context("app_crate_dir is required to stage app files")?;
                 let source = root.join(source.as_str());

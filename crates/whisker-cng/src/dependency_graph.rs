@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use cargo_metadata::MetadataCommand;
+use std::collections::BTreeMap;
+use whisker_plugin::project::PackagePath;
 
 use crate::discovery::{DiscoveredPlugin, discover_plugins_from_metadata};
 use crate::modules::{ResolvedModule, discover_from_metadata};
@@ -22,6 +24,42 @@ pub struct ProjectDependencyGraph {
     /// Git source of the `whisker` crate, which the generated Rust Hosts must share.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whisker_git: Option<crate::GitSource>,
+    /// Where the packages of the application are.
+    #[serde(skip)]
+    pub packages: PackageFolders,
+}
+
+/// Folders of packages by name, which can hold several versions of one package.
+#[derive(Debug, Clone, Default)]
+pub struct PackageFolders(BTreeMap<String, Vec<PathBuf>>);
+
+impl PackageFolders {
+    pub(crate) fn resolve(&self, source: &PackagePath) -> Result<PathBuf> {
+        let PackagePath { package, path } = source;
+        let folder = match self.0.get(package).map(Vec::as_slice) {
+            Some([folder]) => folder,
+            Some(_) => anyhow::bail!("the app depends on several versions of `{package}`"),
+            None => anyhow::bail!("the app does not depend on `{package}`"),
+        };
+        let resolved = folder.join(path.as_str());
+        anyhow::ensure!(
+            resolved.exists(),
+            "`{package}` has no {}: {}",
+            path.as_str(),
+            resolved.display()
+        );
+        Ok(resolved)
+    }
+}
+
+impl FromIterator<(String, PathBuf)> for PackageFolders {
+    fn from_iter<T: IntoIterator<Item = (String, PathBuf)>>(packages: T) -> Self {
+        let mut folders = BTreeMap::<_, Vec<_>>::new();
+        for (package, folder) in packages {
+            folders.entry(package).or_default().push(folder);
+        }
+        Self(folders)
+    }
 }
 
 impl ProjectDependencyGraph {
@@ -93,8 +131,23 @@ impl ProjectDependencyGraph {
                 .context("resolve Whisker CNG plugins")?,
             host_sdk: crate::host_sdk::source_root(&metadata),
             whisker_git: crate::git_source::whisker(&metadata),
+            packages: package_folders(&metadata),
         })
     }
+}
+
+fn package_folders(metadata: &cargo_metadata::Metadata) -> PackageFolders {
+    let nodes = metadata.resolve.iter().flat_map(|resolve| &resolve.nodes);
+    nodes
+        .map(|node| &metadata[&node.id])
+        .filter_map(|package| {
+            let folder = package.manifest_path.parent()?.as_std_path();
+            Some((
+                package.name.to_string(),
+                crate::without_verbatim_prefix(folder),
+            ))
+        })
+        .collect()
 }
 
 /// Metadata supplies declarations, while Cargo's package-scoped tree supplies

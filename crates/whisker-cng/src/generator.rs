@@ -86,6 +86,7 @@ fn compose(
         engine.register_subprocess(&plugin.name, binary);
     }
     engine
+        .register(crate::link_modules::LinkModules::new(graph, workspace_root))
         .compose(app_config, project)
         .context("compose the project")
 }
@@ -260,13 +261,10 @@ fn sync_ios(
     let gen_dir = crate_dir.join("gen/ios");
     let mut inputs = crate::ios::inputs_from(
         app_config,
-        gen_dir.join("whisker_modules"),
         workspace_root.to_path_buf(),
         package.to_string(),
     )?;
     inputs.cargo_selection = selection.clone();
-    inputs.modules = graph.modules.clone();
-    inputs.host_sdk = swift_host_sdk(crate_dir, graph)?;
     let project_name = inputs.scheme.clone();
     let template_version = inputs.template_version;
     let result = compose(
@@ -293,10 +291,7 @@ fn sync_ios(
         &gen_dir,
         &crate::ios::IosProjectInputs {
             project: *project,
-            links: crate::ios_modules::module_links(
-                &graph.modules,
-                crate::modules::ModulePlatform::Ios,
-            )?,
+            packages: graph.packages.clone(),
             project_name,
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
@@ -310,15 +305,6 @@ fn sync_ios(
         template_version: Some(template_version),
         overwrites: result.overwrites,
     })
-}
-
-/// Swift package root for the Host SDK resolved with the Rust crates.
-fn swift_host_sdk(crate_dir: &Path, graph: &ProjectDependencyGraph) -> Result<Option<PathBuf>> {
-    graph
-        .host_sdk
-        .as_deref()
-        .map(|root| crate::host_sdk::swift_package_root(&crate_dir.join("gen"), root))
-        .transpose()
 }
 
 fn sync_macos(
@@ -337,8 +323,6 @@ fn sync_macos(
         workspace_root.to_path_buf(),
     )?;
     inputs.cargo_selection = selection.clone();
-    inputs.modules = graph.modules.clone();
-    inputs.host_sdk = swift_host_sdk(crate_dir, graph)?;
     let template_version = inputs.template_version;
     let project_name = inputs.app_name.clone();
     let result = compose(
@@ -365,10 +349,7 @@ fn sync_macos(
         &gen_dir,
         &crate::macos::MacosProjectInputs {
             project: *project,
-            links: crate::ios_modules::module_links(
-                &graph.modules,
-                crate::modules::ModulePlatform::Macos,
-            )?,
+            packages: graph.packages.clone(),
             project_name,
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
@@ -386,7 +367,7 @@ fn sync_macos(
 
 /// Cargo dependency on the Rust Host crate in `platforms/<platform>`, from
 /// the source the application resolved `whisker` from.
-fn rust_host_dependency(
+pub(crate) fn rust_host_dependency(
     workspace_root: &Path,
     graph: &ProjectDependencyGraph,
     platform: &str,
@@ -405,26 +386,6 @@ fn rust_host_dependency(
     } else {
         format!("{:?}", env!("CARGO_PKG_VERSION"))
     }
-}
-
-/// Module crates with an implementation for `platform` behind a Cargo feature.
-fn rust_modules(
-    graph: &ProjectDependencyGraph,
-    platform: crate::modules::ModulePlatform,
-) -> Vec<crate::RustModuleInput> {
-    graph
-        .modules
-        .iter()
-        .filter_map(|module| {
-            Some(crate::RustModuleInput {
-                package: module.package.clone(),
-                crate_path: module.manifest_dir.clone(),
-                git: module.git.clone(),
-                registry_version: module.registry_version.clone(),
-                feature: module.host_feature(platform)?.to_owned(),
-            })
-        })
-        .collect()
 }
 
 fn sync_desktop(
@@ -446,19 +407,6 @@ fn sync_desktop(
         dependency,
     )?;
     inputs.cargo_selection = selection.clone();
-    let module_platform = if target == Target::Windows {
-        crate::modules::ModulePlatform::Windows
-    } else {
-        crate::modules::ModulePlatform::Linux
-    };
-    inputs.rust_modules = rust_modules(graph, module_platform);
-    if target == Target::Windows {
-        inputs.windows_sources = graph
-            .modules
-            .iter()
-            .filter_map(|module| module.windows_sources().map(Path::to_path_buf))
-            .collect();
-    }
     let result = compose(
         app_config,
         crate_dir,
@@ -501,12 +449,6 @@ fn sync_web(
         dependency,
     )?;
     inputs.cargo_selection = selection.clone();
-    inputs.typescript_modules = crate::web::typescript_modules(&graph.modules)?;
-    let typescript = inputs
-        .typescript_modules
-        .iter()
-        .map(|module| (module.package.clone(), module.sources.clone()))
-        .collect();
     let template_version = inputs.template_version;
     let base_path = inputs.base_path.clone();
     let generated_package = inputs.generated_package.clone();
@@ -534,7 +476,7 @@ fn sync_web(
         &gen_dir,
         &crate::web::WebProjectInputs {
             project: *project,
-            typescript,
+            packages: graph.packages.clone(),
             app_crate_dir: Some(crate_dir.to_path_buf()),
             cargo_selection: selection.clone(),
             template_version,
@@ -781,7 +723,7 @@ mod tests {
         )
         .unwrap();
         let linux = std::fs::read_to_string(linux.gen_dir.join("Cargo.toml")).unwrap();
-        assert!(linux.contains("cng-test-widget = "));
+        assert!(linux.contains("[dependencies.cng-test-widget]"));
         assert!(!linux.contains("cng-test-service"));
 
         let ios = sync_for_target(
@@ -813,6 +755,7 @@ mod tests {
             whisker_git: crate::GitSource::parse(
                 "git+https://github.com/whiskerrs/whisker?branch=next#1dc9ebcdbaba82ec",
             ),
+            packages: Default::default(),
         }
     }
 
@@ -823,37 +766,6 @@ mod tests {
             dependency,
             r#"{ git = "https://github.com/whiskerrs/whisker", branch = "next" }"#
         );
-    }
-
-    #[test]
-    fn git_modules_link_their_crate_from_git() {
-        let module = crate::ResolvedModule {
-            package: "whisker-example".into(),
-            manifest_dir: PathBuf::from(
-                "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-example",
-            ),
-            platforms: crate::modules::ResolvedModulePlatforms {
-                linux: Some(crate::ResolvedPlatformImplementation::RustModule {
-                    module: "linux".into(),
-                    feature: Some("gtk".into()),
-                }),
-                ..Default::default()
-            },
-            git: crate::GitSource::parse(
-                "git+https://github.com/whiskerrs/whisker?branch=next#1dc9ebcdbaba82ec",
-            ),
-            registry_version: None,
-            lib_source: None,
-        };
-        let dependencies = crate::rust_module_dependencies(&rust_modules(
-            &git_graph(vec![module]),
-            crate::modules::ModulePlatform::Linux,
-        ));
-        let git = r#"git = "https://github.com/whiskerrs/whisker", branch = "next""#;
-        assert!(dependencies.contains(&format!(
-            r#"whisker-example = {{ package = "whisker-example", {git}, features = ["gtk"], default-features = false }}"#
-        )));
-        assert!(!dependencies.contains("/cargo/git/checkouts"));
     }
 
     /// Write a library package with a plugin `[[bin]]` that fails to compile

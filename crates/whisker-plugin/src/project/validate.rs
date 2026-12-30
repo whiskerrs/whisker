@@ -8,12 +8,22 @@ pub(super) fn project(project: &Project) -> Result<()> {
     match project {
         Project::Ios(apple) | Project::Macos(apple) => super::apple::validate_apple(apple),
         Project::Android(android) => {
+            no_links(&android.files)?;
             files(&android.files)?;
             super::android::validate_android(android)
         }
-        Project::Windows(windows) => super::desktop::validate_windows(windows),
-        Project::Linux(linux) => super::desktop::validate_linux(linux),
-        Project::Web(web) => super::web::validate_web(web),
+        Project::Windows(windows) => {
+            no_links(&windows.files)?;
+            super::desktop::validate_windows(windows)
+        }
+        Project::Linux(linux) => {
+            no_links(&linux.files)?;
+            super::desktop::validate_linux(linux)
+        }
+        Project::Web(web) => {
+            no_links(&web.files)?;
+            super::web::validate_web(web)
+        }
     }
 }
 
@@ -36,6 +46,17 @@ pub(super) fn reference<K: Ord + std::borrow::Borrow<str>, T>(
         items.contains_key(id),
         "{owner} references unknown ID {id:?}"
     );
+    Ok(())
+}
+
+fn no_links(files: &ProjectFiles) -> Result<()> {
+    for (path, file) in files {
+        ensure!(
+            !matches!(file, ProjectFile::PackageLink { .. }),
+            "only iOS and macOS projects can have links: {}",
+            path.as_str()
+        );
+    }
     Ok(())
 }
 

@@ -11,6 +11,7 @@ pub(in crate::project) fn validate_web(web: &WebProject) -> Result<()> {
     );
     url_directory(&web.base_path)?;
     files(&web.files)?;
+    unique_paths(web.typescript.keys(), "Web TypeScript")?;
     ids(web.generated_artifacts.keys())?;
     ids(web.service_workers.keys())?;
     unique_paths(

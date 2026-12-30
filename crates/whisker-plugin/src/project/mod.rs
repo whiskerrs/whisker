@@ -10,8 +10,8 @@
 //! every plugin on it, and writes the result to disk.
 //!
 //! Maps use stable, caller-chosen IDs; ordered lists preserve build or document
-//! order. File references are relative to the generated project. External app
-//! files must be staged through [`ProjectFile`]. No implicit target, file, or
+//! order. File references are relative to the generated project. Files of the
+//! app or of a package are declared through [`ProjectFile`]. No implicit target, file, or
 //! dependency is inserted by these types. Platform assemblers supply defaults.
 //! Unknown fields fail deserialization rather than silently losing declarations.
 //! The separate [`protocol`](crate::protocol) requires exact wire/schema agreement before any

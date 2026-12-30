@@ -52,6 +52,8 @@ pub mod ios;
 #[cfg(feature = "generate")]
 pub mod ios_modules;
 #[cfg(feature = "generate")]
+mod link_modules;
+#[cfg(feature = "generate")]
 pub mod macos;
 #[cfg(feature = "generate")]
 pub mod modules;
@@ -73,13 +75,13 @@ pub mod web;
 #[cfg(feature = "generate")]
 pub use android::{AndroidInputs, kotlin_module_glue, sync as sync_android};
 #[cfg(feature = "generate")]
-pub use dependency_graph::ProjectDependencyGraph;
+pub use dependency_graph::{PackageFolders, ProjectDependencyGraph};
 #[cfg(feature = "generate")]
 pub use discovery::{DiscoveredPlugin, discover_plugins};
 #[cfg(feature = "generate")]
-pub use ios::{IosInputs, sync as sync_ios};
+pub use ios::IosInputs;
 #[cfg(feature = "generate")]
-pub use macos::{MacosInputs, sync as sync_macos};
+pub use macos::MacosInputs;
 #[cfg(feature = "generate")]
 pub use modules::{
     ModulePlatform, NativeManifestKind, ResolvedModule, ResolvedNativeManifest,
@@ -94,71 +96,8 @@ pub use target_dir::cargo_target_dir;
 #[doc(hidden)]
 pub use verbatim::without_verbatim_prefix;
 #[cfg(feature = "generate")]
-pub use web::{WebInputs, sync as sync_web};
+pub use web::WebInputs;
 pub use whisker_config::*;
-
-/// A module crate whose implementation a generated Rust Host turns on with a Cargo feature.
-#[derive(Clone, Debug, serde::Serialize)]
-#[cfg(feature = "generate")]
-pub struct RustModuleInput {
-    /// Cargo package name of the module crate.
-    pub package: String,
-    /// Absolute directory of the module crate.
-    pub crate_path: std::path::PathBuf,
-    /// Git source of the module crate, which is otherwise linked by path.
-    pub git: Option<GitSource>,
-    /// Registry version of the module crate, which is otherwise linked by path.
-    pub registry_version: Option<String>,
-    /// Cargo feature that turns on the implementation.
-    pub feature: String,
-}
-
-#[cfg(feature = "generate")]
-fn rust_module_dependencies(modules: &[RustModuleInput]) -> String {
-    modules
-        .iter()
-        .map(|module| {
-            let source = match (&module.git, &module.registry_version) {
-                (Some(git), _) => git.dependency_fields(),
-                (None, Some(version)) => format!("version = {:?}", format!("={version}")),
-                (None, None) => {
-                    format!("path = {:?}", module.crate_path.display().to_string())
-                }
-            };
-            format!(
-                "{name} = {{ package = {name:?}, {source}, features = [{:?}], default-features = false }}",
-                module.feature,
-                name = module.package,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[cfg(all(test, feature = "generate"))]
-mod rust_module_tests {
-    use super::*;
-
-    #[test]
-    fn a_feature_turns_on_the_implementation_inside_the_module_crate() {
-        let mut module = RustModuleInput {
-            package: "whisker-example".into(),
-            crate_path: "/packages/whisker-example".into(),
-            git: None,
-            registry_version: None,
-            feature: "gtk".into(),
-        };
-        assert_eq!(
-            rust_module_dependencies(std::slice::from_ref(&module)),
-            "whisker-example = { package = \"whisker-example\", path = \"/packages/whisker-example\", features = [\"gtk\"], default-features = false }"
-        );
-        module.registry_version = Some("1.2.3".into());
-        assert_eq!(
-            rust_module_dependencies(&[module]),
-            "whisker-example = { package = \"whisker-example\", version = \"=1.2.3\", features = [\"gtk\"], default-features = false }"
-        );
-    }
-}
 
 #[cfg(feature = "generate")]
 mod project_files;

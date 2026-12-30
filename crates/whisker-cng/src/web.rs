@@ -12,8 +12,7 @@ const LIB_RS: &str = include_str!("templates/web/src/lib.rs");
 pub mod application;
 mod module_glue;
 mod project_render;
-pub use module_glue::TypeScriptModule;
-pub(crate) use module_glue::typescript_modules;
+pub(crate) use module_glue::link as link_modules;
 pub use project_render::{
     TypeScriptSources, WebBuildPlan, WebProjectInputs, distribution_files, load_build_plan,
     render_project, sync_project,
@@ -38,8 +37,6 @@ pub struct WebInputs {
     pub user_crate_path: PathBuf,
     /// Complete Cargo dependency declaration for `whisker-web`.
     pub whisker_web_dependency: String,
-    /// Modules whose Web implementation is TypeScript.
-    pub typescript_modules: Vec<TypeScriptModule>,
     /// Bumped whenever the generated project shape changes.
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
@@ -68,7 +65,6 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         whisker_web_dependency,
-        typescript_modules: Vec::new(),
         template_version: 19,
         cargo_selection: crate::CargoSelection::default(),
     })
@@ -98,20 +94,6 @@ fn favicon_data_url(config: &Config, app_dir: &Path) -> Result<Option<String>> {
     Ok(Some(url))
 }
 
-/// Generates or reuses the complete `gen/web` project.
-pub fn sync(out_dir: &Path, inputs: &WebInputs) -> Result<bool> {
-    sync_project(
-        out_dir,
-        &WebProjectInputs {
-            project: application::declarations(inputs)?,
-            typescript: module_glue::sources(&inputs.typescript_modules),
-            app_crate_dir: Some(inputs.user_crate_path.clone()),
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
-}
-
 fn validate(inputs: &WebInputs) -> Result<()> {
     if inputs.app_name.trim().is_empty() {
         bail!("Web app name must not be empty");
@@ -131,10 +113,6 @@ fn validate(inputs: &WebInputs) -> Result<()> {
 fn template_vars(inputs: &WebInputs) -> std::collections::HashMap<&'static str, String> {
     let mut vars = std::collections::HashMap::new();
     vars.insert("base_path", inputs.base_path.clone());
-    vars.insert(
-        "module_imports",
-        module_glue::imports(&inputs.typescript_modules, &inputs.base_path),
-    );
     vars.insert("app_title_rust", format!("{:?}", inputs.app_name));
     vars.insert("generated_package", inputs.generated_package.clone());
     vars.insert(
@@ -218,10 +196,20 @@ mod tests {
             user_package: "hello".into(),
             user_crate_path: PathBuf::from("/tmp/hello"),
             whisker_web_dependency: "{ path = \"/tmp/whisker/platforms/web\" }".into(),
-            typescript_modules: Vec::new(),
             template_version: 19,
             cargo_selection: crate::CargoSelection::default(),
         }
+    }
+
+    fn sync(out: &Path, inputs: &WebInputs) -> Result<bool> {
+        let inputs = WebProjectInputs {
+            project: application::declarations(inputs)?,
+            packages: Default::default(),
+            app_crate_dir: None,
+            cargo_selection: inputs.cargo_selection.clone(),
+            template_version: inputs.template_version,
+        };
+        sync_project(out, &inputs)
     }
 
     #[test]

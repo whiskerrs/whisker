@@ -62,19 +62,11 @@ pub(super) fn declarations(inputs: &MacosInputs) -> Result<AppleProject> {
             ("PRODUCT_NAME", "$(TARGET_NAME)"),
             ("SDKROOT", "macosx"),
         ]),
-        dependencies: vec![
-            AppleDependency::SwiftProduct {
-                package: "whisker_modules".into(),
-                product: "WhiskerModules".into(),
-                weak: false,
-                platform_filters: vec![],
-            },
-            AppleDependency::BuildOutput {
-                path: driver.clone(),
-                weak: false,
-                platform_filters: vec![],
-            },
-        ],
+        dependencies: vec![AppleDependency::BuildOutput {
+            path: driver.clone(),
+            weak: false,
+            platform_filters: vec![],
+        }],
         embeds: vec![AppleEmbed {
             source: AppleEmbedSource::BuildOutput { path: driver },
             destination: ProjectPath::new("Frameworks")?,
@@ -115,13 +107,6 @@ pub(super) fn declarations(inputs: &MacosInputs) -> Result<AppleProject> {
                 entry: FileEntry::text(render(template, &vars)?),
             },
         );
-    }
-    for (path, entry) in crate::ios_modules::module_files(
-        &inputs.modules,
-        inputs.host_sdk.as_deref().unwrap_or(&inputs.workspace_root),
-        crate::modules::ModulePlatform::Macos,
-    )? {
-        files.insert(path, ProjectFile::Generated { entry });
     }
     let mut debug = settings(&[
         ("DEBUG_INFORMATION_FORMAT", "dwarf"),
@@ -171,13 +156,7 @@ pub(super) fn declarations(inputs: &MacosInputs) -> Result<AppleProject> {
         ]
         .into(),
         default_configuration: Some("Debug".into()),
-        swift_packages: [(
-            "whisker_modules".into(),
-            SwiftPackage::Local {
-                path: ProjectPath::new("whisker_modules")?,
-            },
-        )]
-        .into(),
+        swift_packages: BTreeMap::new(),
         schemes: [(
             inputs.app_name.clone(),
             AppleScheme {

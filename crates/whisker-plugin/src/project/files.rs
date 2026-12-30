@@ -63,7 +63,7 @@ impl From<ProjectPath> for String {
 /// makes source provenance explicit without embedding machine-specific paths.
 pub type ProjectFiles = BTreeMap<ProjectPath, ProjectFile>;
 
-/// Contents or app-relative input to stage at a [`ProjectFiles`] destination
+/// Contents, input of the app, or link of a package at a [`ProjectFiles`] destination
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectFile {
@@ -82,6 +82,25 @@ pub enum ProjectFile {
         /// Path relative to the consuming app; owns the destination subtree.
         source: ProjectPath,
     },
+    /// Link to a file or folder of a package, so that an edit in the generated project
+    /// reaches the package. Only iOS and macOS projects can have links.
+    PackageLink {
+        /// What the link points to.
+        source: PackagePath,
+    },
+}
+
+/// A file or folder of a package that the app depends on
+///
+/// The backend finds the package in the app's Cargo dependencies, so a project does not
+/// depend on where Cargo keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackagePath {
+    /// Cargo package name.
+    pub package: String,
+    /// Path relative to the folder of the package's Cargo.toml.
+    pub path: ProjectPath,
 }
 
 /// A staged file or directory copied into a final bundle or distribution

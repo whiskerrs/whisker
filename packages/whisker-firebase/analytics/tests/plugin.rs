@@ -13,15 +13,10 @@ fn config() -> Config {
 
 fn ios_project() -> Project {
     let dir = std::env::temp_dir().join(format!("whisker-analytics-test-{}", std::process::id()));
-    ios::inputs_from(
-        &config(),
-        dir.join("whisker_modules"),
-        dir,
-        "fixture".into(),
-    )
-    .unwrap()
-    .project()
-    .unwrap()
+    ios::inputs_from(&config(), dir, "fixture".into())
+        .unwrap()
+        .project()
+        .unwrap()
 }
 
 fn android_project() -> Project {

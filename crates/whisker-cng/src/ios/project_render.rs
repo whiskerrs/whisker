@@ -10,8 +10,9 @@ mod scheme;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IosProjectInputs {
     pub project: AppleProject,
-    /// Symbolic links to create beside the files, with the paths they point to.
-    pub links: BTreeMap<ProjectPath, PathBuf>,
+    /// Where links to packages lead.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
@@ -23,9 +24,25 @@ pub fn sync_project(out: &Path, inputs: &IosProjectInputs) -> Result<bool> {
         out,
         inputs,
         render_project(inputs)?,
-        &inputs.links,
+        &links(&inputs.project.files, &inputs.packages)?,
         &inputs.project_name,
     )
+}
+/// The links of `files`, with the paths they point to.
+pub(crate) fn links(
+    files: &ProjectFiles,
+    packages: &crate::PackageFolders,
+) -> Result<BTreeMap<ProjectPath, PathBuf>> {
+    let mut links = BTreeMap::new();
+    for (path, file) in files {
+        if let ProjectFile::PackageLink { source } = file {
+            let target = packages
+                .resolve(source)
+                .with_context(|| format!("link {}", path.as_str()))?;
+            links.insert(path.clone(), target);
+        }
+    }
+    Ok(links)
 }
 /// Replace the managed tree with `files` unless `inputs` and `files` are unchanged.
 pub(crate) fn sync_files(
@@ -35,7 +52,7 @@ pub(crate) fn sync_files(
     links: &BTreeMap<ProjectPath, PathBuf>,
     project_name: &str,
 ) -> Result<bool> {
-    let fp = fingerprint::fingerprint(&serde_json::to_vec(&(inputs, &files, 1u32))?);
+    let fp = fingerprint::fingerprint(&serde_json::to_vec(&(inputs, &files, links, 1u32))?);
     let stamp = out.join(".whisker-fingerprint");
     if std::fs::read_to_string(&stamp)
         .ok()
@@ -198,16 +215,20 @@ pub(crate) fn render_apple(
     }
     stage_declared(&mut files, &apple.files, app_crate_dir)?;
     crate::project_files::validate(&files)?;
-    reject_case_collisions(&files)?;
+    let links = apple
+        .files
+        .iter()
+        .filter_map(|(path, file)| matches!(file, ProjectFile::PackageLink { .. }).then_some(path));
+    reject_collisions(files.keys().chain(links))?;
     Ok(files)
 }
-/// Apple's default filesystems are case-insensitive, so such outputs would overwrite each other.
-fn reject_case_collisions(files: &BTreeMap<ProjectPath, FileEntry>) -> Result<()> {
+/// Compares paths without case, because Apple's default filesystems do.
+fn reject_collisions<'a>(paths: impl Iterator<Item = &'a ProjectPath>) -> Result<()> {
     let mut lowered = std::collections::BTreeSet::new();
-    for path in files.keys() {
+    for path in paths {
         ensure!(
             lowered.insert(path.as_str().to_lowercase()),
-            "generated paths differ only by case: {}",
+            "several outputs at {}, without regard to case",
             path.as_str()
         );
     }
@@ -215,7 +236,7 @@ fn reject_case_collisions(files: &BTreeMap<ProjectPath, FileEntry>) -> Result<()
         for (i, _) in path.match_indices('/') {
             ensure!(
                 !lowered.contains(&path[..i]),
-                "generated file overlaps a directory differing only by case: {path}"
+                "an output is inside another one, without regard to case: {path}"
             );
         }
     }

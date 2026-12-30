@@ -58,7 +58,7 @@ fn standard(target: Target) -> Project {
     config.name("IconApp").bundle_id("rs.whisker.icon");
     let (package, dir) = ("icon-app".to_owned(), PathBuf::from("/app"));
     match target {
-        Target::Ios => crate::ios::inputs_from(&config, dir.clone(), dir, package)
+        Target::Ios => crate::ios::inputs_from(&config, dir, package)
             .unwrap()
             .project(),
         Target::Android => crate::android::inputs_from(
@@ -130,7 +130,7 @@ fn android(app: &App, options: &AppIconConfig) -> AndroidProject {
 fn pbxproj(ios: AppleProject) -> String {
     let files = crate::ios::render_project(&crate::ios::IosProjectInputs {
         project: ios,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "IconApp".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),

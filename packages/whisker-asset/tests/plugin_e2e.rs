@@ -48,13 +48,9 @@ impl App {
                 "https://example.invalid/maven".into(),
             )?
             .project()?,
-            "ios" => ios::inputs_from(
-                &inputs_cfg,
-                self.0.join("gen/ios/whisker_modules"),
-                self.0.clone(),
-                "asset-demo".into(),
-            )?
-            .project()?,
+            "ios" => {
+                ios::inputs_from(&inputs_cfg, self.0.clone(), "asset-demo".into())?.project()?
+            }
             "web" => web::inputs_from(
                 &inputs_cfg,
                 "asset-demo".into(),
@@ -88,7 +84,7 @@ impl App {
         };
         web::WebProjectInputs {
             project: *project,
-            typescript: Default::default(),
+            packages: Default::default(),
             app_crate_dir: Some(self.0.clone()),
             cargo_selection: Default::default(),
             template_version: 16,
@@ -158,7 +154,7 @@ fn ios_stages_assets_and_copies_one_folder_preserving_subdirectories() {
     };
     let input = ios::IosProjectInputs {
         project: *project,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
@@ -314,7 +310,7 @@ fn macos_stages_assets_as_one_bundle_resource_folder() {
     };
     let inputs = whisker_cng::macos::MacosProjectInputs {
         project: *project,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
