@@ -1043,7 +1043,7 @@ impl Scene {
         let operations = if mode == FrameMode::Snapshot {
             self.snapshot_operations()
         } else {
-            self.journal.operations.clone()
+            self.delta_operations()
         };
         self.pending = Some(FramePacket {
             header: FrameHeader {
@@ -1152,6 +1152,27 @@ impl Scene {
             cursor = self.nodes.get(&node).and_then(|entry| entry.parent);
         }
         false
+    }
+
+    /// Omits the members of deleted Views, because Hosts apply members after the other operations.
+    fn delta_operations(&self) -> Vec<Operation> {
+        let journal = &self.journal.operations;
+        let mut operations = Vec::with_capacity(journal.len());
+        operations.extend(
+            journal
+                .iter()
+                .filter(|operation| match operation {
+                    Operation::SetProperty { node, property, .. } => {
+                        property.as_view_member().is_none() || self.nodes.contains_key(node)
+                    }
+                    Operation::InvokeCommand { node, command, .. } => {
+                        command.as_view_member().is_none() || self.nodes.contains_key(node)
+                    }
+                    _ => true,
+                })
+                .cloned(),
+        );
+        operations
     }
 
     fn snapshot_operations(&self) -> Vec<Operation> {
@@ -2014,6 +2035,52 @@ mod tests {
         scene.delete_node(doomed).expect("delete command target");
         let snapshot = prepared(&mut scene);
         assert!(snapshot.operations.is_empty());
+    }
+
+    #[test]
+    fn a_delta_omits_the_members_of_deleted_views() {
+        let (mut scene, mut renderer, root, _) = initialized_scene();
+        let [parent, deleted, live] =
+            [1, 2, 2].map(|kind| scene.create_node(element_type(kind)).expect("create node"));
+        scene.insert_child(root, parent, 0).expect("attach parent");
+        scene.insert_child(parent, deleted, 0).expect("attach view");
+        scene.insert_child(root, live, 1).expect("attach view");
+        for view in [deleted, live] {
+            for property in [PropertyId::view_member(0), property(1)] {
+                scene
+                    .set_property(view, property, WhiskerValue::Null)
+                    .expect("property");
+            }
+            for command in [CommandId::view_member(3), command(1)] {
+                scene
+                    .invoke_command(view, command, WhiskerValue::Null)
+                    .expect("command");
+            }
+        }
+        scene.delete_node(parent).expect("delete subtree");
+
+        let packet = present_and_accept(&mut scene, &mut renderer);
+        assert_eq!(packet.header.mode, FrameMode::Delta);
+        let sent: Vec<_> = packet
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                Operation::SetProperty { node, property, .. } => Some((*node, property.get())),
+                Operation::InvokeCommand { node, command, .. } => Some((*node, command.get())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (deleted, 1),
+                (deleted, 1),
+                (live, PropertyId::view_member(0).get()),
+                (live, 1),
+                (live, CommandId::view_member(3).get()),
+                (live, 1),
+            ]
+        );
     }
 
     #[test]
