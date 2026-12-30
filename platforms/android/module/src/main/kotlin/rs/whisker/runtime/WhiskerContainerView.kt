@@ -209,6 +209,8 @@ private class FlingMomentum(context: Context, private val maximumVelocity: Int) 
     }
 }
 
+private const val SETTLE_MILLIS = 64L
+
 /** Native two-axis scroll container with a dedicated multi-child content host. */
 public class WhiskerScrollContainerView(context: Context) : FrameLayout(context), WhiskerEventSource {
     public val contentView: WhiskerContainerView = WhiskerContainerView(context).apply {
@@ -225,7 +227,9 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
     private var snapStopAlways = false
     private var userScrollEnabled = true
     private var scrollSequenceStart: Int? = null
-    private var settleGeneration = 0
+    private var settling = false
+    private var settleOffset: Int? = null
+    private var settleOffsetSince = 0L
     private var dragging = false
     private var lastScrollX = 0.0
     private var lastScrollY = 0.0
@@ -272,6 +276,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
         override fun computeScroll() {
             super.computeScroll()
             momentum.sample(scrollY)
+            trackSettling(scrollY)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -356,6 +361,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
         override fun computeScroll() {
             super.computeScroll()
             momentum.sample(scrollX)
+            trackSettling(scrollX)
         }
 
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -494,7 +500,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
 
     public fun clearItemSnap() {
         snapFactor = null
-        settleGeneration += 1
+        settling = false
     }
 
     public fun setScrollSnapStop(value: String) {
@@ -530,7 +536,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
             if (!smooth) {
                 // A settle check from the interrupted gesture must not start
                 // another animation after the explicit position has been applied.
-                settleGeneration += 1
+                settling = false
                 scrollSequenceStart = null
             }
             if (isHorizontal) {
@@ -668,23 +674,27 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
 
     private fun scheduleSnap() {
         if (snapFactor == null) return
-        val generation = ++settleGeneration
-        var previous = if (horizontal) horizontalScroller.scrollX else verticalScroller.scrollY
-        var stableFrames = 0
-        val check = object : Runnable {
-            override fun run() {
-                if (generation != settleGeneration || snapFactor == null) return
-                val current = if (horizontal) horizontalScroller.scrollX else verticalScroller.scrollY
-                if (current == previous) stableFrames += 1 else stableFrames = 0
-                previous = current
-                if (stableFrames >= 2) {
-                    snapToNearestChild()
-                } else {
-                    postDelayed(this, 32L)
-                }
-            }
+        settling = true
+        settleOffset = null
+        activeScroller().postInvalidateOnAnimation()
+    }
+
+    /**
+     * Called from `computeScroll`, because the framework scroller advances only when a frame
+     * is drawn: a timer would take a fling stalled by a slow frame for one that has ended.
+     */
+    private fun trackSettling(offset: Int) {
+        if (!settling) return
+        val now = AnimationUtils.currentAnimationTimeMillis()
+        if (offset != settleOffset) {
+            settleOffset = offset
+            settleOffsetSince = now
+        } else if (now - settleOffsetSince >= SETTLE_MILLIS) {
+            settling = false
+            snapToNearestChild()
+            return
         }
-        postDelayed(check, 32L)
+        activeScroller().postInvalidateOnAnimation()
     }
 
     private fun snapToNearestChild() {
@@ -714,7 +724,7 @@ public class WhiskerScrollContainerView(context: Context) : FrameLayout(context)
             else -> targets.minByOrNull { kotlin.math.abs(it - current) }
         } ?: return
         scrollSequenceStart = null
-        settleGeneration += 1
+        settling = false
         if (horizontal) horizontalScroller.animateTo(target, 0)
         else verticalScroller.animateTo(0, target)
     }
