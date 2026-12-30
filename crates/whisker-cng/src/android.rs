@@ -701,7 +701,7 @@ pub fn inputs_from_with_engine(
         extra_gradle_plugins,
         extra_gradle_dependencies,
         extra_files,
-        template_version: 50,
+        template_version: 51,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

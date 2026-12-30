@@ -8,7 +8,7 @@ build-time config, mirroring
 // whisker.rs
 use whisker_splash_screen::{WhiskerSplashScreen, ResizeMode};
 
-app.plugin::<WhiskerSplashScreen>(|c| {
+app.project_plugin::<WhiskerSplashScreen>(|c| {
     c.image("assets/splash.png")
         .resize_mode(ResizeMode::Contain)
         .background_color("#ffffff");
@@ -17,10 +17,11 @@ app.plugin::<WhiskerSplashScreen>(|c| {
 
 - **Android** (Android 12 `SplashScreen`): generates a splash theme
   (`windowSplashScreenBackground` / `windowSplashScreenAnimatedIcon`),
-  points the app theme at it, injects `installSplashScreen()` into
-  `MainActivity`, and adds the `androidx.core:core-splashscreen` backport.
+  and points the app theme at it. The crate's Android module calls
+  `installSplashScreen()` from the `androidx.core:core-splashscreen` backport.
 - **iOS** (`UILaunchScreen`, iOS 14+): sets the `UILaunchScreen` plist
-  dict + emits `.colorset` / `.imageset` under `Assets.xcassets`.
+  dict in place of the app's launch storyboard + emits `.colorset` /
+  `.imageset` under `Assets.xcassets`.
 
 Static splash (auto-hides on first frame). Imperative
 `preventAutoHide`/`hide` is a future increment. `image_width` is not yet

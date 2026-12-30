@@ -151,6 +151,7 @@ public object ModuleGlue {
         val created = glue.create(ViewContext(nodes.context).also { it.frames = frames })
         created.glue = glue
         created.frames = frames
+        AppEventReceivers.add(created)
         created.connect(id)
         nodes.place(node, created)
         return created
@@ -163,6 +164,7 @@ public object ModuleGlue {
     @JvmStatic
     public fun closeView(view: ModuleView) {
         view.ended = true
+        AppEventReceivers.remove(view)
         view.frames?.end()
         if (view.running == 0) return orCrash { view.close() }
         for ((call, started) in calls.filterValues { it.target === view }) {
@@ -185,6 +187,7 @@ public object ModuleGlue {
         }
         objects[slot] = created
         ids[slot] = id
+        AppEventReceivers.add(created)
         created.connect(id)
     }
 
@@ -328,6 +331,7 @@ public object ModuleGlue {
         objects[id.toInt()] = null
         ids[id.toInt()] = 0
         ended.ended = true
+        AppEventReceivers.remove(ended)
         ended.closeWhenIdle()
     }
 
