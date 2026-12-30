@@ -83,11 +83,10 @@ fn color_component(value: u8) -> String {
     format!("{:.6}", f32::from(value) / 255.0)
 }
 
-/// Pick a `lastKnownFileType` for a file path, by extension. Falls
-/// back to `text` for anything unknown — Xcode tolerates a wrong
-/// guess; it just affects the navigator icon.
-fn last_known_file_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()) {
+/// The `lastKnownFileType` of a file, by extension. It selects the tool that compiles the
+/// file. Without one, Xcode finds the type itself.
+fn last_known_file_type(path: &Path) -> Option<&'static str> {
+    Some(match path.extension().and_then(|e| e.to_str()) {
         Some("swift") => "sourcecode.swift",
         Some("m") => "sourcecode.c.objc",
         Some("mm") => "sourcecode.cpp.objcpp",
@@ -104,8 +103,8 @@ fn last_known_file_type(path: &Path) -> &'static str {
         Some("icon") => "folder.iconcomposer.icon",
         Some("storyboard") => "file.storyboard",
         Some("xib") => "file.xib",
-        _ => "text",
-    }
+        _ => return None,
+    })
 }
 
 /// Deterministic 24-hex-char UUID for a stable string seed, matching
@@ -216,7 +215,7 @@ pub fn inputs_from(
         // Bump on any template or renderer change: it feeds the sync
         // fingerprint, and without it existing `gen/ios/` trees keep
         // their stale output.
-        template_version: 44,
+        template_version: 45,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
