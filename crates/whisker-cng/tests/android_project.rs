@@ -1,12 +1,7 @@
 #![cfg(feature = "generate")]
 use std::path::{Path, PathBuf};
-use whisker_cng::plugins::{
-    android_application_attributes::AndroidApplicationAttributes,
-    android_gradle_dependencies::GradleDependencies, android_gradle_plugins::GradlePlugins,
-    android_permissions::AndroidPermissions,
-};
 use whisker_cng::{Config, ProjectEngine, android::*};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 fn application_inputs() -> AndroidInputs {
     let mut config = Config::default();
@@ -14,8 +9,7 @@ fn application_inputs() -> AndroidInputs {
     inputs_for(&config)
 }
 fn inputs_for(config: &Config) -> AndroidInputs {
-    inputs_from_with_engine(
-        &whisker_cng::Engine::new(),
+    inputs_from(
         config,
         "ir_app".into(),
         PathBuf::from("../.."),
@@ -85,40 +79,63 @@ fn published_sdk_coordinates_follow_the_app_sdk_version_in_every_module() {
     assert!(!root.contains("{{"));
 }
 #[test]
-fn builtins_compose_against_the_new_manifest_and_gradle_scopes() {
+fn edits_of_the_app_reach_the_manifest_the_build_script_and_the_files() {
     let mut input = base();
-    let mut config = Config::default();
-    config.plugin::<AndroidPermissions>(|p| {
-        p.add("android.permission.CAMERA");
-        p.add("android.permission.CAMERA");
+    let app = &mut input.project.app;
+    let camera = [("android:name", "android.permission.CAMERA")];
+    app.manifest.element("uses-permission", &camera);
+    app.manifest.element("uses-permission", &camera);
+    let application = app.manifest.element("application", &[]);
+    application
+        .attributes
+        .insert("android:theme".into(), "@style/MyTheme".into());
+    let key = [("android:name", "maps.key"), ("android:value", "a\"b")];
+    application.element("meta-data", &key);
+    app.build.plugins.push(GradlePlugin {
+        id: "example.plugin".into(),
+        version: None,
+        alias: None,
+        apply: true,
     });
-    config.plugin::<AndroidApplicationAttributes>(|p| {
-        p.set("android:theme", "@style/MyTheme");
+    let raw = "alias(libs.plugins.native)";
+    app.build.plugin_statements.push(raw.into());
+    app.dependencies.push(GradleDependency {
+        configuration: "kapt".into(),
+        source: GradleDependencySource::Maven("example:processor:1".into()),
     });
-    config.plugin::<GradlePlugins>(|p| {
-        p.add("example.plugin");
-        p.add_raw("alias(libs.plugins.native)");
-    });
-    config.plugin::<GradleDependencies>(|p| {
-        p.add("implementation(platform(\"example:bom:1\"))");
-    });
-    let result = ProjectEngine::with_builtins(".")
-        .compose(&config, application_inputs().project().unwrap())
-        .unwrap();
-    let Project::Android(project) = result.project else {
-        panic!()
-    };
-    input.project = *project;
-    let files = render_project(&input).unwrap();
-    let manifest = text(&files, "app/src/main/AndroidManifest.xml");
+    let mut script = FileEntry::binary(&[0, 1, 0xfe, 0xff]);
+    script.mode = Some(0o755);
+    let path = ProjectPath::new("app/src/main/assets/tool").unwrap();
+    input
+        .project
+        .files
+        .insert(path, ProjectFile::Generated { entry: script });
+
+    let out = temp();
+    sync_project(&out, &input).unwrap();
+    let read = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
+    let manifest = read("app/src/main/AndroidManifest.xml");
     assert_eq!(manifest.matches("android.permission.CAMERA").count(), 1);
     assert_eq!(manifest.matches("android:theme=").count(), 1);
     assert!(manifest.contains("@style/MyTheme") && manifest.contains("IR &amp; App"));
-    let gradle = text(&files, "app/build.gradle.kts");
-    assert!(
-        gradle.contains("id(\"example.plugin\")") && gradle.contains("alias(libs.plugins.native)")
-    );
-    assert!(gradle.contains("implementation(platform(\"example:bom:1\"))"));
+    assert!(manifest.contains("a&quot;b"), "{manifest}");
+    let gradle = read("app/build.gradle.kts");
+    for line in [
+        "id(\"example.plugin\")",
+        raw,
+        "add(\"kapt\", \"example:processor:1\")",
+    ] {
+        assert!(gradle.contains(line), "{line}:\n{gradle}");
+    }
+    let file = out.join("app/src/main/assets/tool");
+    assert_eq!(std::fs::read(&file).unwrap(), [0, 1, 0xfe, 0xff]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+    std::fs::remove_dir_all(out).unwrap();
 }
 #[test]
 fn extra_modules_variants_and_scoped_files_are_rendered() {
@@ -315,7 +332,7 @@ impl Plugin for EditApplication {
 
 #[test]
 fn a_plugin_can_change_and_remove_standard_declarations() {
-    let mut engine = ProjectEngine::with_builtins(".");
+    let mut engine = ProjectEngine::new(".");
     engine.register(EditApplication);
     let result = engine
         .compose(&Config::default(), application_inputs().project().unwrap())

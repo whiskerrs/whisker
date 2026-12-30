@@ -30,7 +30,7 @@ Register an Android app and/or an iOS app in your Firebase project. Download the
 fn main() {
     whisker_cng::run(|app| {
         app.name("MyApp").bundle_id("com.example.myapp");
-        app.project_plugin::<whisker_firebase::WhiskerFirebase>(|firebase| {
+        app.plugin::<whisker_firebase::WhiskerFirebase>(|firebase| {
             // These are also the defaults. Paths are relative to the app crate.
             firebase.android_config = "google-services.json".into();
             firebase.ios_config = "GoogleService-Info.plist".into();
@@ -209,7 +209,7 @@ if let Some(message) = messaging.initial_message().await? { /* the tap that laun
 Enabling `messaging` also runs its CNG plugin, which adds the `aps-environment` entitlement (`development` by default) and the `remote-notification` background mode on iOS. Android needs no project changes: the module's manifest declares the messaging service and `POST_NOTIFICATIONS`.
 
 ```rust,ignore
-app.project_plugin::<whisker_firebase::messaging::WhiskerFirebaseMessaging>(|messaging| {
+app.plugin::<whisker_firebase::messaging::WhiskerFirebaseMessaging>(|messaging| {
     messaging.aps_environment = "production".into();
 });
 ```
@@ -242,7 +242,7 @@ Parameter values are strings, integers, doubles (booleans become 0/1), or `Param
 Enabling `analytics` runs its CNG plugin, which adds `-ObjC` to the iOS app's linker flags (required by the Analytics binary SDK). To collect nothing until the user consents, start with collection disabled and enable it at runtime with `set_collection_enabled(true)`:
 
 ```rust,ignore
-app.project_plugin::<whisker_firebase::analytics::WhiskerFirebaseAnalytics>(|analytics| {
+app.plugin::<whisker_firebase::analytics::WhiskerFirebaseAnalytics>(|analytics| {
     analytics.collection_enabled = Some(false);
 });
 ```

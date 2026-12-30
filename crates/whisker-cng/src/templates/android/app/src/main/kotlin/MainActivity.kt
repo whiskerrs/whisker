@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import rs.whisker.module.WhiskerApp
-import rs.whisker.runtime.WhiskerView{{main_activity_imports}}
+import rs.whisker.runtime.WhiskerView
 import rs.whisker.runtime.WhiskerWindow
 import rs.whisker.runtime.generated.WhiskerModuleBehaviors
 
@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         WhiskerModuleBehaviors.registerAll()
         WhiskerApp.onActivityPreCreated(this, savedInstanceState)
-{{main_activity_pre_super}}        super.onCreate(savedInstanceState)
+        super.onCreate(savedInstanceState)
         // A launcher tap on a task rooted by a non-launcher intent (e.g. `am start -n`) would stack a second runtime.
         if (!isTaskRoot && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
             finish()
@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
         WhiskerWindow.enableEdgeToEdge(this)
         System.loadLibrary("{{rust_lib_name}}")
         setContentView(WhiskerView(this))
-{{main_activity_post_super}}    }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

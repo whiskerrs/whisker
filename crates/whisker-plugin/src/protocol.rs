@@ -1,4 +1,4 @@
-//! Versioned subprocess protocol for project plugins.
+//! Versioned subprocess protocol for plugins.
 //!
 //! Engines first send Describe with no project data. Only after checking the
 //! protocol, project schema, plugin identity, and ordering do they send Apply
@@ -9,7 +9,7 @@
 //! older plugin from silently omitting declarations in the project it returns.
 //! Bump the protocol version for changes to message/handshake semantics.
 
-use super::{Plugin, Project};
+use crate::{Plugin, project::Project};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
@@ -36,7 +36,7 @@ impl Protocol {
     pub fn check(self) -> Result<()> {
         ensure!(
             self == Self::CURRENT,
-            "unsupported project plugin protocol/schema {self:?}; expected {:?}",
+            "unsupported plugin protocol/schema {self:?}; expected {:?}",
             Self::CURRENT
         );
         Ok(())
@@ -116,16 +116,16 @@ pub fn encode<T: Serialize>(payload: &T) -> Result<Vec<u8>> {
         protocol: Protocol::CURRENT,
         payload,
     })
-    .context("encode project plugin message")
+    .context("encode plugin message")
 }
 
 /// Validate the header before decoding a typed payload. Missing versions,
 /// unknown envelope fields, unsupported versions, and malformed data are errors.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let envelope: Envelope<serde_json::Value> =
-        serde_json::from_slice(bytes).context("decode versioned project plugin envelope")?;
+        serde_json::from_slice(bytes).context("decode versioned plugin envelope")?;
     envelope.protocol.check()?;
-    serde_json::from_value(envelope.payload).context("decode project plugin payload")
+    serde_json::from_value(envelope.payload).context("decode plugin payload")
 }
 
 /// Decode and check `config`, then run `plugin`. A null `config` means the defaults.
@@ -154,7 +154,7 @@ pub fn serve<P: Plugin>(plugin: P, mut input: impl Read, mut output: impl Write)
     let mut bytes = Vec::new();
     input
         .read_to_end(&mut bytes)
-        .context("read project plugin request")?;
+        .context("read plugin request")?;
     let descriptor = Descriptor::of(&plugin);
     let response = match decode(&bytes)? {
         Request::Describe => Response::Describe { descriptor },
@@ -166,7 +166,7 @@ pub fn serve<P: Plugin>(plugin: P, mut input: impl Read, mut output: impl Write)
         } => {
             ensure!(
                 descriptor == expected,
-                "project plugin descriptor changed or identity mismatch"
+                "plugin descriptor changed or identity mismatch"
             );
             apply(&plugin, &mut project, &app_dir, &config)?;
             Response::Apply {
@@ -177,12 +177,12 @@ pub fn serve<P: Plugin>(plugin: P, mut input: impl Read, mut output: impl Write)
     };
     output
         .write_all(&encode(&response)?)
-        .context("write project plugin response")?;
+        .context("write plugin response")?;
     output.write_all(b"\n")?;
     Ok(())
 }
 
-/// Entry point for a project plugin executable. Keep diagnostics on stderr.
+/// Entry point for a plugin executable. Keep diagnostics on stderr.
 /// Each invocation handles one request and exits; an engine uses separate
 /// invocations for preflight and for the edit.
 pub fn run_as_subprocess<P: Plugin>(plugin: P) -> Result<()> {

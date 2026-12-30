@@ -57,7 +57,7 @@ pub mod core;
 pub mod plugin;
 pub mod render;
 
-pub use crate::plugin::{RouterPlugin, RouterPluginConfig};
+pub use crate::plugin::RouterPlugin;
 
 /// The declarative route-tree macro — see [`routes`](macro@routes).
 pub use whisker_macros::routes;

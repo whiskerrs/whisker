@@ -1,37 +1,24 @@
-//! Whisker plugin for the audio module.
-//!
-//! Mirrors the surface of `expo-audio`'s config plugin
-//! (<https://docs.expo.dev/versions/latest/sdk/audio/>) — apps that
-//! play or record audio declare a small typed config block in
-//! `whisker.rs`, and this plugin contributes the matching
-//! `Info.plist` / `AndroidManifest.xml` entries.
-//!
-//! ## Usage in `whisker.rs`
+//! The plugin that lets the app record, and play in the background.
 //!
 //! ```ignore
 //! use whisker_audio::WhiskerAudio;
 //!
-//! app.plugin::<WhiskerAudio>(|c| c
-//!     .microphone_permission("Record audio clips for podcasts.")
-//!     .record_audio_android(true)
-//!     .enable_background_playback(true));
+//! app.plugin::<WhiskerAudio>(|audio| {
+//!     audio
+//!         .microphone_permission("Record audio clips for podcasts.")
+//!         .record_audio_android(true)
+//!         .enable_background_playback(true);
+//! });
 //! ```
 //!
-//! ## What each field does
-//!
-//! | Field                          | Effect |
-//! |--------------------------------|---|
-//! | [`microphone_permission`](WhiskerAudioConfig::microphone_permission) | Sets `Info.plist.NSMicrophoneUsageDescription` to the supplied string. Required on iOS before `AVAudioSession` can record. |
-//! | [`record_audio_android`](WhiskerAudioConfig::record_audio_android) | Appends `android.permission.RECORD_AUDIO` to the Android manifest. Required for runtime audio capture. |
-//! | [`enable_background_recording`](WhiskerAudioConfig::enable_background_recording) | Adds `"audio"` to `Info.plist.UIBackgroundModes` so capture survives backgrounding. Bundled with the playback variant — both flags share the same plist entry. |
-//! | [`enable_background_playback`](WhiskerAudioConfig::enable_background_playback) | Same `UIBackgroundModes` entry as above, but expresses playback intent for App Store review. |
-//!
-//! When neither background flag is set, `UIBackgroundModes` stays
-//! untouched. When at least one is set, the renderer emits the
-//! entry exactly once (the plugin dedups internally).
+//! Without options it changes nothing.
 
 use serde::{Deserialize, Serialize};
-use whisker_plugin::{GenerateContext, Operation, PlistValue, Plugin, PluginConfig, Target};
+use std::path::Path;
+use whisker_plugin::{
+    Plugin,
+    project::{Project, PropertyListValue},
+};
 
 /// Typed config the user spells in `whisker.rs` via
 /// `app.plugin::<WhiskerAudio>(|c| …)`.
@@ -80,63 +67,49 @@ impl WhiskerAudioConfig {
     }
 }
 
-impl PluginConfig for WhiskerAudioConfig {
-    const NAME: &'static str = "whisker-audio";
-}
-
-/// The plugin the Whisker engine drives — either in-process or as
-/// a subprocess via the bundled `whisker-audio-plugin` binary,
-/// depending on the engine's plugin pipeline.
+/// The plugin. [`WhiskerAudioConfig`] has its options.
 pub struct WhiskerAudio;
 
 impl Plugin for WhiskerAudio {
+    const NAME: &'static str = "whisker-audio";
     type Config = WhiskerAudioConfig;
-    fn apply(&self, ctx: &mut GenerateContext, cfg: &WhiskerAudioConfig) -> anyhow::Result<()> {
-        if let Some(ios) = ctx.ios.as_mut() {
-            if let Some(desc) = cfg.microphone_permission.as_ref() {
-                ios.info_plist.insert(
-                    "NSMicrophoneUsageDescription".into(),
-                    PlistValue::String(desc.clone()),
-                );
-                ctx.journal.record(
-                    WhiskerAudioConfig::NAME,
-                    Target::Ios,
-                    "info_plist.NSMicrophoneUsageDescription",
-                    Operation::Set,
-                );
-            }
 
-            // Both flags map to the SAME `UIBackgroundModes` entry, so set it
-            // once if either is on — otherwise the plist shows duplicates.
-            if cfg.enable_background_recording || cfg.enable_background_playback {
-                ios.info_plist.insert(
-                    "UIBackgroundModes".into(),
-                    PlistValue::Array(vec![PlistValue::String("audio".into())]),
-                );
-                ctx.journal.record(
-                    WhiskerAudioConfig::NAME,
-                    Target::Ios,
-                    "info_plist.UIBackgroundModes",
-                    Operation::Set,
+    fn apply(
+        &self,
+        project: &mut Project,
+        _app_dir: &Path,
+        cfg: &WhiskerAudioConfig,
+    ) -> anyhow::Result<()> {
+        match project {
+            Project::Ios(ios) => {
+                let info = &mut ios.app.info_plist;
+                if let Some(description) = &cfg.microphone_permission {
+                    info.insert(
+                        "NSMicrophoneUsageDescription".into(),
+                        PropertyListValue::String(description.clone()),
+                    );
+                }
+                if cfg.enable_background_recording || cfg.enable_background_playback {
+                    let modes = info
+                        .entry("UIBackgroundModes".into())
+                        .or_insert_with(|| PropertyListValue::Array(Vec::new()));
+                    let PropertyListValue::Array(modes) = modes else {
+                        anyhow::bail!("UIBackgroundModes is not an array");
+                    };
+                    let audio = PropertyListValue::String("audio".into());
+                    if !modes.contains(&audio) {
+                        modes.push(audio);
+                    }
+                }
+            }
+            Project::Android(android) if cfg.record_audio_android => {
+                android.app.manifest.element(
+                    "uses-permission",
+                    &[("android:name", "android.permission.RECORD_AUDIO")],
                 );
             }
+            _ => {}
         }
-
-        if let Some(android) = ctx.android.as_mut() {
-            if cfg.record_audio_android {
-                android
-                    .manifest
-                    .permissions
-                    .push("android.permission.RECORD_AUDIO".into());
-                ctx.journal.record(
-                    WhiskerAudioConfig::NAME,
-                    Target::Android,
-                    "manifest.permissions",
-                    Operation::ArrayPush { count: 1 },
-                );
-            }
-        }
-
         Ok(())
     }
 }
@@ -144,126 +117,98 @@ impl Plugin for WhiskerAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whisker_plugin::{AndroidProjectIr, IosProjectIr};
+    use std::collections::BTreeMap;
 
-    fn ctx_both() -> GenerateContext {
-        GenerateContext {
-            ios: Some(IosProjectIr::default()),
-            android: Some(AndroidProjectIr::default()),
-            ..Default::default()
+    fn ios() -> Project {
+        serde_json::from_str(include_str!(
+            "../../../crates/whisker-plugin/src/project/fixtures/ios.json"
+        ))
+        .unwrap()
+    }
+
+    fn android() -> Project {
+        serde_json::from_str(include_str!(
+            "../../../crates/whisker-plugin/src/project/fixtures/android.json"
+        ))
+        .unwrap()
+    }
+
+    fn info_plist(
+        before: BTreeMap<String, PropertyListValue>,
+        cfg: &WhiskerAudioConfig,
+    ) -> BTreeMap<String, PropertyListValue> {
+        let mut project = ios();
+        if let Project::Ios(ios) = &mut project {
+            ios.app.info_plist = before;
+        }
+        WhiskerAudio
+            .apply(&mut project, Path::new("."), cfg)
+            .unwrap();
+        let Project::Ios(ios) = project else {
+            unreachable!()
+        };
+        ios.app.info_plist
+    }
+
+    fn modes(names: &[&str]) -> PropertyListValue {
+        PropertyListValue::Array(
+            names
+                .iter()
+                .map(|name| PropertyListValue::String((*name).into()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn without_options_nothing_changes() {
+        let cfg = WhiskerAudioConfig::default();
+        assert!(info_plist(BTreeMap::new(), &cfg).is_empty());
+        let mut project = android();
+        WhiskerAudio
+            .apply(&mut project, Path::new("."), &cfg)
+            .unwrap();
+        assert_eq!(project, android());
+    }
+
+    #[test]
+    fn the_microphone_description_is_in_the_info_plist() {
+        let mut cfg = WhiskerAudioConfig::default();
+        cfg.microphone_permission("Record audio clips.");
+        assert_eq!(
+            info_plist(BTreeMap::new(), &cfg)["NSMicrophoneUsageDescription"],
+            PropertyListValue::String("Record audio clips.".into()),
+        );
+    }
+
+    #[test]
+    fn the_audio_background_mode_joins_the_others_once() {
+        for (recording, playback) in [(true, false), (false, true), (true, true)] {
+            let mut cfg = WhiskerAudioConfig::default();
+            cfg.enable_background_recording(recording)
+                .enable_background_playback(playback);
+            let info = info_plist(BTreeMap::new(), &cfg);
+            assert_eq!(info["UIBackgroundModes"], modes(&["audio"]));
+            let others = [("UIBackgroundModes".into(), modes(&["fetch"]))].into();
+            let info = info_plist(others, &cfg);
+            assert_eq!(info["UIBackgroundModes"], modes(&["fetch", "audio"]));
+            assert_eq!(info_plist(info.clone(), &cfg), info);
         }
     }
 
     #[test]
-    fn default_config_contributes_nothing() {
-        let mut ctx = ctx_both();
-        WhiskerAudio
-            .apply(&mut ctx, &WhiskerAudioConfig::default())
-            .unwrap();
-        assert!(ctx.ios.unwrap().info_plist.is_empty());
-        assert!(ctx.android.unwrap().manifest.permissions.is_empty());
-        assert!(ctx.journal.records.is_empty());
-    }
-
-    #[test]
-    fn microphone_permission_writes_info_plist_entry() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.microphone_permission("Record audio clips.");
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert_eq!(
-            ctx.ios.unwrap().info_plist["NSMicrophoneUsageDescription"],
-            PlistValue::String("Record audio clips.".into()),
-        );
-    }
-
-    #[test]
-    fn record_audio_android_appends_permission() {
+    fn android_declares_the_permission_once() {
         let mut cfg = WhiskerAudioConfig::default();
         cfg.record_audio_android(true);
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert_eq!(
-            ctx.android.unwrap().manifest.permissions,
-            vec!["android.permission.RECORD_AUDIO".to_string()],
-        );
-    }
-
-    #[test]
-    fn record_audio_android_default_false_appends_nothing() {
-        let cfg = WhiskerAudioConfig::default(); // record_audio_android = false
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert!(ctx.android.unwrap().manifest.permissions.is_empty());
-    }
-
-    #[test]
-    fn enable_background_recording_sets_audio_in_ui_background_modes() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.enable_background_recording(true);
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert_eq!(
-            ctx.ios.unwrap().info_plist["UIBackgroundModes"],
-            PlistValue::Array(vec![PlistValue::String("audio".into())]),
-        );
-    }
-
-    #[test]
-    fn enable_background_playback_sets_audio_in_ui_background_modes() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.enable_background_playback(true);
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert_eq!(
-            ctx.ios.unwrap().info_plist["UIBackgroundModes"],
-            PlistValue::Array(vec![PlistValue::String("audio".into())]),
-        );
-    }
-
-    #[test]
-    fn both_background_flags_set_audio_exactly_once() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.enable_background_recording(true)
-            .enable_background_playback(true);
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        let modes = ctx.ios.unwrap().info_plist["UIBackgroundModes"].clone();
-        assert_eq!(
-            modes,
-            PlistValue::Array(vec![PlistValue::String("audio".into())]),
-            "background flags should dedup to a single `audio` entry",
-        );
-    }
-
-    #[test]
-    fn full_config_writes_all_three_kinds_of_entries() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.microphone_permission("Record podcasts.")
-            .record_audio_android(true)
-            .enable_background_recording(true)
-            .enable_background_playback(true);
-        let mut ctx = ctx_both();
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        let ios = ctx.ios.as_ref().unwrap();
-        assert!(ios.info_plist.contains_key("NSMicrophoneUsageDescription"));
-        assert!(ios.info_plist.contains_key("UIBackgroundModes"));
-        let android = ctx.android.as_ref().unwrap();
-        assert_eq!(android.manifest.permissions.len(), 1);
-    }
-
-    #[test]
-    fn no_ios_target_skips_ios_entries() {
-        let mut cfg = WhiskerAudioConfig::default();
-        cfg.microphone_permission("…").record_audio_android(true);
-        let mut ctx = GenerateContext {
-            android: Some(AndroidProjectIr::default()),
-            ..Default::default()
+        let mut project = android();
+        for _ in 0..2 {
+            WhiskerAudio
+                .apply(&mut project, Path::new("."), &cfg)
+                .unwrap();
+        }
+        let Project::Android(android) = project else {
+            unreachable!()
         };
-        WhiskerAudio.apply(&mut ctx, &cfg).unwrap();
-        assert_eq!(
-            ctx.android.unwrap().manifest.permissions,
-            vec!["android.permission.RECORD_AUDIO".to_string()],
-        );
+        let manifest = format!("{:?}", android.app.manifest);
+        assert_eq!(manifest.matches("permission.RECORD_AUDIO").count(), 1);
     }
 }

@@ -1,7 +1,7 @@
 use std::path::Path;
-use whisker_cng::{Config, Engine, android, ios};
+use whisker_cng::{Config, android, ios};
 use whisker_firebase_crashlytics::{WhiskerFirebaseCrashlytics, WhiskerFirebaseCrashlyticsConfig};
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 fn config() -> Config {
     let mut config = Config::default();
@@ -20,8 +20,7 @@ fn apply(mut project: Project, config: &WhiskerFirebaseCrashlyticsConfig) -> Pro
 
 #[test]
 fn android_app_applies_the_gradle_plugin_once() {
-    let project = android::inputs_from_with_engine(
-        &Engine::new(),
+    let project = android::inputs_from(
         &config(),
         "fixture".into(),
         "../..".into(),
@@ -61,8 +60,7 @@ fn android_app_applies_the_gradle_plugin_once() {
 fn ios_app_uploads_symbols_only_when_enabled() {
     let dir = std::env::temp_dir().join(format!("whisker-crashlytics-test-{}", std::process::id()));
     let project = || {
-        ios::inputs_from_with_engine(
-            &Engine::new(),
+        ios::inputs_from(
             &config(),
             dir.join("whisker_modules"),
             dir.clone(),

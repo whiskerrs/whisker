@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
 
-use crate::plugins::application::normalize_web_base_path as normalize_base_path;
+use crate::application::normalize_web_base_path as normalize_base_path;
 use crate::render::render;
 
 const CARGO_TOML: &str = include_str!("templates/web/Cargo.toml.template");
@@ -53,10 +53,10 @@ pub fn inputs_from(
     user_crate_path: PathBuf,
     whisker_web_dependency: String,
 ) -> Result<WebInputs> {
-    let crate::plugins::application::WebApplication {
+    let crate::application::WebApplication {
         app_name,
         base_path,
-    } = crate::plugins::application::web(app_config)?;
+    } = crate::application::web(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
     let favicon_data_url = favicon_data_url(app_config, &user_crate_path)?;
     Ok(WebInputs {

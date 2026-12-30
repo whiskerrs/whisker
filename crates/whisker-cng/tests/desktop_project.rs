@@ -340,13 +340,18 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
 #[ignore = "requires rc.exe or llvm-rc; set WHISKER_TEST_RC"]
 fn windows_resource_compiler_accepts_manifest_icon_and_unicode_version_info() {
     let app = App::new();
-    let mut inputs = app.inputs(Target::Windows);
-    let mut png = std::io::Cursor::new(vec![]);
-    image::RgbaImage::from_pixel(256, 256, image::Rgba([20, 30, 40, 255]))
-        .write_to(&mut png, image::ImageFormat::Png)
+    image::RgbaImage::from_pixel(1024, 1024, image::Rgba([20, 30, 40, 255]))
+        .save(app.0.join("icon.png"))
         .unwrap();
-    inputs.app_icon_png = Some(png.into_inner());
-    let project = app.compose(inputs);
+    let mut config = Config::default();
+    config.plugin::<whisker_cng::AppIcon>(|icon| {
+        icon.source("icon.png");
+    });
+    let mut project = app.project(Target::Windows);
+    project.project = whisker_cng::ProjectEngine::new(&app.0)
+        .compose(&config, project.project)
+        .unwrap()
+        .project;
     let out = app.0.join("windows");
     sync_project(&out, &project).unwrap();
     let output = std::process::Command::new(

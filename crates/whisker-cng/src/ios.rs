@@ -3,21 +3,19 @@
 //!
 //! Application and feature plugins compose a declarative target graph. The
 //! renderer serializes that graph into PBX objects, schemes, and staged files;
-//! no external project generator is needed. Legacy inputs use the same pipeline.
+//! no external project generator is needed.
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use whisker_config::Config;
-use whisker_plugin::{FileEntry, PbxprojOp, PlistValue};
+use whisker_config::{Config, IosDevice, Orientation};
+use whisker_plugin::FileEntry;
 
-use crate::compose::{EnabledTargets, Engine};
 use crate::fingerprint;
 use crate::modules::ResolvedModule;
 use crate::render::{escape_xml, render};
 
 pub mod application;
-pub(crate) mod builtins;
 mod project_render;
 pub use project_render::{IosProjectInputs, render_project, sync_project};
 pub(crate) use project_render::{render_apple, sync_files};
@@ -43,8 +41,7 @@ pub struct IosInputs {
     pub scheme: String,
     pub bundle_id: String,
     pub deployment_target: String,
-    /// Legacy input retained for compatibility. The application plugin stages
-    /// and references the package at the canonical `whisker_modules` path.
+    /// Where the Swift package of the modules is.
     pub whisker_modules_path: PathBuf,
     /// Absolute path to the cargo workspace root holding the user app
     /// crate's `[workspace]` `Cargo.toml`. Embedded into the pbxproj's
@@ -63,20 +60,10 @@ pub struct IosInputs {
     /// source checkout.
     #[serde(default)]
     pub host_sdk: Option<PathBuf>,
-    /// Legacy plugin plist entries merged into the application declaration.
-    /// Nested dictionaries and mixed arrays are preserved by the plist serializer.
-    #[serde(default)]
-    pub extra_info_plist: BTreeMap<String, PlistValue>,
-    /// Plugin-supplied additional files dropped into `gen/ios/`.
-    /// Keys are relative paths (validated to be relative + free of
-    /// `..` traversal at write time); values are
-    /// [`FileEntry`]s — UTF-8 contents + optional POSIX mode.
-    #[serde(default)]
-    pub extra_files: BTreeMap<PathBuf, FileEntry>,
-    /// Legacy operations translated into the main target's declarations by the
-    /// application plugin. PBX IDs are assigned by the renderer from stable IDs.
-    #[serde(default)]
-    pub pbxproj_ops: Vec<PbxprojOp>,
+    /// Supported orientations; empty means every one.
+    pub orientations: Vec<Orientation>,
+    /// Supported devices; empty means every one.
+    pub devices: Vec<IosDevice>,
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
     pub cargo_selection: crate::CargoSelection,
@@ -233,59 +220,23 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Pull the iOS-relevant subset of `Config` into the renderer input
 /// struct. Errors out on required fields. `scheme` defaults to `name`;
 /// `bundle_id` defaults to the top-level `app.bundle_id`.
-///
-/// Thin wrapper over [`inputs_from_with_engine`] using
-/// [`Engine::with_builtins`] — call that form directly to register
-/// additional plugins.
 pub fn inputs_from(
     app_config: &Config,
     whisker_modules_path: PathBuf,
     workspace_root: PathBuf,
     user_package: String,
 ) -> Result<IosInputs> {
-    inputs_from_with_engine(
-        &Engine::with_builtins(),
-        app_config,
-        whisker_modules_path,
-        workspace_root,
-        user_package,
-    )
-}
-
-/// Like [`inputs_from`] but takes a pre-built [`Engine`] so the
-/// caller can register additional plugins (e.g. subprocess plugins
-/// discovered from `[package.metadata.whisker.plugins]`).
-pub fn inputs_from_with_engine(
-    engine: &Engine,
-    app_config: &Config,
-    whisker_modules_path: PathBuf,
-    workspace_root: PathBuf,
-    user_package: String,
-) -> Result<IosInputs> {
-    // The engine seeds the IR from `Config` and plugins may override
-    // any of it, so everything below is extraction plus ergonomic
-    // defaults for whatever the pipeline left as `None`.
-    let ctx = engine
-        .compose(app_config, EnabledTargets::ios_only())
-        .context("compose Whisker CNG plugin pipeline for iOS")?;
-    let ios_ir = ctx
-        .ios
-        .as_ref()
-        .expect("EnabledTargets::ios_only guarantees Some");
-
-    let crate::plugins::application::IosApplication {
+    let crate::application::IosApplication {
         app_name,
         version,
         build_number,
         scheme,
         bundle_id,
         deployment_target,
-    } = crate::plugins::application::ios(ios_ir)?;
+        orientations,
+        devices,
+    } = crate::application::ios(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
-
-    let extra_info_plist = ios_ir.info_plist.clone();
-    let extra_files = ios_ir.extra_files.clone();
-    let pbxproj_ops = ios_ir.pbxproj_ops.clone();
 
     Ok(IosInputs {
         app_name,
@@ -300,9 +251,8 @@ pub fn inputs_from_with_engine(
         user_package,
         modules: Vec::new(),
         host_sdk: None,
-        extra_info_plist,
-        extra_files,
-        pbxproj_ops,
+        orientations,
+        devices,
         // Bump on any template or renderer change: it feeds the sync
         // fingerprint, and without it existing `gen/ios/` trees keep
         // their stale output.
@@ -339,9 +289,8 @@ mod tests {
             user_package: "hello-world".into(),
             modules: Vec::new(),
             host_sdk: None,
-            extra_info_plist: BTreeMap::new(),
-            extra_files: BTreeMap::new(),
-            pbxproj_ops: Vec::new(),
+            orientations: Vec::new(),
+            devices: Vec::new(),
             template_version: 40,
             cargo_selection: crate::CargoSelection::default(),
         }
@@ -476,39 +425,6 @@ mod tests {
         sync(&out, &next).unwrap();
         assert!(out.join("NewScheme.xcodeproj/project.pbxproj").exists());
         assert!(!out.join("HelloWorld.xcodeproj").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn add_resource_folder_renders_into_pbxproj_resources_phase() {
-        let mut inputs = sample_inputs();
-        inputs.pbxproj_ops = vec![PbxprojOp::AddResourceFolder {
-            path: PathBuf::from("whisker_assets"),
-        }];
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/ios");
-        sync(&out, &inputs).unwrap();
-        let pbxproj =
-            std::fs::read_to_string(out.join("HelloWorld.xcodeproj/project.pbxproj")).unwrap();
-        assert!(pbxproj.contains("lastKnownFileType = folder;"));
-        assert!(pbxproj.contains("whisker_assets in Resources"));
-        assert!(!pbxproj.contains("{{"));
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn extra_files_writes_binary_contents_via_base64() {
-        let mut inputs = sample_inputs();
-        let raw = vec![0x89u8, 0x50, 0x4e, 0x47, 0x00, 0xff];
-        inputs.extra_files.insert(
-            PathBuf::from("whisker_assets/images/logo.png"),
-            FileEntry::binary(&raw),
-        );
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/ios");
-        sync(&out, &inputs).unwrap();
-        let written = std::fs::read(out.join("whisker_assets/images/logo.png")).unwrap();
-        assert_eq!(written, raw);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

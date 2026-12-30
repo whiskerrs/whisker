@@ -1,8 +1,8 @@
-//! The order in which plugins run.
+//! The order in which plugins and the edits of `whisker.rs` run.
 use anyhow::{Result, anyhow, bail};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub(crate) struct Order<'a> {
+pub(crate) struct Step<'a> {
     pub name: &'a str,
     pub after: Vec<&'a str>,
     pub before: Vec<&'a str>,
@@ -14,7 +14,7 @@ struct Graph {
     in_degree: Vec<usize>,
 }
 
-fn graph(plugins: &[Order<'_>]) -> Result<Graph> {
+fn graph(plugins: &[Step<'_>]) -> Result<Graph> {
     let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, p) in plugins.iter().enumerate() {
         if name_to_idx.insert(p.name, i).is_some() {
@@ -60,44 +60,10 @@ fn graph(plugins: &[Order<'_>]) -> Result<Graph> {
     })
 }
 
-/// Kahn's algorithm with deterministic ordering: ties between
-/// candidates are broken alphabetically by plugin name so the same
-/// `(plugins, Config)` pair always produces the same execution
-/// order. The fingerprint path downstream depends on this.
-pub(crate) fn sort(plugins: &[Order<'_>]) -> Result<Vec<usize>> {
-    let Graph {
-        successors: succ,
-        mut in_degree,
-    } = graph(plugins)?;
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    let mut candidates: Vec<usize> = (0..plugins.len()).filter(|&i| in_degree[i] == 0).collect();
-    candidates.sort_by_key(|&i| plugins[i].name);
-    queue.extend(candidates);
-
-    let mut order = Vec::with_capacity(plugins.len());
-    while let Some(i) = queue.pop_front() {
-        order.push(i);
-        if let Some(succs) = succ.get(&i) {
-            let mut newly_ready: Vec<usize> = Vec::new();
-            for &j in succs {
-                in_degree[j] -= 1;
-                if in_degree[j] == 0 {
-                    newly_ready.push(j);
-                }
-            }
-            newly_ready.sort_by_key(|&j| plugins[j].name);
-            queue.extend(newly_ready);
-        }
-    }
-
-    check_complete(plugins, &order)?;
-    Ok(order)
-}
-
 /// Plugins that `named` does not list by name, then those it lists in its order. A plugin
 /// waits only for what its `after` and `before` constraints require.
-pub(crate) fn sort_by_naming<'a>(
-    plugins: &[Order<'a>],
+pub(crate) fn sort<'a>(
+    plugins: &[Step<'a>],
     named: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<usize>> {
     let Graph {
@@ -127,7 +93,7 @@ pub(crate) fn sort_by_naming<'a>(
     Ok(order)
 }
 
-fn check_complete(plugins: &[Order<'_>], order: &[usize]) -> Result<()> {
+fn check_complete(plugins: &[Step<'_>], order: &[usize]) -> Result<()> {
     if order.len() != plugins.len() {
         let unfinished: Vec<&str> = (0..plugins.len())
             .filter(|i| !order.contains(i))
@@ -145,13 +111,13 @@ mod tests {
     fn order(plugins: &[(&str, &[&str], &[&str])], named: &[&str]) -> Vec<String> {
         let plugins: Vec<_> = plugins
             .iter()
-            .map(|(name, after, before)| Order {
+            .map(|(name, after, before)| Step {
                 name,
                 after: after.to_vec(),
                 before: before.to_vec(),
             })
             .collect();
-        sort_by_naming(&plugins, named.iter().copied())
+        sort(&plugins, named.iter().copied())
             .unwrap()
             .into_iter()
             .map(|index| plugins[index].name.to_owned())

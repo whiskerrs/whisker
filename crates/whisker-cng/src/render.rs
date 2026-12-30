@@ -8,9 +8,7 @@
 use anyhow::{Result, bail};
 use std::collections::HashMap;
 
-/// Escape the five XML special characters (`&`, `<`, `>`, `"`, `'`),
-/// for plugin-supplied strings the `template_vars` builders emit into
-/// hand-rolled XML (Info.plist, AndroidManifest.xml).
+/// Escape the five XML special characters (`&`, `<`, `>`, `"`, `'`).
 pub(crate) fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -24,29 +22,6 @@ pub(crate) fn escape_xml(s: &str) -> String {
         }
     }
     out
-}
-
-/// Reject plugin-supplied `extra_files` paths that would escape the
-/// gen root: absolute paths, `..` traversal, and Windows drive
-/// prefixes (caught by `is_absolute` on Windows hosts). Called before
-/// writing any `extra_files` entry, so a buggy plugin can't drop a
-/// file outside the workspace.
-pub(crate) fn validate_extra_file_path(path: &std::path::Path) -> anyhow::Result<()> {
-    if path.is_absolute() {
-        anyhow::bail!(
-            "extra_files path must be relative to the gen root: `{}`",
-            path.display(),
-        );
-    }
-    for component in path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            anyhow::bail!(
-                "extra_files path must not contain `..` (would escape gen root): `{}`",
-                path.display(),
-            );
-        }
-    }
-    Ok(())
 }
 
 /// Replace every `{{key}}` in `template` with `vars[key]`. A
@@ -118,32 +93,5 @@ mod tests {
     fn errors_on_unterminated_open_brace() {
         let err = render("hello {{name", &vars(&[("name", "x")])).unwrap_err();
         assert!(err.to_string().contains("unterminated"), "got: {err:#}");
-    }
-
-    use std::path::PathBuf;
-
-    #[test]
-    fn validate_extra_file_path_accepts_simple_relative_paths() {
-        validate_extra_file_path(&PathBuf::from("Sources/Helper.swift")).unwrap();
-        validate_extra_file_path(&PathBuf::from("app/google-services.json")).unwrap();
-        validate_extra_file_path(&PathBuf::from("file.txt")).unwrap();
-    }
-
-    #[test]
-    fn validate_extra_file_path_rejects_absolute_paths() {
-        let err = validate_extra_file_path(&PathBuf::from("/etc/passwd")).unwrap_err();
-        assert!(err.to_string().contains("must be relative"), "{err}");
-    }
-
-    #[test]
-    fn validate_extra_file_path_rejects_parent_dir_traversal() {
-        let err = validate_extra_file_path(&PathBuf::from("../../escape")).unwrap_err();
-        assert!(err.to_string().contains(".."), "{err}");
-    }
-
-    #[test]
-    fn validate_extra_file_path_rejects_middle_dot_dot() {
-        let err = validate_extra_file_path(&PathBuf::from("Sources/../escape")).unwrap_err();
-        assert!(err.to_string().contains(".."), "{err}");
     }
 }

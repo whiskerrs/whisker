@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** There is one `Plugin` trait. `apply` edits the `Project` of the platform, and `NAME` is a constant of the trait. `PluginConfig`, `GenerateContext`, `MutationJournal`, and `PbxprojOp` are removed.
+
 ## [0.13.0](https://github.com/whiskerrs/whisker/compare/whisker-plugin-v0.12.0...whisker-plugin-v0.13.0) - 2026-09-03
 
 ### Other

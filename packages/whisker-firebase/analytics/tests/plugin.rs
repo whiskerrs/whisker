@@ -1,7 +1,7 @@
 use std::path::Path;
-use whisker_cng::{Config, Engine, android, ios};
+use whisker_cng::{Config, android, ios};
 use whisker_firebase_analytics::{WhiskerFirebaseAnalytics, WhiskerFirebaseAnalyticsConfig};
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 fn config() -> Config {
     let mut config = Config::default();
@@ -13,8 +13,7 @@ fn config() -> Config {
 
 fn ios_project() -> Project {
     let dir = std::env::temp_dir().join(format!("whisker-analytics-test-{}", std::process::id()));
-    ios::inputs_from_with_engine(
-        &Engine::new(),
+    ios::inputs_from(
         &config(),
         dir.join("whisker_modules"),
         dir,
@@ -26,8 +25,7 @@ fn ios_project() -> Project {
 }
 
 fn android_project() -> Project {
-    android::inputs_from_with_engine(
-        &Engine::new(),
+    android::inputs_from(
         &config(),
         "fixture".into(),
         "../..".into(),

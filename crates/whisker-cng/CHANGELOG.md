@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `[package.metadata.whisker.plugins.<name>]` has only `bin`. Remove `protocol`, `after`, and `before`; a plugin returns its order from `Plugin::after` and `Plugin::before`.
+- **Breaking:** The plugins for `whisker.rs` that edited one setting, such as `InfoPlistExtra`, are removed. Use `app.project`.
+
 ## [0.13.1](https://github.com/whiskerrs/whisker/compare/whisker-cng-v0.13.0...whisker-cng-v0.13.1) - 2026-09-04
 
 ### Fixed

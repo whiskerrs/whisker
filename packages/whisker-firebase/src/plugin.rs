@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use whisker_firebase_core::__private::{IOS_CONFIG, read_app_file};
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 /// App-relative Firebase configuration files, downloaded from the Firebase console.
 #[derive(Debug, Clone, Serialize, Deserialize)]

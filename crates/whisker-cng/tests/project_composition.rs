@@ -6,7 +6,7 @@ use anyhow::Result;
 use std::path::Path;
 use support::Fixture;
 use whisker_cng::{Config, Overwrite, ProjectEngine};
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 fn fixture(platform: &str) -> Project {
     let source = match platform {
@@ -72,7 +72,7 @@ fn six_platforms_roundtrip_through_typed_and_subprocess_plugins() {
     for platform in ["ios", "android", "macos", "windows", "linux", "web"] {
         let base = fixture(platform);
         let mut cfg = Config::default();
-        cfg.project_plugin::<Fixture>(|c| {
+        cfg.plugin::<Fixture>(|c| {
             c.expected = Some(base.clone());
             c.expected_app_dir = Some("app-root".into());
             c.result = Some(base.clone());
@@ -108,7 +108,7 @@ fn a_large_project_survives_a_subprocess_between_two_plugins() {
     let mut next = before.clone();
     set_property(&mut next, "subprocess.property", &"b".repeat(200_000));
     let mut cfg = Config::default();
-    cfg.project_plugin::<Fixture>(|c| {
+    cfg.plugin::<Fixture>(|c| {
         c.expected = Some(before.clone());
         c.result = Some(next.clone());
     });
@@ -157,10 +157,49 @@ fn the_plugin_that_the_configuration_names_last_wins_and_is_reported() {
     let (value, overwrites) = run(&Config::default());
     assert_eq!((value.as_str(), overwrites), ("b", overwrite("a", "b")));
     let mut config = Config::default();
-    config.project_plugin::<Shared<false>>(|_| {});
-    config.project_plugin::<Shared<true>>(|_| {});
+    config.plugin::<Shared<false>>(|_| {});
+    config.plugin::<Shared<true>>(|_| {});
     let (value, overwrites) = run(&config);
     assert_eq!((value.as_str(), overwrites), ("a", overwrite("b", "a")));
+}
+
+#[test]
+fn an_edit_of_the_configuration_runs_where_it_is_written() {
+    let run = |config: &Config| {
+        let mut e = ProjectEngine::new("app-root");
+        e.register(Shared::<true>);
+        let result = e.compose(config, fixture("android")).unwrap();
+        let Project::Android(android) = result.project else {
+            unreachable!()
+        };
+        (android.properties["shared"].clone(), result.overwrites)
+    };
+    let edit = |project: &mut Project| {
+        set_property(project, "shared", "edited");
+        Ok(())
+    };
+    let overwrite = |written_by: &str, overwritten_by: &str| {
+        vec![Overwrite {
+            path: "properties.shared".into(),
+            written_by: written_by.into(),
+            overwritten_by: overwritten_by.into(),
+        }]
+    };
+    let mut config = Config::default();
+    config.project(edit);
+    let expected = ("edited".into(), overwrite("a", "app.project"));
+    assert_eq!(run(&config), expected, "after an unnamed plugin");
+
+    config.plugin::<Shared<true>>(|_| {});
+    let expected = ("a".into(), overwrite("app.project", "a"));
+    assert_eq!(run(&config), expected, "before a plugin named later");
+
+    config.project(|_| anyhow::bail!("no camera"));
+    let error = ProjectEngine::new("app-root")
+        .register(Shared::<true>)
+        .compose(&config, fixture("android"))
+        .unwrap_err();
+    assert_eq!(format!("{error:#}"), "`app.project (2)` failed: no camera");
 }
 
 #[test]
@@ -185,7 +224,7 @@ fn changing_the_standard_project_is_not_reported() {
 #[test]
 fn a_plugin_cannot_switch_platforms() {
     let mut cfg = Config::default();
-    cfg.project_plugin::<Fixture>(|c| c.result = Some(fixture("android")));
+    cfg.plugin::<Fixture>(|c| c.result = Some(fixture("android")));
     for subprocess in [false, true] {
         let error = engine(subprocess)
             .compose(&cfg, fixture("web"))
@@ -216,7 +255,7 @@ fn references_may_be_completed_by_later_plugins_but_must_exist_at_end() {
         );
         for subprocess in [false, true] {
             let mut cfg = Config::default();
-            cfg.project_plugin::<Fixture>(|c| c.result = Some(complete.clone()));
+            cfg.plugin::<Fixture>(|c| c.result = Some(complete.clone()));
             let result = engine(subprocess).compose(&cfg, base.clone()).unwrap();
             assert_eq!(result.project, complete);
         }
@@ -246,7 +285,7 @@ fn ordering_errors_and_unregistered_config_fail_before_any_plugin_runs() {
     e.register(Fixture);
     assert!(compose(&e, &Config::default()).contains("same name"));
     let mut cfg = Config::default();
-    cfg.project_plugin::<Fixture>(|_| {});
+    cfg.plugin::<Fixture>(|_| {});
     assert!(compose(&ProjectEngine::new("app-root"), &cfg).contains("not registered"));
 }
 
@@ -258,9 +297,9 @@ fn default_config_and_validation_are_identical_in_both_modes() {
         let result = e.compose(&Config::default(), base.clone()).unwrap();
         assert_eq!(result.project, base);
         let mut cfg = Config::default();
-        cfg.project_plugin::<Fixture>(|c| c.reject = true);
+        cfg.plugin::<Fixture>(|c| c.reject = true);
         assert!(e.compose(&cfg, base.clone()).is_err());
-        cfg.project_plugin::<Fixture>(|_| {}); // last configuration wins
+        cfg.plugin::<Fixture>(|_| {}); // last configuration wins
         assert!(e.compose(&cfg, base.clone()).is_ok());
         cfg.plugins.insert(
             "fixture-project",
@@ -271,17 +310,12 @@ fn default_config_and_validation_are_identical_in_both_modes() {
 }
 
 #[test]
-fn incompatible_legacy_and_wrong_identity_binaries_fail_preflight() {
+fn incompatible_and_wrong_identity_binaries_fail_preflight() {
     for (name, binary, expected) in [
         (
             "incompatible",
             env!("CARGO_BIN_EXE_whisker-cng-fixture-project-incompatible"),
-            "unsupported project plugin protocol/schema",
-        ),
-        (
-            "fixture-echo-plugin",
-            env!("CARGO_BIN_EXE_whisker-cng-fixture-echo-plugin"),
-            "exited",
+            "unsupported plugin protocol/schema",
         ),
         (
             "wrong-name",

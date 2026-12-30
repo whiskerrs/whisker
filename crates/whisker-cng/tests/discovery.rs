@@ -111,11 +111,9 @@ fn discovers_a_single_plugin_in_a_dep_crate() {
         r#"
             [package.metadata.whisker.plugins.beta-plugin]
             bin = "beta-plugin-cng"
-            after = ["alpha-plugin"]
 
             [package.metadata.whisker.plugins.gamma-plugin]
             bin = "gamma-plugin-cng"
-            before = ["beta-plugin"]
         "#,
     );
 
@@ -127,17 +125,14 @@ fn discovers_a_single_plugin_in_a_dep_crate() {
     assert_eq!(plugins[0].name, "alpha-plugin");
     assert_eq!(plugins[0].source_crate, "plugin-a");
     assert_eq!(plugins[0].bin_target_name, "alpha-plugin-cng");
-    assert!(plugins[0].after.is_empty());
 
     assert_eq!(plugins[1].name, "beta-plugin");
     assert_eq!(plugins[1].source_crate, "plugin-multi");
     assert_eq!(plugins[1].bin_target_name, "beta-plugin-cng");
-    assert_eq!(plugins[1].after, vec!["alpha-plugin"]);
 
     assert_eq!(plugins[2].name, "gamma-plugin");
     assert_eq!(plugins[2].source_crate, "plugin-multi");
     assert_eq!(plugins[2].bin_target_name, "gamma-plugin-cng");
-    assert_eq!(plugins[2].before, vec!["beta-plugin"]);
 }
 
 #[test]
@@ -216,45 +211,4 @@ fn typoed_plugin_entry_field_is_rejected_with_crate_path() {
     let msg = format!("{err:#}");
     assert!(msg.contains("aftr"), "{msg}");
     assert!(msg.contains("plugin-a"), "{msg}");
-}
-
-#[test]
-fn project_protocol_is_explicit_and_ordering_belongs_to_handshake() {
-    let fx = WorkspaceFixture::new();
-    fx.add_app(&[
-        ("plugin-a", "../plugin-a"),
-        ("plugin-multi", "../plugin-multi"),
-    ]);
-    fx.add_plugin("plugin-multi", "plugin-multi", "");
-    fx.add_plugin(
-        "plugin-a",
-        "plugin-a",
-        r#"
-[package.metadata.whisker.plugins.project-plugin]
-bin = "project-plugin-cng"
-protocol = "project"
-"#,
-    );
-    let plugins = discover_plugins(&fx.app_manifest(), "test-app").unwrap();
-    assert_eq!(
-        plugins[0].protocol,
-        whisker_cng::discovery::PluginProtocol::Project
-    );
-    fx.add_plugin(
-        "plugin-a",
-        "plugin-a",
-        r#"
-[package.metadata.whisker.plugins.project-plugin]
-bin = "project-plugin-cng"
-protocol = "project"
-after = ["legacy"]
-"#,
-    );
-    assert!(
-        format!(
-            "{:#}",
-            discover_plugins(&fx.app_manifest(), "test-app").unwrap_err()
-        )
-        .contains("protocol descriptor")
-    );
 }

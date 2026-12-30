@@ -26,7 +26,6 @@ crashlytics = ["dep:whisker-firebase-crashlytics"]
 
 [package.metadata.whisker.plugins.whisker-firebase]
 bin = "whisker-firebase-plugin"
-protocol = "project"
 
 [[bin]]
 name = "whisker-firebase-plugin"

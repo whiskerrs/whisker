@@ -12,25 +12,27 @@
 //! });
 //! ```
 
+mod app_icon;
 mod runner;
 mod selection;
+pub use app_icon::{AppIcon, AppIconConfig};
 pub use runner::{GenerationReport, GenerationTarget, Overwrite, PlatformSync, run};
 pub use selection::CargoSelection;
 #[cfg(feature = "generate")]
 mod generator;
 #[cfg(feature = "generate")]
-pub use generator::{WHISKER_SDK_VERSION, sync_for_target};
+pub use generator::WHISKER_SDK_VERSION;
 #[cfg(feature = "generate")]
-mod project;
+mod generate;
 #[cfg(feature = "generate")]
-pub use project::{generate, generate_with_runner, generate_with_selection, run_store};
+pub use generate::{generate, generate_with_runner, generate_with_selection, run_store};
 
 #[cfg(feature = "generate")]
 pub mod android;
 #[cfg(feature = "generate")]
-mod background;
+mod application;
 #[cfg(feature = "generate")]
-pub mod compose;
+mod background;
 #[cfg(feature = "generate")]
 mod contract;
 #[cfg(feature = "generate")]
@@ -58,8 +60,6 @@ mod overwrites;
 #[cfg(feature = "generate")]
 mod plugin_order;
 #[cfg(feature = "generate")]
-pub mod plugins;
-#[cfg(feature = "generate")]
 pub mod project_compose;
 #[cfg(feature = "generate")]
 mod render;
@@ -72,8 +72,6 @@ pub mod web;
 
 #[cfg(feature = "generate")]
 pub use android::{AndroidInputs, kotlin_module_glue, sync as sync_android};
-#[cfg(feature = "generate")]
-pub use compose::{EnabledTargets, Engine, SubprocessPlugin};
 #[cfg(feature = "generate")]
 pub use dependency_graph::ProjectDependencyGraph;
 #[cfg(feature = "generate")]

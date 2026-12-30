@@ -1,6 +1,6 @@
 //! The plugin that adds the assets to the platform projects.
 //!
-//! Configure with `app.project_plugin::<WhiskerAsset>(|c| { c.dir("assets"); });`.
+//! Configure with `app.plugin::<WhiskerAsset>(|c| { c.dir("assets"); });`.
 //! Paths are relative to the app crate. Directory contents retain their relative
 //! paths; individual files use their basename. The plugin declares each
 //! input as an AppFile; renderers read, fingerprint, and copy the bytes.
@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 const NAMESPACE: &str = "whisker_assets";
 const WEB_STAGING: &str = "whisker_assets";

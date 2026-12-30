@@ -29,14 +29,12 @@ use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
-use whisker_plugin::{ApplicationAttribute, FileEntry, MetaDataEntry};
+use whisker_plugin::FileEntry;
 
-use crate::compose::{EnabledTargets, Engine};
 use crate::fingerprint;
-use crate::render::{escape_xml, render};
+use crate::render::render;
 
 pub mod application;
-pub(crate) mod builtins;
 mod module_glue;
 mod project_render;
 pub(crate) use module_glue::add_module_glue;
@@ -106,67 +104,12 @@ pub struct AndroidInputs {
     /// declare it in both `pluginManagement.repositories` and
     /// `dependencyResolutionManagement.repositories`.
     pub whisker_maven_url: String,
-    /// `<uses-permission android:name="…"/>` rows from the engine's
-    /// post-pipeline IR, emitted after the template's hardcoded
-    /// `INTERNET` permission and dedup'd across plugins.
-    #[serde(default)]
-    pub extra_permissions: Vec<String>,
-    /// `<meta-data android:name="…" android:value="…"/>` rows from the
-    /// engine's post-pipeline IR, emitted inside `<application>` in
-    /// insertion order.
-    #[serde(default)]
-    pub extra_meta_data: Vec<MetaDataEntry>,
-    /// Attributes on the `<application>` tag itself (e.g.
-    /// `android:enableOnBackInvokedCallback="true"`) from the engine's
-    /// post-pipeline IR. Dedup'd by attribute name (last writer wins).
-    #[serde(default)]
-    pub extra_application_attributes: Vec<ApplicationAttribute>,
-    /// `MainActivity` deep-link schemes. See `AndroidManifest::main_activity_url_schemes`.
+    /// Schemes of the deep links that `MainActivity` opens.
     #[serde(default)]
     pub main_activity_url_schemes: Vec<String>,
-    /// `MainActivity`'s `android:screenOrientation`. See
-    /// `AndroidManifest::main_activity_screen_orientation`.
+    /// `android:screenOrientation` of `MainActivity`.
     #[serde(default)]
     pub main_activity_screen_orientation: Option<String>,
-    /// Overrides `<application android:theme>`. `None` → the template
-    /// default. See `AndroidManifest::application_theme`.
-    #[serde(default)]
-    pub android_theme: Option<String>,
-    /// Extra `MainActivity.kt` imports. See
-    /// `AndroidManifest::main_activity_imports`.
-    #[serde(default)]
-    pub main_activity_imports: Vec<String>,
-    /// `MainActivity.onCreate` statements before `super.onCreate`. See
-    /// `AndroidManifest::main_activity_pre_super`.
-    #[serde(default)]
-    pub main_activity_pre_super: Vec<String>,
-    /// `MainActivity.onCreate` statements after `super.onCreate`. See
-    /// `AndroidManifest::main_activity_post_super`.
-    #[serde(default)]
-    pub main_activity_post_super: Vec<String>,
-    /// Extra entries the renderer drops into the app module's
-    /// `plugins { … }` block, just after the baseline Whisker /
-    /// AGP / Kotlin plugin ids. Bare ids (e.g.
-    /// `"com.google.gms.google-services"`) get wrapped in
-    /// `id("…")`; raw `id(...)` lines pass through verbatim so
-    /// users can attach `version "…"` / `apply false` qualifiers.
-    #[serde(default)]
-    pub extra_gradle_plugins: Vec<String>,
-    /// Extra raw lines the renderer drops into the app module's
-    /// `dependencies { … }` block. Each entry is emitted verbatim
-    /// (e.g.
-    /// `"implementation(\"com.google.firebase:firebase-analytics:21.5.0\")"`).
-    #[serde(default)]
-    pub extra_gradle_dependencies: Vec<String>,
-    /// Plugin-supplied additional files dropped into `gen/android/`.
-    /// Keys are relative paths (validated at write time); values are
-    /// [`FileEntry`]s — UTF-8 contents + optional POSIX mode.
-    ///
-    /// Mode is coarser here than in the iOS renderer: `write_file`
-    /// takes a `bool` executable flag, so any mode with the
-    /// user-execute bit set becomes 0o755 and everything else 0o644.
-    #[serde(default)]
-    pub extra_files: BTreeMap<PathBuf, FileEntry>,
     /// Bump whenever the template *shape* changes (added file, renamed
     /// placeholder, …). The fingerprint mixes this in, so without a
     /// bump existing `gen/` trees keep their stale output.
@@ -194,19 +137,9 @@ pub fn sync(out_dir: &Path, inputs: &AndroidInputs) -> Result<bool> {
 /// Build the `{{var}}` table from `inputs`.
 pub(crate) fn template_vars(inputs: &AndroidInputs) -> HashMap<&'static str, String> {
     let mut v = HashMap::new();
-    v.insert("app_name", inputs.app_name.clone());
     v.insert("background", inputs.background.clone());
-    v.insert("version", inputs.version.clone());
-    v.insert("build_number", inputs.build_number.to_string());
     v.insert("android_application_id", inputs.application_id.clone());
 
-    v.insert(
-        "android_application_class",
-        application_class_name(&inputs.app_name),
-    );
-    v.insert("android_min_sdk", inputs.min_sdk.to_string());
-    v.insert("android_target_sdk", inputs.target_sdk.to_string());
-    v.insert("android_project_name", project_name(&inputs.app_name));
     v.insert("rust_lib_name", inputs.rust_lib_name.clone());
     v.insert(
         "whisker_workspace_path",
@@ -227,236 +160,7 @@ pub(crate) fn template_vars(inputs: &AndroidInputs) -> HashMap<&'static str, Str
         "whisker_gradle_plugin_version",
         inputs.whisker_gradle_plugin_version.clone(),
     );
-    v.insert("whisker_maven_url", inputs.whisker_maven_url.clone());
-    v.insert(
-        "extra_uses_permissions",
-        render_extra_permissions(&inputs.extra_permissions),
-    );
-    v.insert(
-        "extra_application_meta_data",
-        render_extra_meta_data(&inputs.extra_meta_data),
-    );
-    v.insert(
-        "extra_application_attributes",
-        render_extra_application_attributes(&inputs.extra_application_attributes),
-    );
-    v.insert(
-        "main_activity_launch_mode",
-        if inputs.main_activity_url_schemes.is_empty() {
-            String::new()
-        } else {
-            "\n            android:launchMode=\"singleTask\"".to_string()
-        },
-    );
-    v.insert(
-        "extra_main_activity_intent_filter",
-        render_main_activity_intent_filter(&inputs.main_activity_url_schemes),
-    );
-    v.insert(
-        "extra_gradle_plugins",
-        render_extra_gradle_plugins(&inputs.extra_gradle_plugins),
-    );
-    v.insert(
-        "extra_gradle_dependencies",
-        render_extra_gradle_dependencies(&inputs.extra_gradle_dependencies),
-    );
-    v.insert(
-        "android_theme",
-        inputs
-            .android_theme
-            .clone()
-            .unwrap_or_else(|| "@style/Theme.Whisker".to_string()),
-    );
-    let (main_activity_imports, main_activity_pre_super, main_activity_post_super) =
-        render_main_activity(
-            &inputs.main_activity_imports,
-            &inputs.main_activity_pre_super,
-            &inputs.main_activity_post_super,
-        );
-    v.insert("main_activity_imports", main_activity_imports);
-    v.insert("main_activity_pre_super", main_activity_pre_super);
-    v.insert("main_activity_post_super", main_activity_post_super);
     v
-}
-
-/// Render `MainActivity.kt`'s extra imports + `onCreate` override body.
-///
-/// Returns `(imports, pre_super, post_super)`:
-/// - `imports` — extra `import` lines to append after the baseline
-///   Android imports (each prefixed with a leading `\n`), or
-///   empty. `android.os.Bundle` is already part of the shell template.
-/// - `pre_super` / `post_super` — statements indented for the generated
-///   `onCreate`. The native shell always owns the method body.
-fn render_main_activity(
-    imports: &[String],
-    pre_super: &[String],
-    post_super: &[String],
-) -> (String, String, String) {
-    let mut import_lines: Vec<String> = Vec::new();
-    for i in imports {
-        if i != "android.os.Bundle" && !import_lines.contains(i) {
-            import_lines.push(i.clone());
-        }
-    }
-    let imports_str = import_lines
-        .iter()
-        .map(|i| format!("\nimport {i}"))
-        .collect::<String>();
-
-    let indent = |lines: &[String]| {
-        lines
-            .iter()
-            .map(|l| format!("        {l}\n"))
-            .collect::<String>()
-    };
-    (imports_str, indent(pre_super), indent(post_super))
-}
-
-/// Render `apply_plugins` entries as Kotlin DSL lines inside the
-/// `plugins { … }` block. Two shapes:
-///
-///   - Bare gradle plugin id (e.g. `"com.google.gms.google-services"`)
-///     → wrapped in `id("…")`.
-///   - Anything containing a `(` character (e.g. `id("…") version "X"`,
-///     `alias(libs.plugins.foo)`, `kotlin("jvm")`) → emitted
-///     verbatim. Bare gradle plugin ids never contain `(`, which is
-///     what makes the character a safe discriminator.
-fn render_extra_gradle_plugins(entries: &[String]) -> String {
-    if entries.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for entry in entries {
-        if entry.contains('(') {
-            out.push_str(&format!("    {entry}\n"));
-        } else {
-            out.push_str(&format!("    id(\"{entry}\")\n"));
-        }
-    }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-fn render_extra_gradle_dependencies(entries: &[String]) -> String {
-    if entries.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for entry in entries {
-        out.push_str(&format!("    {entry}\n"));
-    }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-/// Render the engine-supplied permissions as `<uses-permission>`
-/// rows, dedup'd. Empty input → empty string so the template still
-/// parses when no plugin contributed.
-fn render_extra_permissions(perms: &[String]) -> String {
-    if perms.is_empty() {
-        return String::new();
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    let mut out = String::new();
-    for p in perms {
-        if seen.insert(p.as_str()) {
-            out.push_str(&format!(
-                "    <uses-permission android:name=\"{}\" />\n",
-                escape_xml(p),
-            ));
-        }
-    }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-fn render_extra_meta_data(entries: &[MetaDataEntry]) -> String {
-    if entries.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for e in entries {
-        out.push_str(&format!(
-            "        <meta-data android:name=\"{}\" android:value=\"{}\" />\n",
-            escape_xml(&e.name),
-            escape_xml(&e.value),
-        ));
-    }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-/// Render `<application>`-tag attributes as `android:name="value"`
-/// lines, one per attribute, indented to sit under the template's
-/// `<application` open tag. Dedup'd by attribute name (LAST writer
-/// wins — a later plugin overriding `enableOnBackInvokedCallback`
-/// replaces an earlier one). Empty input → empty string.
-fn render_extra_application_attributes(attrs: &[ApplicationAttribute]) -> String {
-    if attrs.is_empty() {
-        return String::new();
-    }
-    // Keep last-writer-wins while preserving first-seen order for a
-    // deterministic, readable manifest.
-    let mut order: Vec<&str> = Vec::new();
-    let mut by_name: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    for a in attrs {
-        if by_name.insert(a.name.as_str(), a.value.as_str()).is_none() {
-            order.push(a.name.as_str());
-        }
-    }
-    let mut out = String::new();
-    for name in order {
-        let value = by_name[name];
-        out.push_str(&format!(
-            "        {}=\"{}\"\n",
-            escape_xml(name),
-            escape_xml(value),
-        ));
-    }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-/// A second `<intent-filter>` for `MainActivity` catching each
-/// scheme's `VIEW` deep links. Empty input → empty string.
-fn render_main_activity_intent_filter(schemes: &[String]) -> String {
-    if schemes.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from(
-        "\n            <intent-filter>\n                <action android:name=\"android.intent.action.VIEW\" />\n                <category android:name=\"android.intent.category.DEFAULT\" />\n                <category android:name=\"android.intent.category.BROWSABLE\" />\n",
-    );
-    for scheme in schemes {
-        out.push_str(&format!(
-            "                <data android:scheme=\"{}\" />\n",
-            escape_xml(scheme),
-        ));
-    }
-    out.push_str("            </intent-filter>");
-    out
-}
-
-/// Application class. `HelloWorld` → `HelloWorldApplication`. Strips
-/// non-identifier characters and ensures the leading char is alpha.
-fn application_class_name(app_name: &str) -> String {
-    let cleaned: String = app_name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if cleaned.is_empty() {
-        return "WhiskerApp_Application".into();
-    }
-    format!("{cleaned}Application")
 }
 
 /// `rootProject.name`. Lowercase, hyphenated form of the app name —
@@ -474,16 +178,6 @@ fn project_name(app_name: &str) -> String {
         out.push_str("whisker-app");
     }
     format!("{out}-android")
-}
-
-/// Convert `rs.whisker.examples.helloworld` → `rs/whisker/examples/helloworld`.
-/// Used to build the on-disk path under `app/src/main/kotlin/`.
-#[cfg(test)]
-fn application_id_to_path(application_id: &str) -> PathBuf {
-    application_id
-        .split('.')
-        .filter(|s| !s.is_empty())
-        .fold(PathBuf::new(), |acc, seg| acc.join(seg))
 }
 
 /// Delete the previous gen tree but keep `app/build/`, `.gradle/`, and
@@ -597,14 +291,6 @@ fn write_file(path: &Path, bytes: &[u8], executable: bool) -> Result<()> {
 /// Pull the Android-relevant subset of `Config` into the renderer
 /// input struct. Errors out on required-but-missing fields (an
 /// applicationId is mandatory; everything else has a default).
-///
-/// Thin wrapper over [`inputs_from_with_engine`] using
-/// [`Engine::with_builtins`] — call that form directly to register
-/// additional plugins.
-// Eight arguments — over clippy's seven-arg default. Bundling them
-// behind a builder or a config struct would just push the same value
-// list one level deeper without changing the call site, so allow.
-#[allow(clippy::too_many_arguments)]
 pub fn inputs_from(
     app_config: &Config,
     rust_lib_name: String,
@@ -614,65 +300,15 @@ pub fn inputs_from(
     whisker_gradle_plugin_version: String,
     whisker_maven_url: String,
 ) -> Result<AndroidInputs> {
-    inputs_from_with_engine(
-        &Engine::with_builtins(),
-        app_config,
-        rust_lib_name,
-        whisker_workspace_path,
-        whisker_user_package,
-        whisker_sdk_version,
-        whisker_gradle_plugin_version,
-        whisker_maven_url,
-    )
-}
-
-/// Like [`inputs_from`] but takes a pre-built [`Engine`] so the
-/// caller can register additional plugins (e.g. subprocess plugins
-/// discovered from `[package.metadata.whisker.plugins]`).
-#[allow(clippy::too_many_arguments)]
-pub fn inputs_from_with_engine(
-    engine: &Engine,
-    app_config: &Config,
-    rust_lib_name: String,
-    whisker_workspace_path: PathBuf,
-    whisker_user_package: String,
-    whisker_sdk_version: String,
-    whisker_gradle_plugin_version: String,
-    whisker_maven_url: String,
-) -> Result<AndroidInputs> {
-    // The engine seeds the IR from `Config` and plugins may override
-    // any of it, so everything below reads the post-pipeline IR.
-    let ctx = engine
-        .compose(app_config, EnabledTargets::android_only())
-        .context("compose Whisker CNG plugin pipeline for Android")?;
-    let android_ir = ctx
-        .android
-        .as_ref()
-        .expect("EnabledTargets::android_only guarantees Some");
-
-    let crate::plugins::application::AndroidApplication {
+    let crate::application::AndroidApplication {
         app_name,
         version,
         build_number,
         application_id,
         min_sdk,
         target_sdk,
-    } = crate::plugins::application::android(android_ir)?;
+    } = crate::application::android(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
-
-    let extra_permissions = android_ir.manifest.permissions.clone();
-    let extra_meta_data = android_ir.manifest.application_meta_data.clone();
-    let extra_application_attributes = android_ir.manifest.application_attributes.clone();
-    let main_activity_url_schemes = android_ir.manifest.main_activity_url_schemes.clone();
-    let main_activity_screen_orientation =
-        android_ir.manifest.main_activity_screen_orientation.clone();
-    let android_theme = android_ir.manifest.application_theme.clone();
-    let main_activity_imports = android_ir.manifest.main_activity_imports.clone();
-    let main_activity_pre_super = android_ir.manifest.main_activity_pre_super.clone();
-    let main_activity_post_super = android_ir.manifest.main_activity_post_super.clone();
-    let extra_gradle_plugins = android_ir.gradle.apply_plugins.clone();
-    let extra_gradle_dependencies = android_ir.gradle.dependencies.clone();
-    let extra_files = android_ir.extra_files.clone();
 
     Ok(AndroidInputs {
         app_name,
@@ -689,18 +325,11 @@ pub fn inputs_from_with_engine(
         whisker_sdk_version,
         whisker_gradle_plugin_version,
         whisker_maven_url,
-        extra_permissions,
-        extra_meta_data,
-        extra_application_attributes,
-        main_activity_url_schemes,
-        main_activity_screen_orientation,
-        android_theme,
-        main_activity_imports,
-        main_activity_pre_super,
-        main_activity_post_super,
-        extra_gradle_plugins,
-        extra_gradle_dependencies,
-        extra_files,
+        main_activity_url_schemes: app_config.url_schemes.clone(),
+        main_activity_screen_orientation: whisker_config::Orientation::android_screen_orientation(
+            &app_config.orientations,
+        )
+        .map(str::to_owned),
         template_version: 51,
         cargo_selection: crate::CargoSelection::default(),
     })
@@ -751,18 +380,8 @@ mod tests {
             whisker_sdk_version: "0.1.0".into(),
             whisker_gradle_plugin_version: "0.1.0".into(),
             whisker_maven_url: "https://whiskerrs.github.io/whisker/maven".into(),
-            extra_permissions: Vec::new(),
-            extra_meta_data: Vec::new(),
-            extra_application_attributes: Vec::new(),
             main_activity_url_schemes: Vec::new(),
             main_activity_screen_orientation: None,
-            android_theme: None,
-            main_activity_imports: Vec::new(),
-            main_activity_pre_super: Vec::new(),
-            main_activity_post_super: Vec::new(),
-            extra_gradle_plugins: Vec::new(),
-            extra_gradle_dependencies: Vec::new(),
-            extra_files: BTreeMap::new(),
             template_version: 50,
             cargo_selection: crate::CargoSelection::default(),
         }
@@ -783,53 +402,6 @@ mod tests {
         let project = application::declarations(&sample_inputs()).unwrap();
         assert!(project.app.dependencies.iter().any(|d| matches!(&d.source,
             whisker_plugin::project::GradleDependencySource::Maven(v) if v == "androidx.activity:activity:1.8.2")));
-    }
-
-    #[test]
-    fn extra_files_writes_binary_contents_via_base64() {
-        let mut inputs = sample_inputs();
-        let raw = vec![0x00u8, 0x01, 0xfe, 0xff];
-        inputs.extra_files.insert(
-            PathBuf::from("app/src/main/assets/whisker/images/logo.png"),
-            FileEntry::binary(&raw),
-        );
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/android");
-        sync(&out, &inputs).unwrap();
-        let written =
-            std::fs::read(out.join("app/src/main/assets/whisker/images/logo.png")).unwrap();
-        assert_eq!(written, raw);
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn template_vars_carry_required_keys() {
-        let inputs = sample_inputs();
-        let vars = template_vars(&inputs);
-        assert_eq!(
-            vars["android_application_id"],
-            "rs.whisker.examples.helloworld"
-        );
-        assert_eq!(vars["android_application_class"], "HelloWorldApplication");
-        assert_eq!(vars["android_min_sdk"], "24");
-        assert_eq!(vars["android_target_sdk"], "34");
-        assert_eq!(vars["rust_lib_name"], "hello_world");
-        assert_eq!(vars["build_number"], "1");
-        assert_eq!(vars["version"], "0.1.0");
-    }
-
-    #[test]
-    fn android_theme_defaults_and_overrides() {
-        let mut inputs = sample_inputs();
-        assert_eq!(
-            template_vars(&inputs)["android_theme"],
-            "@style/Theme.Whisker"
-        );
-        inputs.android_theme = Some("@style/Theme.App.Splash".into());
-        assert_eq!(
-            template_vars(&inputs)["android_theme"],
-            "@style/Theme.App.Splash"
-        );
     }
 
     #[test]
@@ -855,47 +427,8 @@ mod tests {
     }
 
     #[test]
-    fn main_activity_has_no_injections_by_default() {
-        let (imports, pre, post) = render_main_activity(&[], &[], &[]);
-        assert_eq!(imports, "");
-        assert_eq!(pre, "");
-        assert_eq!(post, "");
-    }
-
-    #[test]
-    fn main_activity_injects_oncreate_with_pre_super() {
-        let (imports, pre, post) = render_main_activity(
-            &["androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen".into()],
-            &["installSplashScreen()".into()],
-            &[],
-        );
-        assert!(imports.contains(
-            "\nimport androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen"
-        ));
-        assert_eq!(pre, "        installSplashScreen()\n");
-        assert_eq!(post, "");
-    }
-
-    #[test]
-    fn application_class_strips_punctuation() {
-        assert_eq!(
-            application_class_name("Hello World"),
-            "HelloWorldApplication"
-        );
-        assert_eq!(application_class_name("My-App"), "MyAppApplication");
-    }
-
-    #[test]
     fn project_name_lowercases_and_appends_android_suffix() {
         assert_eq!(project_name("HelloWorld"), "hello-world-android");
-    }
-
-    #[test]
-    fn application_id_to_path_splits_on_dots() {
-        assert_eq!(
-            application_id_to_path("rs.whisker.examples.helloworld"),
-            PathBuf::from("rs/whisker/examples/helloworld"),
-        );
     }
 
     #[test]
@@ -1019,49 +552,6 @@ mod tests {
     }
 
     #[test]
-    fn application_attributes_render_on_the_application_tag() {
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/android");
-        let mut inputs = sample_inputs();
-        inputs.extra_application_attributes = vec![
-            ApplicationAttribute {
-                name: "android:enableOnBackInvokedCallback".into(),
-                value: "true".into(),
-            },
-            // Duplicate name → last-writer-wins, rendered once.
-            ApplicationAttribute {
-                name: "android:enableOnBackInvokedCallback".into(),
-                value: "true".into(),
-            },
-        ];
-        sync(&out, &inputs).unwrap();
-
-        let manifest =
-            std::fs::read_to_string(out.join("app/src/main/AndroidManifest.xml")).unwrap();
-        assert!(
-            manifest.contains("android:enableOnBackInvokedCallback=\"true\""),
-            "attribute should appear in the manifest:\n{manifest}"
-        );
-        assert_eq!(
-            manifest
-                .matches("android:enableOnBackInvokedCallback")
-                .count(),
-            1,
-            "deduped to a single occurrence"
-        );
-        let app_open = manifest.find("<application").unwrap();
-        let app_close = app_open + manifest[app_open..].find('>').unwrap();
-        let attr_pos = manifest.find("enableOnBackInvokedCallback").unwrap();
-        assert!(
-            attr_pos > app_open && attr_pos < app_close,
-            "attribute must sit inside the <application …> open tag"
-        );
-        assert!(!manifest.contains("{{"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn sync_is_idempotent_when_fingerprint_matches() {
         let tmp = unique_tempdir();
         let out = tmp.join("gen/android");
@@ -1168,26 +658,6 @@ mod tests {
         assert_eq!(std::fs::read(&dylib).unwrap(), b"FAKE_DYLIB");
 
         let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn render_main_activity_intent_filter_empty_is_empty() {
-        assert_eq!(render_main_activity_intent_filter(&[]), "");
-    }
-
-    #[test]
-    fn render_main_activity_intent_filter_includes_scheme() {
-        let out = render_main_activity_intent_filter(&["giga".to_string()]);
-        assert!(out.contains("android:scheme=\"giga\""));
-        assert!(out.contains("android.intent.action.VIEW"));
-    }
-
-    #[test]
-    fn template_vars_set_launch_mode_only_when_scheme_present() {
-        let mut inputs = sample_inputs();
-        assert_eq!(template_vars(&inputs)["main_activity_launch_mode"], "");
-        inputs.main_activity_url_schemes = vec!["giga".to_string()];
-        assert!(template_vars(&inputs)["main_activity_launch_mode"].contains("singleTask"));
     }
 
     #[test]

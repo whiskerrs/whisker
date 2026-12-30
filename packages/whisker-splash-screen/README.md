@@ -8,7 +8,7 @@ build-time config, mirroring
 // whisker.rs
 use whisker_splash_screen::{WhiskerSplashScreen, ResizeMode};
 
-app.project_plugin::<WhiskerSplashScreen>(|c| {
+app.plugin::<WhiskerSplashScreen>(|c| {
     c.image("assets/splash.png")
         .resize_mode(ResizeMode::Contain)
         .background_color("#ffffff");

@@ -1,7 +1,7 @@
 use std::path::Path;
-use whisker_cng::{Config, Engine, ProjectEngine, android, ios};
+use whisker_cng::{Config, ProjectEngine, android, ios};
 use whisker_firebase_messaging::WhiskerFirebaseMessaging;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 fn config() -> Config {
     let mut config = Config::default();
@@ -13,8 +13,7 @@ fn config() -> Config {
 
 fn compose_ios(config: &Config) -> anyhow::Result<Box<AppleProject>> {
     let dir = std::env::temp_dir().join(format!("whisker-messaging-test-{}", std::process::id()));
-    let inputs = ios::inputs_from_with_engine(
-        &Engine::new(),
+    let inputs = ios::inputs_from(
         &self::config(),
         dir.join("whisker_modules"),
         dir,
@@ -58,7 +57,7 @@ fn ios_app_gets_push_entitlement_and_background_mode() {
 #[test]
 fn configuration_selects_the_environment_and_rejects_typos() {
     let mut config = config();
-    config.project_plugin::<WhiskerFirebaseMessaging>(|messaging| {
+    config.plugin::<WhiskerFirebaseMessaging>(|messaging| {
         messaging.aps_environment = "production".into();
         messaging.background_remote_notifications = false;
     });
@@ -71,7 +70,7 @@ fn configuration_selects_the_environment_and_rejects_typos() {
     assert!(!target.info_plist.contains_key("UIBackgroundModes"));
 
     let mut config = self::config();
-    config.project_plugin::<WhiskerFirebaseMessaging>(|messaging| {
+    config.plugin::<WhiskerFirebaseMessaging>(|messaging| {
         messaging.aps_environment = "prod".into();
     });
     assert!(compose_ios(&config).is_err());
@@ -80,8 +79,7 @@ fn configuration_selects_the_environment_and_rejects_typos() {
 #[test]
 fn android_project_is_unchanged() {
     let config = config();
-    let inputs = android::inputs_from_with_engine(
-        &Engine::new(),
+    let inputs = android::inputs_from(
         &config,
         "fixture".into(),
         "../..".into(),

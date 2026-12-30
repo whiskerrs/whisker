@@ -34,10 +34,9 @@ linux = { kind = "common" }
 # Plugin registration — Whisker builds the `whisker-splash-screen-plugin`
 # binary below and runs it during every gen-tree sync. It generates the
 # native splash from the `whisker.rs` builder. Opt in via
-# `app.project_plugin::<WhiskerSplashScreen>(|c| c.image(..))`.
+# `app.plugin::<WhiskerSplashScreen>(|c| c.image(..))`.
 [package.metadata.whisker.plugins.whisker-splash-screen]
 bin = "whisker-splash-screen-plugin"
-protocol = "project"
 
 [[bin]]
 name = "whisker-splash-screen-plugin"

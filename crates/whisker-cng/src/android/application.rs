@@ -166,10 +166,7 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
             source: GradleDependencySource::Maven("androidx.activity:activity:1.8.2".into()),
         }],
     };
-    for entry in &inputs.extra_gradle_plugins {
-        add_plugin(&mut app.build, entry);
-    }
-    app.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n{}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version)), render_extra_gradle_dependencies(&inputs.extra_gradle_dependencies)));
+    app.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version))));
     let mut project = AndroidProject {
         app,
         modules: BTreeMap::new(),
@@ -257,15 +254,6 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
             .files
             .insert(ProjectPath::new(path)?, ProjectFile::Generated { entry });
     }
-    for (path, entry) in &inputs.extra_files {
-        crate::render::validate_extra_file_path(path)?;
-        project.files.insert(
-            ProjectPath::new(path.to_string_lossy())?,
-            ProjectFile::Generated {
-                entry: entry.clone(),
-            },
-        );
-    }
     Ok(project)
 }
 
@@ -275,13 +263,6 @@ pub(super) fn plugin(id: &str, version: Option<&str>, apply: bool) -> GradlePlug
         version: version.map(Into::into),
         alias: None,
         apply,
-    }
-}
-pub(crate) fn add_plugin(build: &mut GradleBuildScript, entry: &str) {
-    if entry.contains('(') {
-        build.plugin_statements.push(entry.into());
-    } else if !build.plugins.iter().any(|p| p.id == entry) {
-        build.plugins.push(plugin(entry, None, true));
     }
 }
 pub(crate) fn element(name: &str, attrs: &[(&str, &str)], children: Vec<XmlElement>) -> XmlElement {
@@ -359,28 +340,15 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
             .children
             .push(XmlNode::Element(element("intent-filter", &[], children)));
     }
-    let mut app = element(
+    let app = element(
         "application",
         &[
             ("android:label", &i.app_name),
             ("android:usesCleartextTraffic", "false"),
-            (
-                "android:theme",
-                i.android_theme.as_deref().unwrap_or("@style/Theme.Whisker"),
-            ),
+            ("android:theme", "@style/Theme.Whisker"),
         ],
         vec![activity],
     );
-    for a in &i.extra_application_attributes {
-        app.attributes.insert(a.name.clone(), a.value.clone());
-    }
-    for m in &i.extra_meta_data {
-        app.children.push(XmlNode::Element(element(
-            "meta-data",
-            &[("android:name", &m.name), ("android:value", &m.value)],
-            vec![],
-        )));
-    }
     let mut root = element(
         "manifest",
         &[(
@@ -389,17 +357,6 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
         )],
         vec![],
     );
-    for permission in i
-        .extra_permissions
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        root.children.push(XmlNode::Element(element(
-            "uses-permission",
-            &[("android:name", permission)],
-            vec![],
-        )));
-    }
     root.children.push(XmlNode::Element(app));
     root
 }

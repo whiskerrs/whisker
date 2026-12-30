@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Config::project` edits the generated project from `whisker.rs`, without a plugin crate.
+
+### Changed
+
+- **Breaking:** `Config::plugin` takes every plugin. `Config::project_plugin` is removed, and `AppIcon` is in `whisker-cng`.
+
 ## [0.13.0](https://github.com/whiskerrs/whisker/compare/whisker-config-v0.12.0...whisker-config-v0.13.0) - 2026-09-03
 
 ### Fixed

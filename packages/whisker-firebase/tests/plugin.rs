@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
-use whisker_cng::{
-    CargoSelection, Config, Engine, ProjectDependencyGraph, ProjectEngine, android, ios,
-};
+use whisker_cng::{CargoSelection, Config, ProjectDependencyGraph, ProjectEngine, android, ios};
 use whisker_firebase::WhiskerFirebase;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 struct App(PathBuf);
 impl App {
@@ -33,8 +31,7 @@ impl App {
     }
     fn standard(&self, platform: &str) -> anyhow::Result<Project> {
         if platform == "android" {
-            android::inputs_from_with_engine(
-                &Engine::new(),
+            android::inputs_from(
                 &self.config(),
                 "fixture".into(),
                 "../..".into(),
@@ -45,8 +42,7 @@ impl App {
             )?
             .project()
         } else {
-            ios::inputs_from_with_engine(
-                &Engine::new(),
+            ios::inputs_from(
                 &self.config(),
                 self.0.join("whisker_modules"),
                 self.0.clone(),
@@ -64,7 +60,7 @@ impl App {
         config: &Config,
         services: &[&str],
     ) -> anyhow::Result<Project> {
-        let mut engine = ProjectEngine::with_builtins(&self.0);
+        let mut engine = ProjectEngine::new(&self.0);
         if services.contains(&"crashlytics") {
             engine.register(whisker_firebase_crashlytics::WhiskerFirebaseCrashlytics);
         }
@@ -287,7 +283,7 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
     )
     .unwrap();
     let mut config = app.config();
-    config.project_plugin::<WhiskerFirebase>(|firebase| {
+    config.plugin::<WhiskerFirebase>(|firebase| {
         firebase.ios_config = "config/Custom-Info.plist".into();
     });
     let mut ios = compose_auth_ios(&app, &config).unwrap();
@@ -324,7 +320,7 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
 fn auth_scheme_can_be_turned_off_and_needs_the_firebase_plist() {
     let app = App::new();
     let mut config = app.config();
-    config.project_plugin::<whisker_firebase_auth::WhiskerFirebaseAuth>(|auth| {
+    config.plugin::<whisker_firebase_auth::WhiskerFirebaseAuth>(|auth| {
         auth.phone_url_scheme = false;
     });
     assert!(url_schemes(&compose_auth_ios(&app, &config).unwrap()).is_empty());
@@ -354,7 +350,7 @@ fn configuration_in_a_symlinked_directory_is_rejected() {
     .unwrap();
     std::os::unix::fs::symlink(app.0.join("config"), app.0.join("linked")).unwrap();
     let mut config = app.config();
-    config.project_plugin::<WhiskerFirebase>(|firebase| {
+    config.plugin::<WhiskerFirebase>(|firebase| {
         firebase.ios_config = "linked/GoogleService-Info.plist".into();
     });
     let error = compose_auth_ios(&app, &config).unwrap_err();

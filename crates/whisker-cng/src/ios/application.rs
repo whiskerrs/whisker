@@ -14,78 +14,6 @@ pub(crate) fn settings(entries: &[(&str, &str)]) -> BTreeMap<String, AppleBuildS
         .map(|(k, v)| (k.to_string(), AppleBuildSetting::String(v.to_string())))
         .collect()
 }
-pub(super) fn legacy_value(value: &PlistValue) -> PropertyListValue {
-    match value {
-        PlistValue::String(v) => PropertyListValue::String(v.clone()),
-        PlistValue::Boolean(v) => PropertyListValue::Boolean(*v),
-        PlistValue::Integer(v) => PropertyListValue::Integer(*v),
-        PlistValue::Real(v) => PropertyListValue::Real(*v),
-        PlistValue::Array(v) => PropertyListValue::Array(v.iter().map(legacy_value).collect()),
-        PlistValue::Dict(v) => PropertyListValue::Dict(
-            v.iter()
-                .map(|(k, v)| (k.clone(), legacy_value(v)))
-                .collect(),
-        ),
-    }
-}
-pub(super) fn apply_ops(target: &mut AppleTarget, ops: &[PbxprojOp]) -> Result<()> {
-    for op in ops {
-        let path = |p: &Path| -> Result<ProjectPath> {
-            crate::render::validate_extra_file_path(p)?;
-            ProjectPath::new(p.to_str().context("non-UTF-8 plugin path")?)
-        };
-        match op {
-            PbxprojOp::AddSource { path: p } => {
-                let v = AppleSource {
-                    path: AppleBuildPath::Project(path(p)?),
-                    platform_filters: vec![],
-                    compiler_flags: vec![],
-                };
-                if !target.sources.contains(&v) {
-                    target.sources.push(v);
-                }
-            }
-            PbxprojOp::AddResource { path: p } => {
-                let v = AppleResource::Process { path: path(p)? };
-                if !target.resources.contains(&v) {
-                    target.resources.push(v);
-                }
-            }
-            PbxprojOp::AddResourceFolder { path: p } => {
-                let v = AppleResource::Copy {
-                    resource: Resource {
-                        source: path(p)?,
-                        destination: ProjectPath::new(
-                            p.file_name()
-                                .and_then(|v| v.to_str())
-                                .context("resource folder name")?,
-                        )?,
-                        kind: ResourceKind::Directory,
-                    },
-                };
-                if !target.resources.contains(&v) {
-                    target.resources.push(v);
-                }
-            }
-            PbxprojOp::LinkSystemFramework { name } => {
-                let v = AppleDependency::SystemFramework {
-                    name: name.clone(),
-                    weak: false,
-                    platform_filters: vec![],
-                };
-                if !target.dependencies.contains(&v) {
-                    target.dependencies.push(v);
-                }
-            }
-            PbxprojOp::SetBuildSetting { key, value } => {
-                target
-                    .build_settings
-                    .insert(key.clone(), AppleBuildSetting::String(value.clone()));
-            }
-        }
-    }
-    Ok(())
-}
 pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
     crate::background::AppBackground::parse(&inputs.background)?;
     let vars = template_vars(inputs);
@@ -140,15 +68,10 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
             .into(),
         ),
     );
-    info.extend(
-        inputs
-            .extra_info_plist
-            .iter()
-            .filter(|(k, _)| {
-                k.as_str() != "UILaunchScreen" && k.as_str() != "UILaunchStoryboardName"
-            })
-            .map(|(k, v)| (k.clone(), legacy_value(v))),
-    );
+    info.extend(crate::application::orientation_plist(
+        &inputs.orientations,
+        &inputs.devices,
+    ));
     let output = AppleBuildPath::Expression {
         expression: "$(BUILT_PRODUCTS_DIR)/Frameworks/WhiskerDriver.framework".into(),
     };
@@ -163,7 +86,7 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
                 .replace('`', "\\`"),
         );
     }
-    let mut target = AppleTarget {
+    let target = AppleTarget {
         product_name: inputs.scheme.clone(),
         product_type: Some("com.apple.product-type.application".into()),
         info_plist: info,
@@ -194,7 +117,10 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
             ("PRODUCT_BUNDLE_IDENTIFIER", &inputs.bundle_id),
             ("PRODUCT_NAME", "$(TARGET_NAME)"),
             ("SDKROOT", "iphoneos"),
-            ("TARGETED_DEVICE_FAMILY", "1,2"),
+            (
+                "TARGETED_DEVICE_FAMILY",
+                &crate::application::device_family(&inputs.devices),
+            ),
         ]),
         dependencies: vec![
             AppleDependency::SwiftProduct {
@@ -232,7 +158,6 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
         }],
         ..Default::default()
     };
-    apply_ops(&mut target, &inputs.pbxproj_ops)?;
     let mut apple = AppleProject {
         app: target,
         build_settings: settings(&[
@@ -338,15 +263,6 @@ pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
         crate::modules::ModulePlatform::Ios,
     )? {
         apple.files.insert(path, ProjectFile::Generated { entry });
-    }
-    for (path, entry) in &inputs.extra_files {
-        crate::render::validate_extra_file_path(path)?;
-        apple.files.insert(
-            ProjectPath::new(path.to_str().context("non-UTF-8 plugin path")?)?,
-            ProjectFile::Generated {
-                entry: entry.clone(),
-            },
-        );
     }
     Ok(apple)
 }

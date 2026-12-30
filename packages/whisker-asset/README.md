@@ -5,7 +5,7 @@ Bundle assets from an app crate and resolve their runtime paths on Android, iOS,
 ```rust,ignore
 // whisker.rs
 whisker_cng::run(|app| {
-    app.project_plugin::<whisker_asset::WhiskerAsset>(|assets| {
+    app.plugin::<whisker_asset::WhiskerAsset>(|assets| {
         assets.dir("assets");
         assets.file("branding/logo.png");
     });
@@ -27,7 +27,7 @@ In application code, `asset!("photos/cover.jpg")` checks for a file beneath the 
 
 On Web, the plugin emits `whisker-asset-base` metadata using the project's deployment prefix. The resolver reads it independently of the current route and percent-encodes asset path segments, including spaces, Unicode, `#`, and `%`. Without the metadata, `resolve` returns the normalized relative path. Web Workers have no document, so resolve paths on the page and pass them to the worker. Serving the distribution beneath the configured prefix remains the hosting environment's responsibility.
 
-The plugin uses `protocol = "project"`. Migrate previous `app.plugin::<WhiskerAsset>` calls to `app.project_plugin::<WhiskerAsset>`; the `dir` and `file` options are unchanged. It adds `AppFile` declarations and the platform's resource metadata to the project. An asset replaces a file that an earlier plugin placed at the same path. The renderer handles copying, file modes, and fingerprints.
+The plugin adds `AppFile` declarations and the platform's resource metadata to the project. An asset replaces a file that an earlier plugin placed at the same path. The renderer handles copying, file modes, and fingerprints.
 
 Web assets cannot claim outputs owned by the host, such as `index.html`, `whisker_app.js`, `whisker_app_bg.wasm`, or `snippets/`. Asset files are public distribution contents; only declare files intended for inclusion in the application.
 

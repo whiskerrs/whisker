@@ -18,7 +18,6 @@ crate-type = ["rlib"]
 
 [package.metadata.whisker.plugins.whisker-firebase-messaging]
 bin = "whisker-firebase-messaging-plugin"
-protocol = "project"
 
 [[bin]]
 name = "whisker-firebase-messaging-plugin"

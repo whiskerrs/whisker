@@ -34,20 +34,11 @@ macos = { kind = "common" }
 windows = { kind = "common" }
 linux = { kind = "common" }
 
-# Plugin registration — Whisker walks the consuming app's dep
-# tree, picks this entry up, builds the `whisker-audio-plugin`
-# binary below, and runs it as part of every `whisker build` /
-# `whisker run` gen-tree sync. The user opts into actual
-# behaviour by calling `app.plugin::<WhiskerAudio>(|c| …)` in
-# their `whisker.rs`; with no opt-in the plugin runs with
-# `Config::default()` and contributes nothing.
+# Generation runs this plugin in every app that depends on this crate. Without options it
+# adds nothing.
 [package.metadata.whisker.plugins.whisker-audio]
 bin = "whisker-audio-plugin"
 
-# Subprocess binary entry point Whisker spawns. Reads a
-# `PluginRequest` JSON from stdin, mutates the IR via
-# `WhiskerAudio::apply`, writes a `PluginResponse` JSON to
-# stdout.
 [[bin]]
 name = "whisker-audio-plugin"
 path = "bin/whisker_audio_plugin.rs"
@@ -83,4 +74,5 @@ default = ["runtime"]
 runtime = ["dep:whisker"]
 
 [dev-dependencies]
+serde_json = { workspace = true }
 whisker = { path = "../../crates/whisker", features = ["test-util"] }

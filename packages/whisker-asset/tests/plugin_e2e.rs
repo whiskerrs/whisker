@@ -1,8 +1,8 @@
 //! Exercise the same application → asset plugin → renderer path as CNG.
 use std::path::{Path, PathBuf};
 use whisker_asset::{WhiskerAsset, WhiskerAssetConfig};
-use whisker_cng::{Config, Engine, ProjectEngine, android, ios, web};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_cng::{Config, ProjectEngine, android, ios, web};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 struct App(PathBuf);
 impl App {
@@ -24,7 +24,7 @@ impl App {
     fn config(&self) -> Config {
         let mut cfg = Config::default();
         cfg.name("AssetDemo").bundle_id("rs.whisker.assetdemo");
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir("assets").file("branding/logo.bin");
         });
         cfg.web(|w| {
@@ -38,8 +38,7 @@ impl App {
             ..self.config()
         };
         let project = match platform {
-            "android" => android::inputs_from_with_engine(
-                &Engine::new(),
+            "android" => android::inputs_from(
                 &inputs_cfg,
                 "asset_demo".into(),
                 "../..".into(),
@@ -49,8 +48,7 @@ impl App {
                 "https://example.invalid/maven".into(),
             )?
             .project()?,
-            "ios" => ios::inputs_from_with_engine(
-                &Engine::new(),
+            "ios" => ios::inputs_from(
                 &inputs_cfg,
                 self.0.join("gen/ios/whisker_modules"),
                 self.0.clone(),
@@ -80,7 +78,7 @@ impl App {
             )?
             .project()?,
         };
-        let mut engine = ProjectEngine::with_builtins(&self.0);
+        let mut engine = ProjectEngine::new(&self.0);
         engine.register(WhiskerAsset);
         Ok(engine.compose(cfg, project)?.project)
     }
@@ -225,7 +223,7 @@ fn bad_inputs_and_output_collisions_fail_without_overwriting_a_project() {
         ("assets", "assets/settings.json", "collide"),
     ] {
         let mut cfg = app.config();
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir(dir).file(file);
         });
         let err = app.compose("web", &cfg).unwrap_err();
@@ -299,7 +297,7 @@ fn symlink_roots_children_and_ancestors_are_rejected() {
     symlink(app.0.join("assets"), app.0.join("linked")).unwrap();
     for name in ["linked", "linked/photos"] {
         let mut cfg = app.config();
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir(name);
         });
         assert!(format!("{:#}", app.compose("web", &cfg).unwrap_err()).contains("symlink"));
