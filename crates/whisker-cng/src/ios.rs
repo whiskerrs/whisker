@@ -12,13 +12,12 @@ use whisker_config::{Config, IosDevice, Orientation};
 use whisker_plugin::FileEntry;
 
 use crate::fingerprint;
-use crate::modules::ResolvedModule;
 use crate::render::{escape_xml, render};
 
 pub mod application;
 mod project_render;
 pub use project_render::{IosProjectInputs, render_project, sync_project};
-pub(crate) use project_render::{render_apple, sync_files};
+pub(crate) use project_render::{links, render_apple, sync_files};
 const XCWORKSPACEDATA: &str =
     include_str!("templates/ios/Project.xcodeproj/project.xcworkspace/contents.xcworkspacedata");
 const APP_DELEGATE_SWIFT: &str = include_str!("templates/ios/Sources/AppDelegate.swift");
@@ -41,8 +40,6 @@ pub struct IosInputs {
     pub scheme: String,
     pub bundle_id: String,
     pub deployment_target: String,
-    /// Where the Swift package of the modules is.
-    pub whisker_modules_path: PathBuf,
     /// Absolute path to the cargo workspace root holding the user app
     /// crate's `[workspace]` `Cargo.toml`. Embedded into the pbxproj's
     /// Run Script Build Phase as `--workspace=...` so Xcode-driven
@@ -51,15 +48,6 @@ pub struct IosInputs {
     /// Cargo package name (the user app crate) — the Rust side of
     /// `whisker build-ios --package=...`.
     pub user_package: String,
-    /// Cargo-resolved Whisker modules materialized into the SwiftPM
-    /// aggregator as part of this CNG transaction.
-    #[serde(default)]
-    pub modules: Vec<ResolvedModule>,
-    /// Local Swift package root for the Host SDK, named `whisker`. `None`
-    /// resolves the released package unless `workspace_root` is a Whisker
-    /// source checkout.
-    #[serde(default)]
-    pub host_sdk: Option<PathBuf>,
     /// Supported orientations; empty means every one.
     pub orientations: Vec<Orientation>,
     /// Supported devices; empty means every one.
@@ -67,26 +55,6 @@ pub struct IosInputs {
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
     pub cargo_selection: crate::CargoSelection,
-}
-
-/// Render the iOS project into `out_dir`. Returns whether files were
-/// rewritten. See [`crate::android::sync`] for the fast-path / drift
-/// rationale — same approach.
-pub fn sync(out_dir: &Path, inputs: &IosInputs) -> Result<bool> {
-    sync_project(
-        out_dir,
-        &IosProjectInputs {
-            project: application::declarations(inputs)?,
-            links: crate::ios_modules::module_links(
-                &inputs.modules,
-                crate::modules::ModulePlatform::Ios,
-            )?,
-            project_name: inputs.scheme.clone(),
-            app_crate_dir: None,
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
 }
 
 pub(crate) fn template_vars(inputs: &IosInputs) -> HashMap<&'static str, String> {
@@ -103,10 +71,6 @@ pub(crate) fn template_vars(inputs: &IosInputs) -> HashMap<&'static str, String>
     v.insert("ios_scheme", inputs.scheme.clone());
     v.insert("ios_bundle_id", inputs.bundle_id.clone());
     v.insert("ios_deployment_target", inputs.deployment_target.clone());
-    v.insert(
-        "whisker_modules_ios_path",
-        inputs.whisker_modules_path.display().to_string(),
-    );
     v.insert(
         "whisker_workspace_root",
         inputs.workspace_root.display().to_string(),
@@ -222,7 +186,6 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// `bundle_id` defaults to the top-level `app.bundle_id`.
 pub fn inputs_from(
     app_config: &Config,
-    whisker_modules_path: PathBuf,
     workspace_root: PathBuf,
     user_package: String,
 ) -> Result<IosInputs> {
@@ -246,11 +209,8 @@ pub fn inputs_from(
         scheme,
         bundle_id,
         deployment_target,
-        whisker_modules_path,
         workspace_root,
         user_package,
-        modules: Vec::new(),
-        host_sdk: None,
         orientations,
         devices,
         // Bump on any template or renderer change: it feeds the sync
@@ -265,6 +225,7 @@ pub fn inputs_from(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use whisker_plugin::project::Project;
 
     fn unique_tempdir() -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -284,16 +245,28 @@ mod tests {
             scheme: "HelloWorld".into(),
             bundle_id: "rs.whisker.examples.helloWorld".into(),
             deployment_target: "13.0".into(),
-            whisker_modules_path: PathBuf::from("/abs/gen/ios/whisker_modules"),
             workspace_root: PathBuf::from("/abs/workspace"),
             user_package: "hello-world".into(),
-            modules: Vec::new(),
-            host_sdk: None,
             orientations: Vec::new(),
             devices: Vec::new(),
             template_version: 40,
             cargo_selection: crate::CargoSelection::default(),
         }
+    }
+
+    fn sync(out: &Path, inputs: &IosInputs) -> Result<bool> {
+        let Project::Ios(project) = inputs.project()? else {
+            unreachable!()
+        };
+        let inputs = IosProjectInputs {
+            project: *project,
+            packages: Default::default(),
+            project_name: inputs.scheme.clone(),
+            app_crate_dir: None,
+            cargo_selection: inputs.cargo_selection.clone(),
+            template_version: inputs.template_version,
+        };
+        sync_project(out, &inputs)
     }
 
     #[test]
@@ -381,8 +354,6 @@ mod tests {
         assert!(!pbxproj.contains("XCRemoteSwiftPackageReference"));
         assert!(!pbxproj.contains("WhiskerRuntime"));
         assert!(!pbxproj.contains("Lynx"));
-        assert!(pbxproj.contains("XCLocalSwiftPackageReference \"whisker_modules\""));
-        assert!(pbxproj.contains("WhiskerModules in Frameworks"));
         assert!(pbxproj.contains("WhiskerDriver.framework in Embed Frameworks"));
         assert!(pbxproj.contains("Whisker Build Rust App"));
         assert!(pbxproj.contains("WHISKER_CLI=\\\"${WHISKER_CLI:-whisker}\\\""));
@@ -434,7 +405,7 @@ mod tests {
             name: Some("X".into()),
             ..Config::default()
         };
-        let err = inputs_from(&cfg, PathBuf::new(), PathBuf::new(), String::new()).unwrap_err();
+        let err = inputs_from(&cfg, PathBuf::new(), String::new()).unwrap_err();
         assert!(err.to_string().contains("bundle_id"), "got: {err:#}");
     }
 }

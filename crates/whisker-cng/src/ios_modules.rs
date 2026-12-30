@@ -6,11 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use whisker_plugin::FileEntry;
-use whisker_plugin::project::ProjectPath;
+use whisker_plugin::project::*;
 
 use crate::modules::{ModulePlatform, NativeManifestKind, ResolvedModule};
 
@@ -18,6 +18,37 @@ use crate::modules::{ModulePlatform, NativeManifestKind, ResolvedModule};
 pub const WHISKER_IOS_SPM_URL: &str = "https://github.com/whiskerrs/whisker.git";
 /// Exact Swift package version used by generated consumer projects.
 pub const WHISKER_IOS_SPM_VERSION: &str = "0.1.26";
+
+/// Adds the package of the modules and makes the app depend on it.
+pub(crate) fn link(
+    apple: &mut AppleProject,
+    modules: &[ResolvedModule],
+    whisker_source: &Path,
+    platform: ModulePlatform,
+) -> Result<()> {
+    let id = "whisker_modules";
+    let path = ProjectPath::new(id)?;
+    let package = SwiftPackage::Local { path };
+    apple.swift_packages.insert(id.into(), package);
+    apple.app.dependencies.insert(
+        0,
+        AppleDependency::SwiftProduct {
+            package: id.into(),
+            product: "WhiskerModules".into(),
+            weak: false,
+            platform_filters: vec![],
+        },
+    );
+    for (path, entry) in module_files(modules, whisker_source, platform)? {
+        apple.files.insert(path, ProjectFile::Generated { entry });
+    }
+    for (path, source) in module_links(modules, platform)? {
+        apple
+            .files
+            .insert(path, ProjectFile::PackageLink { source });
+    }
+    Ok(())
+}
 
 /// The `whisker_modules/` SwiftPM package, which is the only one the Xcode
 /// project references:
@@ -111,10 +142,10 @@ fn target_sources(target: &str) -> String {
 }
 
 /// Links that make the folder of a module look like the author's package.
-pub(crate) fn module_links(
+fn module_links(
     modules: &[ResolvedModule],
     platform: ModulePlatform,
-) -> Result<BTreeMap<ProjectPath, PathBuf>> {
+) -> Result<BTreeMap<ProjectPath, PackagePath>> {
     let mut links = BTreeMap::new();
     for module in modules {
         let Some(manifest) = module
@@ -132,7 +163,7 @@ pub(crate) fn module_links(
         let mut link = linked_package(&module.package);
         // Real folders lead down to the target. Everything beside them is a link.
         for next in Path::new(&sources).iter().map(Some).chain([None]) {
-            link_entries(&mut links, &source, &link, next)
+            link_entries(&mut links, module, &source, &link, next)
                 .with_context(|| format!("link the Swift files of `{}`", module.package))?;
             if let Some(next) = next {
                 source.push(next);
@@ -144,7 +175,8 @@ pub(crate) fn module_links(
 }
 
 fn link_entries(
-    links: &mut BTreeMap<ProjectPath, PathBuf>,
+    links: &mut BTreeMap<ProjectPath, PackagePath>,
+    module: &ResolvedModule,
     source: &Path,
     link: &str,
     except: Option<&OsStr>,
@@ -161,7 +193,8 @@ fn link_entries(
         if name.starts_with('.') {
             continue;
         }
-        links.insert(ProjectPath::new(format!("{link}/{name}"))?, entry.path());
+        let link = ProjectPath::new(format!("{link}/{name}"))?;
+        links.insert(link, module.package_path(&entry.path())?);
     }
     Ok(())
 }

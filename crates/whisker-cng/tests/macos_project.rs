@@ -38,7 +38,7 @@ fn base() -> MacosProjectInputs {
     };
     MacosProjectInputs {
         project: *project,
-        links: Default::default(),
+        packages: Default::default(),
         project_name: "Mac Test".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
@@ -140,8 +140,6 @@ fn application_links_and_embeds_the_rust_driver() {
     assert!(pbx.contains("libWhiskerDriver.dylib in Frameworks"));
     assert!(pbx.contains("libWhiskerDriver.dylib in Embed Frameworks"));
     assert!(pbx.contains("build-ios") && pbx.contains("$PLATFORM_NAME"));
-    let package = std::fs::read_to_string(root.0.join("whisker_modules/Package.swift")).unwrap();
-    assert!(package.contains("platforms: [.macOS(.v14)]"));
     let delegate = std::fs::read_to_string(root.0.join("Sources/AppDelegate.swift")).unwrap();
     assert!(delegate.contains("window.title = \"Mac Test\""));
 }
@@ -185,13 +183,7 @@ fn file_changes_invalidate_cache_and_missing_inputs_preserve_prior_output() {
 }
 #[test]
 fn case_collisions_are_rejected_before_staging() {
-    for name in [
-        "resources",
-        "Resources",
-        "a",
-        "sources/AppDelegate.swift",
-        "WHISKER_MODULES/Package.swift",
-    ] {
+    for name in ["resources", "Resources", "a", "sources/AppDelegate.swift"] {
         let mut input = base();
         input.project.files.insert(
             path(name),

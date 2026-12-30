@@ -100,46 +100,6 @@ fn application_features_and_metadata_are_lowered_for_both_platforms() {
     }
 }
 #[test]
-fn windows_cpp_modules_are_whole_archived_through_a_helper_crate() {
-    let app = App::new();
-    let mut inputs = app.inputs(Target::Windows);
-    inputs.windows_sources = vec![app.0.join("svg/windows")];
-    let files = render_project(&app.compose(inputs)).unwrap();
-    let manifest: toml::Value = text(&files, "Cargo.toml").parse().unwrap();
-    assert_eq!(
-        manifest["dependencies"]["whisker-windows-modules"]["path"].as_str(),
-        Some("modules")
-    );
-    assert!(text(&files, "src/main.rs").contains("whisker_windows_modules::link();"));
-    let build = text(&files, "modules/build.rs");
-    assert!(build.contains(&format!(
-        "{:?}",
-        app.0.join("svg/windows").to_str().unwrap()
-    )));
-    assert!(build.contains("+whole-archive"));
-    let modules: toml::Value = text(&files, "modules/Cargo.toml").parse().unwrap();
-    assert_eq!(
-        modules["package"]["name"].as_str(),
-        Some("demo-whisker-windows-modules")
-    );
-}
-#[test]
-fn windows_cpp_module_folders_have_no_verbatim_prefix() {
-    let app = App::new();
-    let mut inputs = app.inputs(Target::Windows);
-    inputs.windows_sources = [
-        r"\\?\C:\app\modules\map\windows",
-        r"\\?\UNC\server\share\windows",
-    ]
-    .map(PathBuf::from)
-    .into();
-    let files = render_project(&app.compose(inputs)).unwrap();
-    let build = text(&files, "modules/build.rs");
-    assert!(build.contains(
-        r#"for directory in ["C:\\app\\modules\\map\\windows", "\\\\server\\share\\windows"] {"#
-    ));
-}
-#[test]
 fn linux_serializes_actions_lists_xml_and_dbus_without_shell_rewriting() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);

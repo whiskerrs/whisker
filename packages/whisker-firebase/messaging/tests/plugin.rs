@@ -13,12 +13,7 @@ fn config() -> Config {
 
 fn compose_ios(config: &Config) -> anyhow::Result<Box<AppleProject>> {
     let dir = std::env::temp_dir().join(format!("whisker-messaging-test-{}", std::process::id()));
-    let inputs = ios::inputs_from(
-        &self::config(),
-        dir.join("whisker_modules"),
-        dir,
-        "fixture".into(),
-    )?;
+    let inputs = ios::inputs_from(&self::config(), dir, "fixture".into())?;
     let mut engine = ProjectEngine::new(".");
     engine.register(WhiskerFirebaseMessaging);
     match engine.compose(config, inputs.project()?)?.project {
