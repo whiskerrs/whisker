@@ -58,7 +58,6 @@
 // from downstream crates.
 extern crate self as whisker;
 
-pub use whisker_config as config;
 pub use whisker_config::store;
 /// The inside of Whisker, for its Hosts and macros. It can change in any release.
 #[doc(hidden)]

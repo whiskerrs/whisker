@@ -25,32 +25,42 @@ use std::rc::Rc;
 use slotmap::{SlotMap, new_key_type};
 
 new_key_type! {
-    /// Identifier for an [`Owner`] slot in the runtime's owner map.
-    /// Generational — disposing an owner invalidates outstanding
-    /// `Owner`s pointing at the same slot index.
-    pub struct Owner;
+    struct OwnerKey;
 
     /// Identifier for a [`ReactiveNode`] slot. Generational like
     /// [`Owner`].
     pub struct NodeId;
 }
 
-/// Kind discriminator for [`ReactiveNode`]. Carried separately from
-/// [`NodeData`] so dependency-graph walks can branch on kind without
-/// matching the data variant (the variants carry mutable state that we
-/// generally don't want to touch during graph walks).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeKind {
-    /// Mutable reactive value. Subscribers re-run when it changes.
-    Signal,
-    /// Side-effecting reactive computation. Has no return value
-    /// observable to other nodes; runs once on registration and again
-    /// whenever a tracked source changes.
-    Effect,
-    /// Derived value. Like an effect, but caches its return so
-    /// downstream readers can observe it through the same dependency
-    /// mechanism as a signal.
-    Computed,
+/// Handle to a scope of the reactive tree. Disposing the scope
+/// invalidates every copy of its handle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Owner(OwnerKey);
+
+/// The scopes, by their [`Owner`].
+#[derive(Default)]
+pub struct Owners(SlotMap<OwnerKey, Scope>);
+
+impl Owners {
+    pub fn insert(&mut self, scope: Scope) -> Owner {
+        Owner(self.0.insert(scope))
+    }
+
+    pub fn get(&self, owner: Owner) -> Option<&Scope> {
+        self.0.get(owner.0)
+    }
+
+    pub fn get_mut(&mut self, owner: Owner) -> Option<&mut Scope> {
+        self.0.get_mut(owner.0)
+    }
+
+    pub fn remove(&mut self, owner: Owner) -> Option<Scope> {
+        self.0.remove(owner.0)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (Owner, &Scope)> {
+        self.0.iter().map(|(key, scope)| (Owner(key), scope))
+    }
 }
 
 /// The mutable payload of a [`ReactiveNode`]. Signals carry a value,
@@ -74,14 +84,6 @@ pub enum NodeData {
 }
 
 impl NodeData {
-    pub fn kind(&self) -> NodeKind {
-        match self {
-            NodeData::Signal { .. } => NodeKind::Signal,
-            NodeData::Effect { .. } => NodeKind::Effect,
-            NodeData::Computed { .. } => NodeKind::Computed,
-        }
-    }
-
     /// Borrow the stored value if this node carries one. `None` for
     /// pure effects (which have no observable value).
     pub fn value(&self) -> Option<&Rc<RefCell<dyn Any>>> {
@@ -116,12 +118,6 @@ pub struct ReactiveNode {
     pub arc_sources: Vec<Rc<dyn ArcSubscription>>,
 }
 
-impl ReactiveNode {
-    pub fn kind(&self) -> NodeKind {
-        self.data.kind()
-    }
-}
-
 /// Cleanup interface that Arc-backed signals expose so the scheduler
 /// and owner-disposal code can detach a node from a signal's subscriber
 /// list without knowing the signal's concrete type.
@@ -145,8 +141,8 @@ pub trait ArcSubscription {
 /// the child scopes (so disposal cascades).
 ///
 /// The public-facing API surface is the [`Owner`]
-/// handle (a `Copy` slotmap key); `Scope` is the data record that
-/// handle dereferences to via the runtime's `owners` slotmap. Users
+/// handle; `Scope` is the data record that
+/// handle dereferences to via the runtime's `owners`. Users
 /// (and even framework extension authors) never name `Scope`
 /// directly.
 ///
@@ -235,7 +231,7 @@ pub struct ReactiveRuntime {
     pub(crate) execution_depth: usize,
     pub(crate) disposing: Vec<Owner>,
     pub(crate) shutting_down: bool,
-    pub owners: SlotMap<Owner, Scope>,
+    pub owners: Owners,
     pub nodes: SlotMap<NodeId, ReactiveNode>,
     /// Owner stack: the topmost is the "current" owner — new signals,
     /// effects, computed values, and lifecycle hooks register against it. Push
@@ -296,7 +292,7 @@ impl ReactiveRuntime {
             execution_depth: 0,
             disposing: Vec::new(),
             shutting_down: false,
-            owners: SlotMap::with_key(),
+            owners: Owners::default(),
             nodes: SlotMap::with_key(),
             owner_stack: Vec::new(),
             current_tracker: None,

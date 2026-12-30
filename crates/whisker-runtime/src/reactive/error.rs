@@ -126,9 +126,9 @@ pub fn reset_on_hot_patch(reset: impl Fn() + 'static) {
 pub fn reset_for_hot_patch() {
     let resets: Vec<Rc<dyn Fn()>> = with_runtime(|rt| {
         rt.owners
-            .values()
-            .filter(|scope| !scope.closing)
-            .filter_map(|scope| scope.hot_patch_reset.clone())
+            .iter()
+            .filter(|(_, scope)| !scope.closing)
+            .filter_map(|(_, scope)| scope.hot_patch_reset.clone())
             .collect()
     });
     for reset in resets {

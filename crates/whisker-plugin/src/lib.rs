@@ -44,6 +44,7 @@
 mod file_entry;
 mod plugin;
 pub mod project;
+#[doc(hidden)]
 pub mod protocol;
 
 pub use file_entry::FileEntry;
