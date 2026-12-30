@@ -7,9 +7,7 @@ mod listener;
 mod project;
 mod timestamp;
 
-use std::collections::BTreeMap;
 use whisker::ModuleError;
-use whisker::platform_module::WhiskerValue;
 
 pub use error::{FirebaseError, Result};
 pub use listener::ListenerRegistration;
@@ -17,14 +15,12 @@ pub use timestamp::Timestamp;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::listener::{
-        Listeners, listen, listen_event, registration, signal_from_listener,
-    };
+    pub use crate::describe;
+    pub use crate::listener::{Callback, listen, signal_from_listener};
     pub use crate::project::{
         IOS_CONFIG, android_app, ios_app_target, read_app_file, set_collection_default,
     };
     pub use crate::timestamp::TIMESTAMP_NAME;
-    pub use crate::{describe, string_field, unwrap_response};
 }
 
 const SERVICE: &str = "app";
@@ -105,45 +101,6 @@ impl FirebaseApp {
             project_id: info.project_id,
             storage_bucket: info.storage_bucket.filter(|bucket| !bucket.is_empty()),
         })
-    }
-}
-
-#[doc(hidden)]
-pub fn string_field(
-    service: &'static str,
-    fields: &BTreeMap<String, WhiskerValue>,
-    key: &str,
-) -> Result<String> {
-    match fields.get(key) {
-        Some(WhiskerValue::String(value)) => Ok(value.clone()),
-        _ => Err(FirebaseError::invalid_response(
-            service,
-            format!("missing {key}"),
-        )),
-    }
-}
-
-/// Decode the shared native result envelope `{value}` / `{error: {code, message}}`.
-#[doc(hidden)]
-pub fn unwrap_response(service: &'static str, value: WhiskerValue) -> Result<WhiskerValue> {
-    match value {
-        WhiskerValue::Error(message) => Err(FirebaseError::new(service, "bridge-error", message)),
-        WhiskerValue::Map(mut fields) => {
-            if let Some(WhiskerValue::Map(error)) = fields.remove("error") {
-                return Err(FirebaseError::new(
-                    service,
-                    string_field(service, &error, "code")?,
-                    string_field(service, &error, "message")?,
-                ));
-            }
-            fields
-                .remove("value")
-                .ok_or_else(|| FirebaseError::invalid_response(service, "missing result value"))
-        }
-        _ => Err(FirebaseError::invalid_response(
-            service,
-            "expected result envelope",
-        )),
     }
 }
 

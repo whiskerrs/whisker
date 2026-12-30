@@ -465,7 +465,7 @@ async fn firestore_smoke(step: &dyn Fn(&str), live: &Live) -> SmokeResult {
 
 #[cfg(feature = "auth")]
 async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
-    use whisker_firebase::auth::{Auth, AuthCredential, ProfileUpdate};
+    use whisker_firebase::auth::{Auth, AuthCredential, PhoneVerification, ProfileUpdate};
 
     let auth = Auth::instance()?;
     auth.use_emulator(HOST, 9099)?;
@@ -574,13 +574,113 @@ async fn auth_smoke(step: &dyn Fn(&str)) -> SmokeResult {
     )?;
     ensure(taken.code == "email-already-in-use", "duplicate account")?;
 
+    step("auth account changes");
+    let current = AuthCredential::email(&email, "password123");
+    let confirmed = again.user.reauthenticate_with_credential(&current).await?;
+    ensure(confirmed.user.uid == user.uid, "reauthentication")?;
+    again.user.update_password("password456").await?;
+    let old = again.user.reauthenticate_with_credential(&current).await;
+    failure(old, "old password")?;
+    again.user.send_email_verification().await?;
+    let moved = format!("moved-{email}");
+    again.user.verify_before_update_email(&moved).await?;
+    auth.send_password_reset_email(&email).await?;
+    let cleared = ProfileUpdate::new().display_name(None);
+    let cleared = again.user.update_profile(&cleared).await?;
+    ensure(cleared.display_name.is_none(), "cleared display name")?;
+
+    step("auth phone number");
+    auth.set_app_verification_disabled_for_testing(true)?;
+    let phone = &format!("+1650{:07}", millis % 10_000_000);
+    let PhoneVerification::CodeSent {
+        verification_id,
+        resend,
+    } = auth.verify_phone_number(phone).await?
+    else {
+        return Err("the Auth emulator sends a code".into());
+    };
+    let first = AuthCredential::phone(&verification_id, &sms_code(&verification_id)?);
+    let verified = again.user.link_with_credential(&first).await?;
+    ensure(
+        verified.user.phone_number.as_ref() == Some(phone),
+        "linked phone number",
+    )?;
+    let PhoneVerification::CodeSent {
+        verification_id, ..
+    } = auth.resend_phone_code(phone, &resend).await?
+    else {
+        return Err("the Auth emulator sends another code".into());
+    };
+    let wrong = failure(
+        auth.sign_in_with_credential(&AuthCredential::phone(&verification_id, "000000"))
+            .await,
+        "wrong code",
+    )?;
+    ensure(wrong.code == "invalid-verification-code", "wrong code")?;
+    let second = AuthCredential::phone(&verification_id, &sms_code(&verification_id)?);
+    let by_phone = auth.sign_in_with_credential(&second).await?;
+    ensure(by_phone.user.uid == user.uid, "phone sign-in")?;
+
     step("auth delete");
     again.user.delete().await?;
     notify.until(|| states.borrow().last() == Some(&None)).await;
     let stale = failure(again.user.reload().await, "stale user")?;
     ensure(stale.code == "no-current-user", "stale user")?;
+
+    step("auth provider tokens");
+    // The Auth emulator takes the claims themselves as a token.
+    let claims = |provider: &str| {
+        format!(
+            r#"{{"sub":"{PLATFORM}-{millis}","email":"{provider}-{email}","email_verified":true}}"#
+        )
+    };
+    for credential in [
+        AuthCredential::google(&claims("google"), Some("access")),
+        AuthCredential::apple(&claims("apple"), Some("nonce")),
+        AuthCredential::oauth("microsoft.com", Some(&claims("microsoft")), None),
+    ] {
+        let signed_in = auth.sign_in_with_credential(&credential).await?;
+        let provider = signed_in.additional_user_info.and_then(|i| i.provider_id);
+        ensure(
+            provider.as_deref() == Some(credential.provider_id()),
+            "provider",
+        )?;
+        signed_in.user.delete().await?;
+    }
+    let uid = format!("custom-{PLATFORM}-{millis}");
+    let custom = auth
+        .sign_in_with_custom_token(&format!(r#"{{"uid":"{uid}"}}"#))
+        .await?;
+    ensure(custom.user.uid == uid, "custom token")?;
+    let other = failure(user.reload().await, "another user")?;
+    ensure(other.code == "user-mismatch", "another user")?;
+    custom.user.delete().await?;
     registration.remove();
     Ok(())
+}
+
+/// The Auth emulator sends no SMS and lists its codes instead.
+#[cfg(feature = "auth")]
+fn sms_code(verification_id: &str) -> SmokeResult<String> {
+    use std::io::{Read, Write};
+
+    let mut emulator = std::net::TcpStream::connect((HOST, 9099))?;
+    let path = "/emulator/v1/projects/demo-whisker-firebase/verificationCodes";
+    write!(
+        emulator,
+        "GET {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut answer = String::new();
+    emulator.read_to_string(&mut answer)?;
+    let field = |text: &str, name: &str| {
+        let value = text.split_once(&format!("\"{name}\""))?.1;
+        value.split('"').nth(1).map(str::to_owned)
+    };
+    answer
+        .split('{')
+        .find(|entry| field(entry, "sessionInfo").as_deref() == Some(verification_id))
+        .and_then(|entry| field(entry, "code"))
+        .ok_or_else(|| "the Auth emulator has no code".into())
 }
 
 #[cfg(feature = "storage")]

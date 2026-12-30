@@ -4,9 +4,8 @@ use crate::{
     PermissionOptions, RemoteMessage, Result, SERVICE,
 };
 use std::collections::BTreeMap;
-use std::rc::Rc;
-use whisker::{ModuleError, Owner, RwSignal, Shared};
-use whisker_firebase_core::__private::{describe, registration};
+use whisker::{ModuleError, RwSignal};
+use whisker_firebase_core::__private::{Callback, describe, listen};
 
 type HostResult<T> = std::result::Result<T, NativeError>;
 
@@ -49,7 +48,7 @@ trait MessageListenerSpec {
 #[whisker::handlers]
 impl MessageListener {
     fn on_message(&self, message: MessageData) {
-        call(self.callback, message.into());
+        Callback::call(self.callback, message.into());
     }
 }
 
@@ -67,7 +66,7 @@ trait TokenListenerSpec {
 #[whisker::handlers]
 impl TokenListener {
     fn on_refresh(&self, token: String) {
-        call(self.callback, token);
+        Callback::call(self.callback, token);
     }
 }
 
@@ -87,7 +86,7 @@ trait TapListenerSpec {
 impl TapListener {
     fn on_tap(&self) {
         if let Ok(Some(message)) = self.take() {
-            call(self.callback, message.into());
+            Callback::call(self.callback, message.into());
         }
     }
 }
@@ -134,9 +133,9 @@ pub(crate) fn client() -> HostResult<MessagingClient> {
 pub(crate) fn on_message(
     callback: impl Fn(RemoteMessage) + 'static,
 ) -> Result<ListenerRegistration> {
-    listen(|| {
+    listen::<_, NativeError>(|| {
         let listener = MessageListener::new()?;
-        listener.callback.set(Callback(Some(Rc::new(callback))));
+        listener.callback.set(Callback::new(callback));
         Ok(listener.shared())
     })
 }
@@ -144,47 +143,19 @@ pub(crate) fn on_message(
 pub(crate) fn on_token_refresh(
     callback: impl Fn(String) + 'static,
 ) -> Result<ListenerRegistration> {
-    listen(|| {
+    listen::<_, NativeError>(|| {
         let listener = TokenListener::new()?;
-        listener.callback.set(Callback(Some(Rc::new(callback))));
+        listener.callback.set(Callback::new(callback));
         Ok(listener.shared())
     })
 }
 
 pub(crate) fn on_tap(callback: impl Fn(RemoteMessage) + 'static) -> Result<ListenerRegistration> {
-    listen(|| {
+    listen::<_, NativeError>(|| {
         let listener = TapListener::new()?;
-        listener.callback.set(Callback(Some(Rc::new(callback))));
+        listener.callback.set(Callback::new(callback));
         Ok(listener.shared())
     })
-}
-
-/// Only the registration keeps the listener. The component that calls this can go away.
-fn listen<T: Copy + 'static>(
-    start: impl FnOnce() -> HostResult<Shared<T>>,
-) -> Result<ListenerRegistration> {
-    if whisker::runtime_dispatcher().is_none() {
-        return Err(NativeError::from(ModuleError::Unavailable).into());
-    }
-    let creator = Owner::detached_root();
-    let listener = creator.with(start);
-    creator.dispose();
-    Ok(registration(listener?))
-}
-
-struct Callback<T>(Option<Rc<dyn Fn(T)>>);
-
-impl<T> Default for Callback<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-fn call<T: 'static>(callback: RwSignal<Callback<T>>, value: T) {
-    // The callback can drop its registration, which frees the signal.
-    if let Some(callback) = callback.with_untracked(|callback| callback.0.clone()) {
-        callback(value);
-    }
 }
 
 impl From<ModuleError> for NativeError {
@@ -204,6 +175,7 @@ impl From<NativeError> for FirebaseError {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::rc::Rc;
     use whisker::test::{set_host, settled};
     use whisker::{Handlers, ModuleContext};
 

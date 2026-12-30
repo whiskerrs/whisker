@@ -1,7 +1,6 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    id("com.google.devtools.ksp") version "2.0.21-1.0.27"
 }
 
 android {
@@ -17,12 +16,6 @@ android {
         // firebase-auth 24.x ships Kotlin 2.3 metadata; Whisker apps compile with Kotlin 2.0.
         freeCompilerArgs += "-Xskip-metadata-version-check"
     }
-    sourceSets.getByName("main").kotlin.srcDirs("android/src/main/kotlin")
-}
-
-ksp {
-    arg("whisker.moduleName", "WhiskerFirebaseAuth")
-    arg("whisker.crateName", "whisker-firebase-auth")
 }
 
 dependencies {
@@ -35,7 +28,6 @@ dependencies {
         }
     }
     implementation("rs.whisker:whisker-module-android:0.1.21")
-    ksp("rs.whisker:ksp:0.1.21")
     implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation("com.google.firebase:firebase-auth")
 }

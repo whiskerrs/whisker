@@ -9,7 +9,7 @@
 > `ModuleContext` also has `launchForResult` on Android, but not
 > `registerForResult`. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar.
-> `whisker-asset` and Firebase's auth still use the API described in
+> `whisker-asset` still uses the API described in
 > [`module-api-design.md`](module-api-design.md), and every other module in
 > `packages/` uses the contract. The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
@@ -1291,6 +1291,8 @@ impl Taps {
 - **`AppEvents` has four methods today:** the two of `UNUserNotificationCenterDelegate`,
   `prefersStatusBarHidden(_:)`, and `preferredStatusBarStyle(_:)`. A method with
   another name is never called, and Swift does not report it.
+- A class that writes none of them is still created. Its `init()` can do setup that must
+  come before the scene connects.
 - A crate can have several such classes. Whisker finds them by the name of their
   Swift module, so a class with an `@objc(Name)` of its own is not found.
 - A class without `NSObject` is a compile error. One without `init()` stops the app
