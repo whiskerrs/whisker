@@ -9,9 +9,8 @@
 > `ModuleContext` also has `launchForResult` on Android, but not
 > `registerForResult`. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar.
-> `whisker-asset` still uses the API described in
-> [`module-api-design.md`](module-api-design.md), and every other module in
-> `packages/` uses the contract. The implementation plan,
+> Every module in `packages/` uses the contract. The API it replaces is described
+> in [`module-api-design.md`](module-api-design.md). The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before
