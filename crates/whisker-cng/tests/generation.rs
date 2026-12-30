@@ -127,6 +127,15 @@ whisker-config = ["whisker-cng/generate"]
 fn main() {
     println!("configuration diagnostics need not be JSON");
     whisker_cng::run(|app| {
+        app.project(|project| {
+            use whisker_cng::project::{ProjectFile, ProjectPath};
+            if let whisker_cng::Project::Android(android) = project {
+                let entry = whisker_cng::FileEntry::text("from whisker.rs");
+                let path = ProjectPath::new("app/src/main/assets/note.txt")?;
+                android.files.insert(path, ProjectFile::Generated { entry });
+            }
+            Ok(())
+        });
         app.name("GenerationTest").bundle_id("test.generation");
         app.android(|android| { android.min_sdk(24); });
     });
@@ -136,6 +145,8 @@ fn main() {
     assert_eq!(isolated.projects.len(), 6);
     assert_eq!(isolated.config.android.min_sdk, Some(24));
     assert!(app.0.join("gen/android/settings.gradle.kts").is_file());
+    let note = app.0.join("gen/android/app/src/main/assets/note.txt");
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "from whisker.rs");
     assert!(
         app.0
             .join("gen/macos/GenerationTest.xcodeproj/project.pbxproj")
