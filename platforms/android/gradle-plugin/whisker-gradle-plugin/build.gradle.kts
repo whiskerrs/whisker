@@ -24,6 +24,8 @@ dependencies {
     // brings its own AGP version and we don't want to drag a second
     // copy into the classpath.
     compileOnly("com.android.tools.build:gradle:8.6.1")
+    testImplementation(kotlin("test"))
+    testImplementation("org.ow2.asm:asm:9.6")
 }
 
 gradlePlugin {

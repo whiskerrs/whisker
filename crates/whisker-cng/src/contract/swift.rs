@@ -704,4 +704,10 @@ mod tests {
             assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
         }
     }
+
+    #[test]
+    fn a_crate_without_a_contract_registers_nothing() {
+        let glue = render(&Contract::default(), "a-splash", "ASplash").unwrap();
+        assert!(glue.contains("public func _whiskerRegisterModules_ASplash() {\n}\n"));
+    }
 }

@@ -37,7 +37,12 @@ pub fn run(root: &Path) -> Result<()> {
         root.join("platforms/android/gradle-plugin/gradlew")
     };
     super::run(
-        Command::new(wrapper)
+        Command::new(&wrapper)
+            .current_dir(root.join("platforms/android/gradle-plugin"))
+            .args(["--no-daemon", "test"]),
+    )?;
+    super::run(
+        Command::new(&wrapper)
             .current_dir(&project)
             .arg("--no-daemon")
             .arg("--project-dir")

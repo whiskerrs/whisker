@@ -75,6 +75,7 @@ impl ResolvedModule {
     }
 
     /// The contract behind the Kotlin or Swift classes for `platform`. `None` without such classes.
+    /// It is empty when the crate declares none, since its classes can still adopt `AppEvents`.
     pub(crate) fn native_contract(
         &self,
         platform: ModulePlatform,
@@ -82,14 +83,7 @@ impl ResolvedModule {
         let Some(manifest) = self.native_manifest(platform) else {
             return Ok(None);
         };
-        let contract = self.contract()?.with_context(|| {
-            format!(
-                "module `{}` has Host code at {}, but its crate declares no `#[whisker::module]` or `#[whisker::view]`",
-                self.package,
-                manifest.path.display()
-            )
-        })?;
-        Ok(Some((manifest, contract)))
+        Ok(Some((manifest, self.contract()?.unwrap_or_default())))
     }
 
     /// Cargo feature behind which the module crate has its implementation for `platform`.

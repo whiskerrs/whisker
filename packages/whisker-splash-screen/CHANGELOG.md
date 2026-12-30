@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The plugin moves to `app.project_plugin::<WhiskerSplashScreen>`. On Android, `installSplashScreen()` runs in a module of this crate instead of in code added to `MainActivity`.
+
+### Fixed
+
+- The background color and image show on iOS. The app's launch storyboard was used instead.
+
 ## [0.13.4](https://github.com/whiskerrs/whisker/compare/whisker-splash-screen-v0.13.3...whisker-splash-screen-v0.13.4) - 2026-09-05
 
 ### Other

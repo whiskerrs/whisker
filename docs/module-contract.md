@@ -8,7 +8,8 @@
 > Activity on Android, and the window and view controller on iOS and macOS.
 > `ModuleContext` also has `launchForResult` on Android, but not
 > `registerForResult`. `AppEvents` works on iOS, with the methods of the
-> notification center and the two questions about the status bar.
+> notification center and the two questions about the status bar, and on
+> Android, with `onActivityPreCreated`.
 > Which kind of API a module should offer is described in
 > [`module-api-design.md`](module-api-design.md). The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
@@ -1222,12 +1223,13 @@ handler, and Whisker calls `app()`.
 ## Platform events
 
 **Some events reach only one place in the app,** such as a tap on a notification on
-iOS, and may arrive before any Rust object exists. Whisker gives them to every class
-of a module that adopts `AppEvents`.
+iOS, or the moment before `super.onCreate` on Android, and may arrive before any Rust
+object exists. Whisker gives them to every class of a module that adopts `AppEvents`.
 
-`AppEvents` is a Swift protocol of optional methods with the names and arguments of
-the platform. A class writes the ones it needs, without `override`. **Adopting it is
-the whole registration;** nothing in `Cargo.toml` names the class.
+`AppEvents` has the names and arguments of the platform, and a class writes the
+methods it needs. In Swift it is a protocol of optional methods, written without
+`override`. In Kotlin it is an interface whose functions do nothing by default.
+**Adopting it is the whole registration;** nothing in `Cargo.toml` names the class.
 
 Which class adopts it depends on how long the events matter.
 
@@ -1245,9 +1247,21 @@ final class StatusBar: StatusBarSpec, AppEvents {
 ```
 
 **For the life of the process:** any other class of the module adopts it. It is not
-paired with a Rust `struct`. Whisker creates one object of it with `init()` at
-startup, before Rust, and the module's other classes reach that object as `shared`.
-App developers never see it.
+paired with a Rust `struct`, and app developers never see it. There is one object of
+it, from startup on, before Rust.
+
+In Kotlin that is an `object`:
+
+```kotlin
+internal object SplashScreenEvents : AppEvents {
+    override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+        activity.installSplashScreen()
+    }
+}
+```
+
+In Swift, Whisker creates the object with `init()`, and the module's other classes
+reach it as `shared`:
 
 ```swift
 // Receives events and keeps state for the life of the process.
@@ -1292,17 +1306,27 @@ impl Taps {
 }
 ```
 
+On iOS:
+
 - **`AppEvents` has four methods today:** the two of `UNUserNotificationCenterDelegate`,
   `prefersStatusBarHidden(_:)`, and `preferredStatusBarStyle(_:)`. A method with
   another name is never called, and Swift does not report it.
 - A class that writes none of them is still created. Its `init()` can do setup that must
   come before the scene connects.
-- A crate can have several such classes. Whisker finds them by the name of their
-  Swift module, so a class with an `@objc(Name)` of its own is not found.
+- Whisker finds the classes at startup by the name of their Swift module, so a class
+  with an `@objc(Name)` of its own is not found.
 - A class without `NSObject` is a compile error. One without `init()` stops the app
   at startup with its name.
 - `shared` of a class that Rust creates stops the app with the reason.
-- Android has no `AppEvents` yet, because no module needs one.
+
+On Android:
+
+- **`AppEvents` has one method today:** `onActivityPreCreated(activity, savedInstanceState)`.
+- Whisker finds the classes when the app is built. A class that is neither an `object`
+  nor created by Rust fails the build with its name, and so does a `private object`.
+
+A crate can have several such classes. One that has nothing else, such as
+`whisker-splash-screen`, needs no Rust declaration.
 
 ### Available events
 
@@ -1460,6 +1484,8 @@ func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDevi
   break on its own.
 - Whisker does not swizzle platform methods. That would change the existing app
   out of sight.
+- On Android, `WhiskerApp.onActivityPreCreated` goes before the Activity's
+  `super.onCreate`.
 - The app passes only the events its modules need. Without them, Whisker still
   runs and the events simply do not arrive.
 - Events right after launch, such as the push token, must be passed before a

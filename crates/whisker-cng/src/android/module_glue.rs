@@ -36,17 +36,15 @@ pub(crate) fn add_module_glue(
     Ok(())
 }
 
-/// The generated files of one module crate, by path. Empty without a contract.
+/// The generated files of one module crate, by path.
 #[doc(hidden)]
 pub fn kotlin_module_glue(
     name: &str,
     lib_source: &Path,
     kotlin_package: &str,
 ) -> Result<Vec<(String, String)>> {
-    match Contract::read(lib_source)? {
-        Some(contract) => render(&contract, name, kotlin_package),
-        None => Ok(Vec::new()),
-    }
+    let contract = Contract::read(lib_source)?.unwrap_or_default();
+    render(&contract, name, kotlin_package)
 }
 
 fn render(contract: &Contract, name: &str, package: &str) -> Result<Vec<(String, String)>> {

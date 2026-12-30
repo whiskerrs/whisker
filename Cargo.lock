@@ -7498,6 +7498,7 @@ version = "0.14.5"
 dependencies = [
  "anyhow",
  "serde",
+ "serde_json",
  "whisker-plugin",
 ]
 

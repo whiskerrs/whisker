@@ -2,8 +2,12 @@ package rs.whisker.gradle
 
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.variant.AndroidComponentsExtension
+import com.android.build.api.variant.Variant
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+import org.gradle.api.file.FileCollection
 import java.io.File
 import java.util.Properties
 
@@ -86,6 +90,7 @@ class WhiskerProjectPlugin : Plugin<Project> {
                 group = "whisker"
                 description = "Generate WhiskerModuleBehaviors.kt for ${variant.name}."
                 behaviorsClasses.set(report.modules.mapNotNull { it.android?.behaviorsClass })
+                moduleClasses.from(moduleClasses(variant))
                 outputDir.set(aggregatorOut)
             }
             // AGP 8.6 routes the Kotlin Android plugin's generated
@@ -132,6 +137,16 @@ class WhiskerProjectPlugin : Plugin<Project> {
             }
         }
     }
+
+    /** The compiled classes of the Gradle projects that the app contains. */
+    private fun moduleClasses(variant: Variant): FileCollection =
+        variant.runtimeConfiguration.incoming.artifactView {
+            componentFilter { it is ProjectComponentIdentifier }
+            attributes.attribute(
+                ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE,
+                "android-classes-jar",
+            )
+        }.files
 
     private fun readConfig(rootDir: File): Pair<File, String> {
         val cfg = File(rootDir, ".whisker/config.properties")

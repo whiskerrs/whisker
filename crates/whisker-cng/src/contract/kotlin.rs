@@ -927,4 +927,16 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_crate_without_a_contract_registers_nothing() {
+        let files = render(
+            &Contract::default(),
+            "a-splash",
+            "SplashBehaviors",
+            "a.splash",
+        )
+        .unwrap();
+        assert!(files[1].1.contains("registerAll() {\n    }\n"));
+    }
 }

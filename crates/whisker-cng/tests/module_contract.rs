@@ -125,22 +125,15 @@ fn the_swift_package_links_to_the_author_and_adds_the_glue() {
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn host_code_without_a_contract_is_an_error() {
+fn host_code_without_a_contract_is_linked_too() {
     let fixture = Fixture::new("no-contract");
     fixture.write("module/src/lib.rs", "pub fn nothing() {}");
-    let mut config = Config::default();
-    config.name("Notes").bundle_id("test.notes");
     let out = fixture.0.join("app/gen/ios");
-    let mut inputs = whisker_cng::ios::inputs_from(
-        &config,
-        out.join("whisker_modules"),
-        fixture.0.clone(),
-        "notes".into(),
-    )
-    .unwrap();
-    inputs.modules = vec![fixture.module()];
-    let error = format!("{:#}", whisker_cng::ios::sync(&out, &inputs).unwrap_err());
-    assert!(error.contains("a-notes"), "{error}");
-    assert!(error.contains("#[whisker::module]"), "{error}");
+    assert!(fixture.sync(&out, vec![fixture.module()]));
+    let target = out.join("whisker_modules/packages/a-notes/Sources/ANotes");
+    assert!(target.join("Notes.swift").is_symlink());
+    let glue = std::fs::read_to_string(target.join("WhiskerModuleGlue.swift")).unwrap();
+    assert!(glue.contains("_whiskerRegisterModules_ANotes() {\n}\n"));
 }
