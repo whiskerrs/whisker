@@ -11,10 +11,10 @@ help: the following other types implement trait `whisker::__view::PointsAt<T>`
   --> src/view.rs
    |
    | impl<T: Named> PointsAt<T> for ElementRef<T> {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef<T>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef<T>`
 ...
    | impl<T: Named> PointsAt<T> for ElementRef {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ElementRef`
 note: required by a bound in `PhotoBuilder::<__S>::element_ref`
   --> tests/ui/view_reference.rs:9:1
    |
