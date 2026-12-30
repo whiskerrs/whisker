@@ -83,7 +83,7 @@ Examples live in [`examples/`](examples) (and one under each `packages/<mod>/exa
 - **iOS**: the generated `.xcodeproj` runs `whisker build-ios` from a build
   phase (cargo → `WhiskerDriver.framework`).
 - **Android**: the generated project applies the **Gradle plugin**
-  (`platforms/android/gradle-plugin`, published to a Maven repo), whose
+  (`platforms/android/gradle-plugin`), whose
   `WhiskerBuildTask` runs `whisker build-android` (cargo → staged `.so`).
 
 Two things follow from this that trip people up:
@@ -96,17 +96,9 @@ Two things follow from this that trip people up:
   your edit is present; `whisker run` warns if the running CLI is older than
   `crates/whisker-cng/src`.
 
-- **Editing the Gradle plugin?** It's resolved from Maven, so a source edit
-  isn't picked up by an example build until republished. To test locally,
-  override it with a composite build — add to the generated
-  `examples/<app>/gen/android/settings.gradle.kts` (regenerated, so this is
-  temporary):
-  ```kotlin
-  pluginManagement {
-      includeBuild("/abs/path/to/whisker/platforms/android/gradle-plugin")
-      // …existing repositories { } …
-  }
-  ```
+- **Editing the Gradle plugin?** The project of an example includes
+  `platforms/android/gradle-plugin` as a composite build, so the next Gradle build
+  uses your edit.
 
 ## Troubleshooting: "my change had no effect"
 
