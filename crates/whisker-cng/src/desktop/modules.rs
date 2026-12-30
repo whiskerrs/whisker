@@ -1,5 +1,6 @@
 //! Rust and C++ modules of the Windows and Linux projects.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,9 +10,8 @@ use whisker_plugin::project::*;
 use crate::modules::{ModulePlatform, ResolvedModule};
 
 pub(crate) fn link_linux(linux: &mut LinuxProject, modules: &[ResolvedModule]) -> Result<()> {
-    let app = cargo_build(&linux.app)?.manifest.clone();
     let dependencies = rust_modules(modules, ModulePlatform::Linux)?;
-    add_dependencies(&mut linux.files, &app, dependencies)
+    add_dependencies(&mut linux.cargo_manifest, dependencies)
 }
 
 /// `host` is the Cargo dependency on `whisker-windows`.
@@ -20,13 +20,15 @@ pub(crate) fn link_windows(
     modules: &[ResolvedModule],
     host: &str,
 ) -> Result<()> {
-    let app = cargo_build(&windows.app.executable)?.clone();
     let mut dependencies = rust_modules(modules, ModulePlatform::Windows)?;
     let sources: Vec<_> = modules
         .iter()
         .filter_map(ResolvedModule::windows_sources)
         .collect();
     if !sources.is_empty() {
+        let ExecutableSource::Cargo(app) = &windows.app.executable.source else {
+            bail!("C++ modules need an app that Cargo builds");
+        };
         let package = format!("{}-modules", app.package);
         for (path, text) in cpp_crate(&package, host, &sources)? {
             let entry = FileEntry::text(text);
@@ -44,14 +46,7 @@ pub(crate) fn link_windows(
 static MODULES: fn() = whisker_windows_modules::link;\n",
         )?;
     }
-    add_dependencies(&mut windows.files, &app.manifest, dependencies)
-}
-
-fn cargo_build(executable: &DesktopExecutable) -> Result<&RustBuild> {
-    match &executable.source {
-        ExecutableSource::Cargo(build) => Ok(build),
-        _ => bail!("modules need an app that Cargo builds"),
-    }
+    add_dependencies(&mut windows.cargo_manifest, dependencies)
 }
 
 /// Module crates with an implementation for `platform` behind a Cargo feature.
@@ -79,15 +74,13 @@ fn dependency(text: &str) -> Result<toml::Table> {
 }
 
 fn add_dependencies(
-    files: &mut ProjectFiles,
-    manifest: &ProjectPath,
+    manifest: &mut BTreeMap<String, serde_json::Value>,
     dependencies: toml::Table,
 ) -> Result<()> {
-    if dependencies.is_empty() {
-        return Ok(());
+    for (name, value) in dependencies {
+        manifest.entry("dependencies".into()).or_default()[name] = serde_json::to_value(value)?;
     }
-    let tables = toml::Table::from_iter([("dependencies".to_owned(), dependencies.into())]);
-    append(files, manifest, &format!("\n{}", toml::to_string(&tables)?))
+    Ok(())
 }
 
 fn append(files: &mut ProjectFiles, path: &ProjectPath, text: &str) -> Result<()> {
@@ -201,20 +194,20 @@ mod tests {
             .unwrap()
     }
 
-    fn windows(modules: &[ResolvedModule]) -> ProjectFiles {
+    fn windows(modules: &[ResolvedModule]) -> WindowsProject {
         let Project::Windows(mut windows) = project(Target::Windows) else {
             unreachable!()
         };
         link_windows(&mut windows, modules, "\"0.14\"").unwrap();
-        windows.files
+        *windows
     }
 
-    fn linux(modules: &[ResolvedModule]) -> ProjectFiles {
+    fn linux(modules: &[ResolvedModule]) -> LinuxProject {
         let Project::Linux(mut linux) = project(Target::Linux) else {
             unreachable!()
         };
         link_linux(&mut linux, modules).unwrap();
-        linux.files
+        *linux
     }
 
     fn text(files: &ProjectFiles, path: &str) -> String {
@@ -224,9 +217,8 @@ mod tests {
         String::from_utf8(entry.to_bytes().unwrap()).unwrap()
     }
 
-    fn dependencies(files: &ProjectFiles) -> toml::Table {
-        let manifest: toml::Table = text(files, "Cargo.toml").parse().unwrap();
-        manifest["dependencies"].as_table().unwrap().clone()
+    fn dependencies(manifest: &BTreeMap<String, serde_json::Value>) -> toml::Table {
+        toml::Table::try_from(&manifest["dependencies"]).unwrap()
     }
 
     fn module(package: &str, platforms: ResolvedModulePlatforms) -> ResolvedModule {
@@ -274,7 +266,8 @@ mod tests {
         let source = "git+https://github.com/whiskerrs/whisker?branch=next#1dc9ebcdbaba82ec";
         git.git = crate::GitSource::parse(source);
 
-        let dependencies = dependencies(&linux(&[local, published, git, cpp("other", "/cpp")]));
+        let dependencies =
+            dependencies(&linux(&[local, published, git, cpp("other", "/cpp")]).cargo_manifest);
         let expected: toml::Table = r#"
             local = { path = "/packages/local", features = ["gtk"], default-features = false }
             published = { version = "=1.2.3", features = ["gtk"], default-features = false }
@@ -291,8 +284,9 @@ mod tests {
 
     #[test]
     fn cpp_modules_are_whole_archived_through_a_helper_crate() {
-        let files = windows(&[cpp("svg", "/packages/svg/windows"), rust("linux-only")]);
-        let dependency = &dependencies(&files)["whisker-windows-modules"];
+        let project = windows(&[cpp("svg", "/packages/svg/windows"), rust("linux-only")]);
+        let files = project.files;
+        let dependency = &dependencies(&project.cargo_manifest)["whisker-windows-modules"];
         assert_eq!(dependency["path"].as_str(), Some("modules"));
         assert_eq!(
             dependency["package"].as_str(),
@@ -318,7 +312,8 @@ mod tests {
         let files = windows(&[
             cpp("map", r"\\?\C:\app\modules\map\windows"),
             cpp("svg", r"\\?\UNC\server\share\windows"),
-        ]);
+        ])
+        .files;
         assert!(text(&files, "modules/build.rs").contains(
             r#"for directory in ["C:\\app\\modules\\map\\windows", "\\\\server\\share\\windows"] {"#
         ));
@@ -330,7 +325,7 @@ mod tests {
             let Project::Linux(linux) = project(Target::Linux) else {
                 unreachable!()
             };
-            linux.files
+            *linux
         });
     }
 }

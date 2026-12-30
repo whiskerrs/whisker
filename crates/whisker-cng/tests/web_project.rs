@@ -274,3 +274,13 @@ fn build_plan_rejects_nonadjacent_parent_and_child_outputs() {
     );
     std::fs::remove_dir_all(out).unwrap();
 }
+#[test]
+fn a_plugin_edits_the_cargo_manifest() {
+    let mut input = base();
+    let manifest = &mut input.project.cargo_manifest;
+    manifest.entry("dependencies".into()).or_default()["web-time"] = "1".into();
+    let files = render_project(&input).unwrap();
+    let written: toml::Table = text(&files, "Cargo.toml").parse().unwrap();
+    assert_eq!(written["dependencies"]["web-time"].as_str(), Some("1"));
+    assert!(written["dependencies"].get("whisker-web").is_some());
+}

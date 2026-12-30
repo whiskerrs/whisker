@@ -29,7 +29,7 @@ impl Protocol {
     /// The only protocol/schema pair supported by this implementation.
     pub const CURRENT: Self = Self {
         version: 2,
-        ir_schema: 9,
+        ir_schema: 10,
     };
 
     /// Reject unsupported versions; never silently downgrade or supply defaults.

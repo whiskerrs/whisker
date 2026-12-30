@@ -328,3 +328,29 @@ fn windows_resource_compiler_accepts_manifest_icon_and_unicode_version_info() {
     );
     assert!(std::fs::metadata(out.join("resources.res")).unwrap().len() > 256);
 }
+#[test]
+fn a_plugin_edits_the_cargo_manifest() {
+    let app = App::new();
+    for target in [Target::Windows, Target::Linux] {
+        let mut project = app.compose(app.inputs(target));
+        let (manifest, files) = match &mut project.project {
+            Project::Windows(windows) => (&mut windows.cargo_manifest, &mut windows.files),
+            Project::Linux(linux) => (&mut linux.cargo_manifest, &mut linux.files),
+            _ => unreachable!(),
+        };
+        manifest.entry("profile".into()).or_default()["release"]["strip"] = true.into();
+        let entry = FileEntry::text("[package]\n");
+        files.insert(path("Cargo.toml"), ProjectFile::Generated { entry });
+        let error = render_project(&project).unwrap_err().to_string();
+        assert!(error.contains("written from `cargo_manifest`"), "{error}");
+
+        match &mut project.project {
+            Project::Windows(windows) => windows.files.remove(&path("Cargo.toml")),
+            Project::Linux(linux) => linux.files.remove(&path("Cargo.toml")),
+            _ => unreachable!(),
+        };
+        let files = render_project(&project).unwrap();
+        let written: toml::Table = text(&files, "Cargo.toml").parse().unwrap();
+        assert_eq!(written["profile"]["release"]["strip"].as_bool(), Some(true));
+    }
+}
