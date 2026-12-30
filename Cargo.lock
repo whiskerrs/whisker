@@ -6767,7 +6767,6 @@ version = "0.19.7"
 dependencies = [
  "futures-channel",
  "serde",
- "serde_json",
  "syn 2.0.119",
  "tokio",
  "trybuild",

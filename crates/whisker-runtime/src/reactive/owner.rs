@@ -22,9 +22,7 @@
 //!
 //! See the crate-level docs for the conceptual model.
 //!
-//! The underlying [`Owner`] type is a `Copy` slotmap key
-//! defined in [`super::runtime`]; the methods on this page are
-//! attached to that type via an `impl` block.
+//! The [`Owner`] type is a `Copy` handle.
 
 use std::rc::Rc;
 
@@ -407,8 +405,7 @@ impl Owner {
     /// and move any of its deferred effects back onto the pending
     /// queue so they fire on the next flush.
     ///
-    /// Idempotent. Iterates [`super::runtime::ReactiveRuntime::deferred`]
-    /// and re-queues every node whose owner is no longer paused —
+    /// Idempotent. Re-queues every deferred node whose owner is no longer paused —
     /// including descendants resumed by this cascade, and any
     /// deferred node whose owner happens to have been unpaused by
     /// an earlier call.

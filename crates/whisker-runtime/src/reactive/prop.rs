@@ -88,12 +88,10 @@ use super::stored::StoredValue;
 /// `Copy` (and `Clone`) regardless of whether `T: Clone` — the
 /// `Stored` arm holds an owner-bound [`StoredValue<T>`] (itself a
 /// `Copy` arena handle) rather than an inline `T`, and the `Dynamic`
-/// arm is a `Copy` [`ReadSignal`] handle (internally a [`NodeId`]).
+/// arm is a `Copy` [`ReadSignal`] handle.
 /// This is what lets `#[component]` bodies (`FnMut`) move a
 /// `Signal<T>` prop into several nested `move` closures without
 /// `.clone()`.
-///
-/// [`NodeId`]: super::NodeId
 //
 // `Clone`/`Copy` are hand-written: `#[derive]` would add a spurious
 // `T: Copy` bound, but both arms are arena handles and so `Copy` for

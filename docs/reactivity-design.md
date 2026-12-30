@@ -339,7 +339,7 @@ struct ReactiveNode {
 }
 ```
 
-`Owner` is a `Copy` slotmap key — the public handle. The `Scope` record
+`Owner` is a `Copy` handle. The `Scope` record
 it dereferences to is never named by user code. The owner stack's top is
 the "current" owner: new signals/effects/computeds and lifecycle hooks
 register against it. `#[component]` and `Owner::with` push/pop it.

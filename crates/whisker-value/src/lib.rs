@@ -16,10 +16,7 @@
 //!
 //! [`WhiskerValue::deserialize_into`] converts a value tree into any
 //! `serde::Deserialize` type (the typed event structs in
-//! Whisker runtime event types use this). The conversion goes through
-//! `serde_json::Value` as a mature, well-tested `Deserializer`
-//! rather than hand-rolling one over `WhiskerValue`. The intermediate
-//! is in-memory, with no string parse on the path.
+//! Whisker runtime event types use this).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -141,62 +138,6 @@ impl WhiskerValue {
     /// the handler call.
     pub fn deserialize_into<T: DeserializeOwned>(&self) -> Result<T, String> {
         T::deserialize(de::ValueDeserializer(self)).map_err(|e| e.to_string())
-    }
-
-    /// Lower this value tree into a `serde_json::Value`, the shape
-    /// [`deserialize_into`](Self::deserialize_into) reads values as.
-    pub fn to_json(&self) -> serde_json::Value {
-        use serde_json::Value as J;
-        match self {
-            WhiskerValue::Null => J::Null,
-            WhiskerValue::Bool(b) => J::Bool(*b),
-            WhiskerValue::Int(i) => J::Number((*i).into()),
-            WhiskerValue::Float(f) => serde_json::Number::from_f64(*f)
-                .map(J::Number)
-                .unwrap_or(J::Null),
-            WhiskerValue::String(s) => J::String(s.clone()),
-            // Events never carry bytes; module values might. Render
-            // as an array of byte-valued numbers so the mapping is
-            // total and lossless.
-            WhiskerValue::Bytes(b) => {
-                J::Array(b.iter().map(|x| J::Number((*x as u64).into())).collect())
-            }
-            WhiskerValue::Array(a) => J::Array(a.iter().map(WhiskerValue::to_json).collect()),
-            WhiskerValue::Map(m) => {
-                J::Object(m.iter().map(|(k, v)| (k.clone(), v.to_json())).collect())
-            }
-            // An Error reaching a typed-deserialize target is a
-            // dispatch failure; surface its message as a string so a
-            // `String`-typed field can still read it.
-            WhiskerValue::Error(e) => J::String(e.clone()),
-        }
-    }
-
-    /// Lift a `serde_json::Value` into a `WhiskerValue`.
-    pub fn from_json(v: serde_json::Value) -> WhiskerValue {
-        use serde_json::Value as J;
-        match v {
-            J::Null => WhiskerValue::Null,
-            J::Bool(b) => WhiskerValue::Bool(b),
-            J::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    WhiskerValue::Int(i)
-                } else if let Some(f) = n.as_f64() {
-                    WhiskerValue::Float(f)
-                } else {
-                    WhiskerValue::Null
-                }
-            }
-            J::String(s) => WhiskerValue::String(s),
-            J::Array(a) => {
-                WhiskerValue::Array(a.into_iter().map(WhiskerValue::from_json).collect())
-            }
-            J::Object(o) => WhiskerValue::Map(
-                o.into_iter()
-                    .map(|(k, v)| (k, WhiskerValue::from_json(v)))
-                    .collect(),
-            ),
-        }
     }
 }
 
@@ -496,9 +437,23 @@ mod tests {
         ])
     }
 
-    /// `deserialize_into` promises the shape rules of the JSON lowering.
+    fn to_json(value: &WhiskerValue) -> serde_json::Value {
+        use serde_json::Value as J;
+        match value {
+            WhiskerValue::Null => J::Null,
+            WhiskerValue::Bool(b) => (*b).into(),
+            WhiskerValue::Int(i) => (*i).into(),
+            WhiskerValue::Float(f) => (*f).into(),
+            WhiskerValue::String(s) | WhiskerValue::Error(s) => s.as_str().into(),
+            WhiskerValue::Bytes(b) => b.as_slice().into(),
+            WhiskerValue::Array(a) => a.iter().map(to_json).collect(),
+            WhiskerValue::Map(m) => m.iter().map(|(k, v)| (k.clone(), to_json(v))).collect(),
+        }
+    }
+
+    /// `deserialize_into` promises the shape rules of `serde_json`.
     fn assert_matches_json<T: DeserializeOwned + PartialEq + fmt::Debug>(value: &WhiskerValue) {
-        let through_json = serde_json::from_value::<T>(value.to_json()).map_err(|e| e.to_string());
+        let through_json = serde_json::from_value::<T>(to_json(value)).map_err(|e| e.to_string());
         assert_eq!(
             value.deserialize_into::<T>().ok(),
             through_json.ok(),

@@ -1,7 +1,7 @@
 //! Signal primitives: [`ReadSignal`], [`WriteSignal`], [`RwSignal`],
 //! and the [`signal`] constructor.
 //!
-//! All three handle types are `Copy` newtypes over a [`NodeId`]; the
+//! All three handle types are `Copy`; the
 //! actual value lives in the runtime arena and is shared via an
 //! `Rc<RefCell<dyn Any>>`. Cloning a handle is free; passing one into
 //! a `move ||` closure doesn't tie any lifetime.

@@ -42,6 +42,7 @@ impl std::fmt::Debug for ProjectEdit {
 
 impl PluginConfigs {
     /// Sets the options of a plugin and makes it the last one.
+    #[doc(hidden)]
     pub fn insert(&mut self, name: impl Into<String>, config: Value) {
         let name = name.into();
         self.0.retain(|(other, _)| *other != name);
@@ -57,6 +58,7 @@ impl PluginConfigs {
     }
 
     /// The options of a plugin.
+    #[doc(hidden)]
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.plugins()
             .find(|(other, _)| *other == name)
@@ -64,6 +66,7 @@ impl PluginConfigs {
     }
 
     /// The plugins and their options.
+    #[doc(hidden)]
     pub fn plugins(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.0.iter().filter_map(|(name, step)| match step {
             Step::Plugin(config) => Some((name.as_str(), config)),

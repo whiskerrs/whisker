@@ -263,14 +263,20 @@ mod tests {
                 }
             });
             crate::task::run_until_stalled();
-            assert_eq!(with_runtime(|rt| rt.owners[owner].registrations.len()), 0);
+            assert_eq!(
+                with_runtime(|rt| rt.owners.get(owner).unwrap().registrations.len()),
+                0
+            );
             owner.with(|| {
                 for _ in 0..1000 {
                     let callback = Scoped::new(|| {});
                     callback.cancel();
                 }
             });
-            assert_eq!(with_runtime(|rt| rt.owners[owner].registrations.len()), 0);
+            assert_eq!(
+                with_runtime(|rt| rt.owners.get(owner).unwrap().registrations.len()),
+                0
+            );
         });
     }
 

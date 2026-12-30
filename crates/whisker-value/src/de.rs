@@ -1,5 +1,5 @@
-//! Deserializes a borrowed [`WhiskerValue`] with the same shape rules as
-//! `serde_json::from_value(value.to_json())`, without building the JSON tree.
+//! Deserializes a borrowed [`WhiskerValue`] with the shape rules that
+//! `serde_json::from_value` has for the same data.
 
 use std::collections::btree_map;
 use std::fmt;
