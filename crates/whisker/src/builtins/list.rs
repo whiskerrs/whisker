@@ -193,14 +193,14 @@ impl<EachF, KeyF, ChildF, RefF, InitialF> List<EachF, KeyF, ChildF, RefF, Initia
     }
 
     /// Enables native pull-to-refresh on the List's ScrollView. Same contract
-    /// as [`ScrollView::on_refresh`].
+    /// as [`ScrollView`](crate::ScrollViewBuilder::on_refresh).
     pub fn on_refresh<F: Fn() + 'static>(self, f: F) -> Self {
         self.options.refresh.on_refresh(self.handle, f);
         self
     }
 
     /// Shows the native refresh indicator while `true`. Same contract as
-    /// [`ScrollView::refreshing`].
+    /// [`ScrollView`](crate::ScrollViewBuilder::refreshing).
     pub fn refreshing<V>(self, v: V) -> Self
     where
         V: ::std::convert::Into<Signal<bool>>,
