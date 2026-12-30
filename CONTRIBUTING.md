@@ -145,6 +145,9 @@ proposal is judged on these points:
   happens are opt-in and visible in the API.
 - **It costs no more than it gives**: dependencies, binary size, build time
   and start-up.
+- **Types of other crates stay out of the public API**, unless using that crate
+  is the point, as with `wgpu`. Then re-export the crate, so that callers do not
+  depend on a matching version themselves.
 
 New module surfaces follow
 [`docs/module-api-design.md`](docs/module-api-design.md).

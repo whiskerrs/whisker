@@ -134,6 +134,11 @@ fn main() {
                 let path = ProjectPath::new("app/src/main/assets/note.txt")?;
                 android.files.insert(path, ProjectFile::Generated { entry });
             }
+            if let whisker_cng::Project::Web(web) = project {
+                use whisker_cng::{anyhow::Context, serde_json::json};
+                let package = web.cargo_manifest.get_mut("package").context("no package")?;
+                package["metadata"] = json!({ "note": "from whisker.rs" });
+            }
             Ok(())
         });
         app.name("GenerationTest").bundle_id("test.generation");
@@ -162,7 +167,8 @@ fn main() {
             .join("gen/macos/GenerationTest.xcodeproj/project.pbxproj")
             .is_file()
     );
-    assert!(app.0.join("gen/web/Cargo.toml").is_file());
+    let web = std::fs::read_to_string(app.0.join("gen/web/Cargo.toml")).unwrap();
+    assert!(web.contains("note = \"from whisker.rs\""), "{web}");
     assert!(app.0.join("gen/windows/Cargo.toml").is_file());
     assert!(app.0.join("gen/linux/Cargo.toml").is_file());
     let project = app
