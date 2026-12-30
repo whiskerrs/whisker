@@ -86,19 +86,10 @@ pub struct IosInputs {
 /// rewritten. See [`crate::android::sync`] for the fast-path / drift
 /// rationale — same approach.
 pub fn sync(out_dir: &Path, inputs: &IosInputs) -> Result<bool> {
-    let composition =
-        crate::ProjectEngine::with_initializer(application::ApplicationPlugin::new(inputs.clone()))
-            .compose(
-                &Config::default(),
-                &whisker_plugin::project::ProjectIr::Ios(Default::default()),
-            )?;
-    let whisker_plugin::project::ProjectIr::Ios(project) = composition.project else {
-        unreachable!()
-    };
     sync_project(
         out_dir,
         &IosProjectInputs {
-            project,
+            project: application::declarations(inputs)?,
             links: crate::ios_modules::module_links(
                 &inputs.modules,
                 crate::modules::ModulePlatform::Ios,

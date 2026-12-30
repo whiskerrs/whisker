@@ -1,7 +1,10 @@
 #![cfg(feature = "generate")]
-use std::{collections::BTreeMap, path::PathBuf};
-use whisker_cng::{Config, Engine, ProjectEngine, ProjectStep, ios::*};
-use whisker_plugin::{FileEntry, PluginConfig, project::*};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use whisker_cng::{Config, Engine, ProjectEngine, ios::*};
+use whisker_plugin::{FileEntry, project::*};
 
 fn inputs() -> IosInputs {
     let mut config = Config::default();
@@ -18,20 +21,11 @@ fn inputs() -> IosInputs {
     .unwrap()
 }
 fn base() -> IosProjectInputs {
-    let result = ProjectEngine::with_ios_application(inputs())
-        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
-        .unwrap();
-    assert_eq!(
-        result.steps[0],
-        ProjectStep::Merge {
-            plugin: application::ApplicationPlugin::NAME.into()
-        }
-    );
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = inputs().project().unwrap() else {
         panic!()
     };
     IosProjectInputs {
-        project,
+        project: *project,
         links: Default::default(),
         project_name: "NativeFixture".into(),
         app_crate_dir: None,
@@ -58,22 +52,16 @@ fn temp() -> PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p
 }
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct ShareConfig;
-impl PluginConfig for ShareConfig {
-    const NAME: &'static str = "a-share";
-}
 struct Share;
-impl ProjectPlugin for Share {
-    type Config = ShareConfig;
-    fn contribute(&self, ctx: &ProjectContext, _: &ShareConfig) -> anyhow::Result<ProjectUpdate> {
-        let ProjectIr::Ios(original) = &ctx.project else {
-            return Ok(ProjectUpdate::Keep);
+impl Plugin for Share {
+    const NAME: &'static str = "a-share";
+    type Config = ();
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        let Project::Ios(project) = project else {
+            return Ok(());
         };
-        assert!(original.apple.targets.contains_key("app"));
-        let mut project = IosProjectIr::default();
         let source = ProjectPath::new("Share/ShareViewController.swift")?;
-        project.apple.targets.insert(
+        project.targets.insert(
             "share".into(),
             AppleTarget {
                 product_name: "Share".into(),
@@ -140,7 +128,7 @@ impl ProjectPlugin for Share {
                 ..Default::default()
             },
         );
-        project.apple.files.insert(
+        project.files.insert(
             source,
             ProjectFile::Generated {
                 entry: FileEntry::text(
@@ -148,9 +136,7 @@ impl ProjectPlugin for Share {
                 ),
             },
         );
-        // An additive contribution may reference the app declared earlier.
-        let mut app = original.apple.targets["app"].clone();
-        app.embeds.push(AppleEmbed {
+        project.app.embeds.push(AppleEmbed {
             source: AppleEmbedSource::Target {
                 target: "share".into(),
             },
@@ -159,22 +145,22 @@ impl ProjectPlugin for Share {
             remove_headers_on_copy: false,
             platform_filters: vec![],
         });
-        project.apple.targets.insert("app".into(), app);
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Ios(project)),
-        })
+        Ok(())
     }
 }
 fn with_share() -> IosProjectInputs {
-    let mut engine = ProjectEngine::with_ios_application(inputs());
+    let mut engine = ProjectEngine::with_builtins(".");
     engine.register(Share);
     let result = engine
-        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
+        .compose(&Config::default(), inputs().project().unwrap())
         .unwrap();
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = result.project else {
         panic!()
     };
-    IosProjectInputs { project, ..base() }
+    IosProjectInputs {
+        project: *project,
+        ..base()
+    }
 }
 #[test]
 fn extension_is_a_separate_product_with_sources_metadata_dependency_and_embed() {
@@ -221,7 +207,7 @@ fn extension_is_a_separate_product_with_sources_metadata_dependency_and_embed() 
 #[test]
 fn ios_helpers_edit_application_ir_and_preserve_other_targets() {
     use whisker_cng::plugins::{info_plist_extra::InfoPlistExtra, ios_pbxproj_ops::IosPbxprojOps};
-    let mut engine = ProjectEngine::with_ios_application(inputs());
+    let mut engine = ProjectEngine::with_builtins(".");
     engine.register(Share);
     let mut config = Config::default();
     config.plugin::<InfoPlistExtra>(|c| {
@@ -231,17 +217,17 @@ fn ios_helpers_edit_application_ir_and_preserve_other_targets() {
         c.set_build_setting("SWIFT_VERSION", "6.0");
     });
     let result = engine
-        .compose(&config, &ProjectIr::Ios(Default::default()))
+        .compose(&config, inputs().project().unwrap())
         .unwrap();
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = result.project else {
         panic!()
     };
     assert_eq!(
-        project.apple.targets["app"].info_plist["CFBundleDisplayName"],
+        project.app.info_plist["CFBundleDisplayName"],
         string("Edited & App")
     );
     assert_eq!(
-        project.apple.targets["share"].build_settings["SWIFT_VERSION"],
+        project.targets["share"].build_settings["SWIFT_VERSION"],
         setting("5.9")
     );
 }
@@ -251,7 +237,7 @@ fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_projec
     std::fs::write(root.join("input.txt"), "one").unwrap();
     let mut input = base();
     input.app_crate_dir = Some(root.clone());
-    input.project.apple.files.insert(
+    input.project.files.insert(
         ProjectPath::new("data.txt").unwrap(),
         ProjectFile::AppFile {
             source: ProjectPath::new("input.txt").unwrap(),
@@ -263,7 +249,7 @@ fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_projec
     std::fs::write(root.join("input.txt"), "two").unwrap();
     assert!(sync_project(&out, &input).unwrap());
     let old = std::fs::read(out.join(".whisker-fingerprint")).unwrap();
-    input.project.apple.files.insert(
+    input.project.files.insert(
         ProjectPath::new("Info.plist").unwrap(),
         ProjectFile::Generated {
             entry: FileEntry::text("bad"),
@@ -332,28 +318,22 @@ fn iphone_only_app_targets_the_iphone_device_family() {
         "native-fixture".into(),
     )
     .unwrap();
-    let result = ProjectEngine::with_ios_application(inputs)
-        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
-        .unwrap();
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = inputs.project().unwrap() else {
         panic!()
     };
-    let app = &project.apple.targets["app"];
+    let app = &project.app;
     assert_eq!(app.build_settings["TARGETED_DEVICE_FAMILY"], setting("1"));
     assert!(
         !app.info_plist
             .contains_key("UISupportedInterfaceOrientations~ipad")
     );
     assert!(!app.info_plist.contains_key("UIRequiresFullScreen"));
-    assert!(
-        base().project.apple.targets["app"].build_settings["TARGETED_DEVICE_FAMILY"]
-            == setting("1,2")
-    );
+    assert!(base().project.app.build_settings["TARGETED_DEVICE_FAMILY"] == setting("1,2"));
 }
 #[test]
 fn configuration_and_plist_values_are_serialized_without_loss() {
     let mut input = base();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
+    let app = &mut input.project.app;
     app.info_plist
         .insert("Data".into(), PropertyListValue::Data(vec![0, 255]));
     app.info_plist.insert(
@@ -383,10 +363,7 @@ fn configuration_and_plist_values_are_serialized_without_loss() {
     );
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .info_plist
         .insert("Bad".into(), PropertyListValue::Real(f64::INFINITY));
     assert!(render_project(&input).is_err());
@@ -394,7 +371,7 @@ fn configuration_and_plist_values_are_serialized_without_loss() {
 #[test]
 fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
     let mut input = with_share();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
+    let app = &mut input.project.app;
     app.embeds.last_mut().unwrap().platform_filters = vec!["ios".into()];
     app.dependencies.push(AppleDependency::Target {
         target: "share".into(),
@@ -429,10 +406,7 @@ fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
     );
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .embeds
         .last_mut()
         .unwrap()
@@ -443,14 +417,11 @@ fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
 #[test]
 fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings() {
     let mut input = base();
-    input.project.apple.configurations.clear();
-    input.project.apple.default_configuration = None;
+    input.project.configurations.clear();
+    input.project.default_configuration = None;
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .configurations
         .insert("Staging".into(), Default::default());
     assert!(
@@ -459,17 +430,9 @@ fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings
             .to_string()
             .contains("unknown target configuration")
     );
+    input.project.app.configurations.clear();
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
-        .configurations
-        .clear();
-    input
-        .project
-        .apple
         .schemes
         .get_mut("NativeFixture")
         .unwrap()
@@ -482,17 +445,14 @@ fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings
     );
     input
         .project
-        .apple
         .configurations
         .insert("Staging".into(), Default::default());
     input
         .project
-        .apple
         .configurations
         .insert("Release".into(), Default::default());
     input
         .project
-        .apple
         .configurations
         .insert("Debug".into(), Default::default());
     render_project(&input).unwrap();
@@ -504,9 +464,9 @@ fn xcode_builds_app_and_embedded_share_extension() {
     let mut input = with_share();
     // Compile the target graph in isolation from the separately tested Whisker
     // SDK/Cargo integration; no remote package resolution or signing is needed.
-    input.project.apple.swift_packages.clear();
-    input.project.apple.files.clear();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
+    input.project.swift_packages.clear();
+    input.project.files.clear();
+    let app = &mut input.project.app;
     app.dependencies.clear();
     app.scripts.clear();
     app.resources.clear();
@@ -535,7 +495,7 @@ fn xcode_builds_app_and_embedded_share_extension() {
             "import UIKit\nfinal class ShareViewController: UIViewController {}\n",
         ),
     ] {
-        input.project.apple.files.insert(
+        input.project.files.insert(
             ProjectPath::new(path).unwrap(),
             ProjectFile::Generated {
                 entry: FileEntry::text(code),

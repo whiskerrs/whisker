@@ -12,7 +12,7 @@ pub use project_render::{
     sync_project,
 };
 
-/// Resolved application inputs shared by the two Cargo Host initializers.
+/// Resolved application inputs shared by the two Cargo Hosts.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DesktopInputs {
     pub platform: crate::GenerationTarget,
@@ -30,15 +30,6 @@ pub struct DesktopInputs {
     pub windows_sources: Vec<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub app_icon_png: Option<Vec<u8>>,
-}
-impl DesktopInputs {
-    pub fn empty_project(&self) -> Result<ProjectIr> {
-        match self.platform {
-            crate::GenerationTarget::Windows => Ok(ProjectIr::Windows(Default::default())),
-            crate::GenerationTarget::Linux => Ok(ProjectIr::Linux(Default::default())),
-            _ => anyhow::bail!("DesktopInputs requires Windows or Linux"),
-        }
-    }
 }
 pub fn inputs_from(
     config: &Config,

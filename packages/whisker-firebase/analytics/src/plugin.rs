@@ -1,7 +1,8 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use whisker_firebase_core::__private::{ios_app_target, set_collection_default};
-use whisker_plugin::{PluginConfig, project::*};
+use std::path::Path;
+use whisker_firebase_core::__private::set_collection_default;
+use whisker_plugin::project::*;
 
 /// Analytics project settings. Adding the crate enables it with the defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -13,23 +14,19 @@ pub struct WhiskerFirebaseAnalyticsConfig {
     pub collection_enabled: Option<bool>,
 }
 
-impl PluginConfig for WhiskerFirebaseAnalyticsConfig {
-    const NAME: &'static str = "whisker-firebase-analytics";
-}
-
 pub struct WhiskerFirebaseAnalytics;
 
-impl ProjectPlugin for WhiskerFirebaseAnalytics {
+impl Plugin for WhiskerFirebaseAnalytics {
+    const NAME: &'static str = "whisker-firebase-analytics";
     type Config = WhiskerFirebaseAnalyticsConfig;
 
-    fn contribute(&self, context: &ProjectContext, config: &Self::Config) -> Result<ProjectUpdate> {
-        let mut project = context.project.clone();
-        match &mut project {
-            ProjectIr::Ios(ios) => {
+    fn apply(&self, project: &mut Project, _: &Path, config: &Self::Config) -> Result<()> {
+        match project {
+            Project::Ios(ios) => {
                 // GoogleAppMeasurement is a static binary target whose Objective-C categories
                 // are dropped without -ObjC, silently disabling Analytics.
-                let target = ios_app_target(ios)?;
-                let flags = target
+                let flags = ios
+                    .app
                     .build_settings
                     .entry("OTHER_LDFLAGS".into())
                     .or_insert_with(|| AppleBuildSetting::String("$(inherited)".into()));
@@ -46,20 +43,17 @@ impl ProjectPlugin for WhiskerFirebaseAnalytics {
                     }
                 }
             }
-            ProjectIr::Android(_) if config.collection_enabled.is_some() => {}
-            _ => return Ok(ProjectUpdate::Keep),
+            Project::Android(_) => {}
+            _ => return Ok(()),
         }
         if let Some(enabled) = config.collection_enabled {
             set_collection_default(
-                &mut project,
+                project,
                 "FIREBASE_ANALYTICS_COLLECTION_ENABLED",
                 "firebase_analytics_collection_enabled",
                 enabled,
-            )?;
+            );
         }
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(project),
-            reason: "Configure Google Analytics for Firebase".into(),
-        })
+        Ok(())
     }
 }

@@ -1,22 +1,27 @@
 use super::*;
 use crate::project::RustArtifactKind;
+use crate::project::entries::{linux_executables, windows_executables};
 use crate::project::validate::{files, ids, reference, unique_paths};
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 
-pub(in crate::project) fn validate_windows(w: &WindowsProjectIr) -> Result<()> {
+pub(in crate::project) fn validate_windows(w: &WindowsProject) -> Result<()> {
     ids(w.executables.keys())?;
     ids(w.packages.keys())?;
-    reference(&w.executables, &w.application, "Windows application")?;
+    ensure!(
+        !w.executables.contains_key("app"),
+        "executable ID \"app\" belongs to the app itself"
+    );
+    let executables = windows_executables(w);
     windows_paths(w.files.keys(), "Windows staged files")?;
     windows_paths(
-        w.executables
+        executables
             .values()
             .map(|e| &e.executable.destination)
             .chain(w.resources.iter().map(|r| &r.destination)),
         "Windows distribution",
     )?;
-    for exe in w.executables.values() {
+    for exe in executables.values() {
         executable(&exe.executable)?;
         if let Some(manifest) = &exe.manifest {
             root(manifest, &["assembly"], "Win32 manifest")?;
@@ -38,7 +43,7 @@ pub(in crate::project) fn validate_windows(w: &WindowsProjectIr) -> Result<()> {
     if let Some(id) = &w.application_package {
         reference(&w.packages, id, "Windows application package")?;
         ensure!(
-            w.packages[id].executables.contains(&w.application),
+            w.packages[id].executables.iter().any(|id| id == "app"),
             "MSIX application package must include the Windows application executable"
         );
     }
@@ -47,25 +52,29 @@ pub(in crate::project) fn validate_windows(w: &WindowsProjectIr) -> Result<()> {
         root(&package.manifest, &["Package"], "MSIX manifest")?;
         let mut destinations = vec![&manifest_path];
         for id in &package.executables {
-            reference(&w.executables, id, "MSIX executable")?;
-            destinations.push(&w.executables[id].executable.destination);
+            reference(&executables, id, "MSIX executable")?;
+            destinations.push(&executables[id.as_str()].executable.destination);
         }
         destinations.extend(package.resources.iter().map(|r| &r.destination));
         windows_paths(destinations, "MSIX package")?;
     }
     Ok(())
 }
-pub(in crate::project) fn validate_linux(l: &LinuxProjectIr) -> Result<()> {
+pub(in crate::project) fn validate_linux(l: &LinuxProject) -> Result<()> {
     ids([&l.app_id])?;
     ids(l.executables.keys())?;
     ids(l.packages.keys())?;
-    reference(&l.executables, &l.application, "Linux application")?;
+    ensure!(
+        !l.executables.contains_key("app"),
+        "executable ID \"app\" belongs to the app itself"
+    );
+    let executables = linux_executables(l);
     files(&l.files)?;
-    for exe in l.executables.values() {
+    for exe in executables.values() {
         executable(exe)?;
     }
     unique_paths(
-        l.executables
+        executables
             .values()
             .map(|e| &e.destination)
             .chain(l.resources.iter().map(|r| &r.destination))
@@ -114,7 +123,7 @@ pub(in crate::project) fn validate_linux(l: &LinuxProjectIr) -> Result<()> {
     for package in l.packages.values() {
         if let LinuxPackage::Flatpak { manifest } = package {
             if let FlatpakCommand::Executable { id } = &manifest.command {
-                reference(&l.executables, id, "Flatpak command")?;
+                reference(&executables, id, "Flatpak command")?;
             }
             let reserved = [
                 "id",
@@ -143,10 +152,7 @@ pub(in crate::project) fn validate_linux(l: &LinuxProjectIr) -> Result<()> {
                         "Flatpak module needs name"
                     );
                 }
-                ensure!(
-                    names.insert(super::compose::module_key(module)),
-                    "duplicate Flatpak module"
-                );
+                ensure!(names.insert(module_key(module)), "duplicate Flatpak module");
             }
             ensure!(
                 !manifest.runtime.trim().is_empty()
@@ -219,4 +225,14 @@ fn windows_paths<'a>(paths: impl IntoIterator<Item = &'a ProjectPath>, owner: &s
         folded.push(ProjectPath::new(path.as_str().to_ascii_lowercase())?);
     }
     unique_paths(&folded, owner)
+}
+
+fn module_key(module: &FlatpakModule) -> String {
+    match module {
+        FlatpakModule::File(path) => format!("file:{}", path.as_str()),
+        FlatpakModule::Inline(values) => format!(
+            "inline:{}",
+            values.get("name").and_then(|v| v.as_str()).unwrap_or("")
+        ),
+    }
 }

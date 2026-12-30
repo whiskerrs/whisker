@@ -2,35 +2,10 @@
 use super::*;
 use whisker_plugin::project::*;
 
-/// Standard application plugin. Inputs are resolved from app configuration and,
-/// when present, legacy plugin contributions before project composition begins.
-pub struct ApplicationPlugin {
-    inputs: IosInputs,
-}
-/// Application settings are supplied once through IosInputs.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplicationPluginConfig {}
-impl whisker_plugin::PluginConfig for ApplicationPluginConfig {
-    const NAME: &'static str = ApplicationPlugin::NAME;
-}
-impl ApplicationPlugin {
-    /// Stable ordering identity, reserved by the standard generator.
-    pub const NAME: &'static str = "whisker-ios-application";
-    /// Capture the application's resolved settings and module graph.
-    pub fn new(inputs: IosInputs) -> Self {
-        Self { inputs }
-    }
-}
-impl ProjectPlugin for ApplicationPlugin {
-    type Config = ApplicationPluginConfig;
-    fn contribute(&self, context: &ProjectContext, _: &Self::Config) -> Result<ProjectUpdate> {
-        if !matches!(context.project, ProjectIr::Ios(_)) {
-            return Ok(ProjectUpdate::Keep);
-        }
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Ios(declarations(&self.inputs)?)),
-        })
+impl IosInputs {
+    /// The standard project, before any plugin edits it.
+    pub fn project(&self) -> Result<Project> {
+        Ok(Project::Ios(Box::new(declarations(self)?)))
     }
 }
 pub(crate) fn settings(entries: &[(&str, &str)]) -> BTreeMap<String, AppleBuildSetting> {
@@ -111,7 +86,7 @@ pub(super) fn apply_ops(target: &mut AppleTarget, ops: &[PbxprojOp]) -> Result<(
     }
     Ok(())
 }
-fn declarations(inputs: &IosInputs) -> Result<IosProjectIr> {
+pub(super) fn declarations(inputs: &IosInputs) -> Result<AppleProject> {
     crate::background::AppBackground::parse(&inputs.background)?;
     let vars = template_vars(inputs);
     let mut info: BTreeMap<String, PropertyListValue> = [
@@ -258,9 +233,8 @@ fn declarations(inputs: &IosInputs) -> Result<IosProjectIr> {
         ..Default::default()
     };
     apply_ops(&mut target, &inputs.pbxproj_ops)?;
-    let mut apple = AppleProjectIr {
-        application: "app".into(),
-        targets: [("app".into(), target)].into(),
+    let mut apple = AppleProject {
+        app: target,
         build_settings: settings(&[
             ("ALWAYS_SEARCH_USER_PATHS", "NO"),
             ("CLANG_ENABLE_MODULES", "YES"),
@@ -326,7 +300,8 @@ fn declarations(inputs: &IosInputs) -> Result<IosProjectIr> {
             },
         )]
         .into(),
-        ..Default::default()
+        targets: BTreeMap::new(),
+        files: ProjectFiles::new(),
     };
     apple
         .configurations
@@ -373,5 +348,5 @@ fn declarations(inputs: &IosInputs) -> Result<IosProjectIr> {
             },
         );
     }
-    Ok(IosProjectIr { apple })
+    Ok(apple)
 }

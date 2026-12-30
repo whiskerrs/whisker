@@ -1,6 +1,6 @@
 #![cfg(feature = "generate")]
 use std::{collections::BTreeMap, path::PathBuf};
-use whisker_cng::{Config, GenerationTarget as Target, ProjectEngine, desktop::*};
+use whisker_cng::{Config, GenerationTarget as Target, desktop::*};
 use whisker_plugin::{FileEntry, project::*};
 struct App(PathBuf);
 impl App {
@@ -35,18 +35,10 @@ impl App {
         self.compose(self.inputs(target))
     }
     fn compose(&self, inputs: DesktopInputs) -> DesktopProjectInputs {
-        let initial = inputs.empty_project().unwrap();
-        let selection = inputs.cargo_selection.clone();
-        let engine = if inputs.platform == Target::Windows {
-            ProjectEngine::with_windows_application(inputs)
-        } else {
-            ProjectEngine::with_linux_application(inputs)
-        };
-        let result = engine.compose(&Config::default(), &initial).unwrap();
         DesktopProjectInputs {
-            project: result.project,
+            project: inputs.project().unwrap(),
             app_crate_dir: Some(self.0.clone()),
-            cargo_selection: selection,
+            cargo_selection: inputs.cargo_selection,
         }
     }
 }
@@ -151,7 +143,7 @@ fn windows_cpp_module_folders_have_no_verbatim_prefix() {
 fn linux_serializes_actions_lists_xml_and_dbus_without_shell_rewriting() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     let entry = l.desktop_entries.values_mut().next().unwrap();
@@ -224,7 +216,7 @@ fn input_bytes_modes_stale_files_and_failed_preflight() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);
     std::fs::write(app.0.join("source"), "one").unwrap();
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     l.files.insert(
@@ -259,7 +251,7 @@ fn input_bytes_modes_stale_files_and_failed_preflight() {
 fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
     let app = App::new();
     let mut inputs = app.project(Target::Windows);
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.insert(
@@ -274,7 +266,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .to_string()
             .contains("owns build.rs")
     );
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.remove(&path("build.rs"));
@@ -295,7 +287,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
     let mut inputs = app.project(Target::Windows);
     std::fs::create_dir(app.0.join("assets")).unwrap();
     std::fs::write(app.0.join("assets/CON.txt"), "bad Windows name").unwrap();
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.insert(
@@ -311,7 +303,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .contains("reserved Windows")
     );
     let mut reserved = app.project(Target::Windows);
-    let ProjectIr::Windows(w) = &mut reserved.project else {
+    let Project::Windows(w) = &mut reserved.project else {
         panic!()
     };
     w.files.insert(
@@ -327,7 +319,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .contains("reserved desktop staging")
     );
     let mut inputs = app.project(Target::Linux);
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     l.packages.insert(
@@ -344,26 +336,6 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .contains("package backends")
     );
 }
-#[test]
-fn empty_identities_initialize_but_cannot_silently_replace_an_application() {
-    let app = App::new();
-    for target in [Target::Windows, Target::Linux] {
-        let mut empty = app.inputs(target).empty_project().unwrap();
-        assert!(empty.validate_structure().is_err());
-        let initialized = app.project(target).project;
-        empty.merge_from(&initialized).unwrap();
-        assert_eq!(empty, initialized);
-        let mut changed = initialized.clone();
-        match &mut changed {
-            ProjectIr::Windows(w) => w.application = "other".into(),
-            ProjectIr::Linux(l) => l.app_id = "other".into(),
-            _ => unreachable!(),
-        }
-        assert!(empty.merge_from(&changed).is_err());
-        assert_eq!(empty, initialized);
-    }
-}
-
 #[test]
 #[ignore = "requires rc.exe or llvm-rc; set WHISKER_TEST_RC"]
 fn windows_resource_compiler_accepts_manifest_icon_and_unicode_version_info() {

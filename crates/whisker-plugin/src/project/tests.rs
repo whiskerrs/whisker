@@ -14,7 +14,7 @@ fn fixture(index: usize) -> Value {
     serde_json::from_str(FIXTURES[index]).unwrap()
 }
 
-fn parse(value: Value) -> ProjectIr {
+fn parse(value: Value) -> Project {
     serde_json::from_value(value).unwrap()
 }
 
@@ -29,10 +29,10 @@ fn invalid(value: Value, message: &str) {
 #[test]
 fn every_platform_preserves_its_declaration_through_json() {
     for fixture in FIXTURES {
-        let project: ProjectIr = serde_json::from_str(fixture).unwrap();
+        let project: Project = serde_json::from_str(fixture).unwrap();
         project.validate_structure().unwrap();
         let wire = serde_json::to_string(&project).unwrap();
-        let decoded: ProjectIr = serde_json::from_str(&wire).unwrap();
+        let decoded: Project = serde_json::from_str(&wire).unwrap();
         assert_eq!(project, decoded);
         assert_eq!(wire, serde_json::to_string(&decoded).unwrap());
     }
@@ -41,7 +41,7 @@ fn every_platform_preserves_its_declaration_through_json() {
 #[test]
 fn plist_preserves_dictionary_arrays_data_and_dates() {
     let mut value = fixture(0);
-    value["project"]["apple"]["targets"]["share"]["info_plist"]["ExampleValues"] = json!({
+    value["project"]["targets"]["share"]["info_plist"]["ExampleValues"] = json!({
         "type": "array", "value": [
             {"type": "dict", "value": {"ratio": {"type": "real", "value": 0.25}}},
             {"type": "data", "value": [0, 1, 127, 255]},
@@ -50,8 +50,8 @@ fn plist_preserves_dictionary_arrays_data_and_dates() {
     });
     let project = parse(value.clone());
     assert_eq!(
-        serde_json::to_value(project).unwrap()["project"]["apple"]["targets"]["share"]["info_plist"],
-        value["project"]["apple"]["targets"]["share"]["info_plist"]
+        serde_json::to_value(project).unwrap()["project"]["targets"]["share"]["info_plist"],
+        value["project"]["targets"]["share"]["info_plist"]
     );
 }
 
@@ -60,24 +60,19 @@ fn unknown_fields_fail_instead_of_disappearing() {
     for index in 0..FIXTURES.len() {
         let mut value = fixture(index);
         value["project"]["unknown_future_field"] = json!({"enabled": true});
-        assert!(serde_json::from_value::<ProjectIr>(value).is_err());
+        assert!(serde_json::from_value::<Project>(value).is_err());
     }
     let mut value = fixture(0);
-    value["project"]["apple"]["targets"]["share"]["future_capability"] = json!(true);
-    assert!(serde_json::from_value::<ProjectIr>(value).is_err());
+    value["project"]["targets"]["share"]["future_capability"] = json!(true);
+    assert!(serde_json::from_value::<Project>(value).is_err());
 }
 
 #[test]
-fn all_platforms_reject_missing_entry_products() {
+fn a_project_cannot_be_read_without_its_app() {
     for index in 0..5 {
         let mut value = fixture(index);
-        let project = &mut value["project"];
-        if matches!(index, 0 | 2) {
-            project["apple"]["application"] = json!("missing");
-        } else {
-            project["application"] = json!("missing");
-        }
-        invalid(value, "unknown ID");
+        value["project"].as_object_mut().unwrap().remove("app");
+        assert!(serde_json::from_value::<Project>(value).is_err());
     }
     let mut value = fixture(5);
     value["project"]["wasm"]["kind"] = json!("bin");
@@ -87,19 +82,19 @@ fn all_platforms_reject_missing_entry_products() {
 #[test]
 fn apple_checks_embeds_swift_packages_schemes_and_cycles() {
     let mut value = fixture(0);
-    value["project"]["apple"]["targets"]["app"]["embeds"][0]["source"]["target"] = json!("missing");
+    value["project"]["app"]["embeds"][0]["source"]["target"] = json!("missing");
     invalid(value, "embedded product references unknown ID");
 
     let mut value = fixture(0);
-    value["project"]["apple"]["targets"]["app"]["dependencies"][0]["package"] = json!("missing");
+    value["project"]["app"]["dependencies"][0]["package"] = json!("missing");
     invalid(value, "Swift package references unknown ID");
 
     let mut value = fixture(0);
-    value["project"]["apple"]["schemes"]["Example"]["run_target"] = json!("missing");
+    value["project"]["schemes"]["Example"]["run_target"] = json!("missing");
     invalid(value, "scheme Example references unknown ID");
 
     let mut value = fixture(0);
-    value["project"]["apple"]["targets"]["share"]["dependencies"] = json!([
+    value["project"]["targets"]["share"]["dependencies"] = json!([
         {"kind": "target", "target": "app", "link": false}
     ]);
     invalid(value, "cyclic project dependencies");
@@ -115,11 +110,11 @@ fn android_distinguishes_feature_packaging_from_compile_dependencies() {
     parse(value).validate_structure().unwrap();
 
     let mut value = fixture(1);
-    value["project"]["modules"][":app"]["kind"]["config"]["dynamic_features"] = json!([":shared"]);
+    value["project"]["app"]["dynamic_features"] = json!([":shared"]);
     invalid(value, "not a dynamic feature");
 
     let mut value = fixture(1);
-    value["project"]["modules"][":app"]["dependencies"][0]["source"]["value"] = json!(":missing");
+    value["project"]["app"]["dependencies"][0]["source"]["value"] = json!(":missing");
     invalid(value, "Android module references unknown ID");
 }
 
@@ -164,12 +159,11 @@ fn project_paths_are_portable_and_validated_on_the_wire() {
         assert!(serde_json::from_value::<ProjectPath>(json!(path)).is_err());
     }
     let mut value = fixture(0);
-    value["project"]["apple"]["files"]["../escape"] =
-        json!({"kind": "app_file", "source": "input"});
-    assert!(serde_json::from_value::<ProjectIr>(value).is_err());
+    value["project"]["files"]["../escape"] = json!({"kind": "app_file", "source": "input"});
+    assert!(serde_json::from_value::<Project>(value).is_err());
 
     let mut value = fixture(0);
-    value["project"]["apple"]["files"]["Share/extra.swift"] =
+    value["project"]["files"]["Share/extra.swift"] =
         json!({"kind": "generated", "entry": {"contents": ""}});
     invalid(
         value,
@@ -179,7 +173,7 @@ fn project_paths_are_portable_and_validated_on_the_wire() {
 
 #[test]
 fn binary_resources_survive_the_model() {
-    let ProjectIr::Windows(project) = parse(fixture(3)) else {
+    let Project::Windows(project) = parse(fixture(3)) else {
         unreachable!()
     };
     let file = &project.files[&ProjectPath::new("assets/data.bin").unwrap()];

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../fixtures/web.json")).unwrap()
 }
-fn project(v: Value) -> WebProjectIr {
+fn project(v: Value) -> WebProject {
     serde_json::from_value(v["project"].clone()).unwrap()
 }
 #[test]
@@ -18,7 +18,7 @@ fn web_output_paths_are_encoded_and_owned() {
     p.base_path = "//elsewhere/".into();
     assert!(validate_web(&p).is_err());
     let mut p = project(fixture());
-    p.resources[0].destination = p.document.clone().unwrap();
+    p.resources[0].destination = p.document.clone();
     assert!(validate_web(&p).is_err());
     let mut p = project(fixture());
     p.resources[0].destination = ProjectPath::new("pkg").unwrap();
@@ -87,54 +87,4 @@ fn html_rejects_ambiguous_or_unserializable_structures() {
             .push(json!({"id":"invalid","element":element}));
         assert!(validate_web(&project(v)).is_err());
     }
-}
-#[test]
-fn web_named_html_and_native_json_merge_transactionally() {
-    let mut a = project(fixture());
-    let mut b = a.clone();
-    b.head.push(WebHtmlContribution {
-        id: "last".into(),
-        element: HtmlElement {
-            name: "meta".into(),
-            attributes: BTreeMap::new(),
-            children: vec![],
-        },
-    });
-    b.manifest
-        .as_mut()
-        .unwrap()
-        .properties
-        .insert("extension-member".into(), json!({"a":1}));
-    a.merge_from(&b).unwrap();
-    a.merge_from(&b).unwrap();
-    assert_eq!(a.head.len(), 4);
-    assert_eq!(a.head.last().unwrap().id, "last");
-    let before = a.clone();
-    let mut bad = a.clone();
-    bad.head.push(WebHtmlContribution {
-        id: "temporary".into(),
-        element: bad.head[0].element.clone(),
-    });
-    bad.manifest
-        .as_mut()
-        .unwrap()
-        .properties
-        .insert("extension-member".into(), json!({"a":2}));
-    assert!(a.merge_from(&bad).is_err());
-    assert_eq!(a, before);
-}
-
-#[test]
-fn empty_web_declarations_accept_an_application_and_additive_plugins() {
-    let mut empty = WebProjectIr::default();
-    assert!(validate_web(&empty).is_err());
-    empty.merge_from(&project(fixture())).unwrap();
-    validate_web(&empty).unwrap();
-    let additional = WebProjectIr {
-        html_attributes: [("dir".into(), Some("ltr".into()))].into(),
-        ..Default::default()
-    };
-    empty.merge_from(&additional).unwrap();
-    assert_eq!(empty.title, "Example");
-    assert_eq!(empty.html_attributes["dir"], Some("ltr".into()));
 }

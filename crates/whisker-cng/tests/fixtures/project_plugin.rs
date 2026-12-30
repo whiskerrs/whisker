@@ -1,5 +1,4 @@
 mod project_support;
-use whisker_plugin::project::ProjectUpdate;
 use whisker_plugin::project::protocol::{self, Descriptor, Request, Response};
 
 fn main() -> anyhow::Result<()> {
@@ -8,13 +7,15 @@ fn main() -> anyhow::Result<()> {
     let request: Request = protocol::decode(&bytes)?;
     // Fault injection only for wire validation tests; normal calls use the
     // same author-side runner as a real project plugin binary.
-    if let Request::Contribute { config, .. } = &request
+    if let Request::Apply {
+        config, project, ..
+    } = &request
         && let Some(fault) = config.get("__wire_fault").and_then(|v| v.as_str())
     {
         let descriptor = Descriptor::of(&project_support::Fixture);
-        let response = Response::Contribute {
+        let response = Response::Apply {
             descriptor: descriptor.clone(),
-            update: ProjectUpdate::Keep,
+            project: project.clone(),
         };
         let mut json: serde_json::Value = serde_json::from_slice(&protocol::encode(&response)?)?;
         match fault {

@@ -1,65 +1,23 @@
-//! Platform application plugins contribute the Cargo root and OS metadata.
+//! Standard Cargo root and OS metadata of Windows and Linux.
 use super::*;
 use std::collections::BTreeMap;
-use whisker_plugin::{FileEntry, PluginConfig};
+use whisker_plugin::FileEntry;
 
-macro_rules! application {
-    ($ty:ident, $config:ident, $platform:ident, $name:literal, $factory:ident) => {
-        pub struct $ty {
-            inputs: DesktopInputs,
-        }
-        #[derive(Default, serde::Serialize, serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        pub struct $config {}
-        impl PluginConfig for $config {
-            const NAME: &'static str = $name;
-        }
-        impl $ty {
-            pub const NAME: &'static str = $name;
-            pub fn new(inputs: DesktopInputs) -> Self {
-                Self { inputs }
-            }
-        }
-        impl ProjectPlugin for $ty {
-            type Config = $config;
-            fn contribute(&self, ctx: &ProjectContext, _: &Self::Config) -> Result<ProjectUpdate> {
-                if !matches!(ctx.project, ProjectIr::$platform(_)) {
-                    return Ok(ProjectUpdate::Keep);
-                }
-                ensure!(
-                    self.inputs.platform == crate::GenerationTarget::$platform,
-                    "application platform mismatch"
-                );
-                Ok(ProjectUpdate::Merge {
-                    project: Box::new(project(&self.inputs)?),
-                })
-            }
-        }
-        impl crate::ProjectEngine {
-            pub fn $factory(inputs: DesktopInputs) -> Self {
-                let mut engine = Self::with_initializer($ty::new(inputs));
-                engine.register_mobile_builtins();
-                engine
-            }
-        }
-    };
+impl DesktopInputs {
+    /// The standard project, before any plugin edits it.
+    pub fn project(&self) -> Result<Project> {
+        ensure!(
+            matches!(
+                self.platform,
+                crate::GenerationTarget::Windows | crate::GenerationTarget::Linux
+            ),
+            "DesktopInputs requires Windows or Linux"
+        );
+        declarations(self)
+    }
 }
-application!(
-    WindowsApplicationPlugin,
-    WindowsApplicationConfig,
-    Windows,
-    "whisker-windows-application",
-    with_windows_application
-);
-application!(
-    LinuxApplicationPlugin,
-    LinuxApplicationConfig,
-    Linux,
-    "whisker-linux-application",
-    with_linux_application
-);
 
-fn project(i: &DesktopInputs) -> Result<ProjectIr> {
+fn declarations(i: &DesktopInputs) -> Result<Project> {
     let platform = i.platform.as_str();
     let windows = i.platform == crate::GenerationTarget::Windows;
     let mut files = ProjectFiles::new();
@@ -216,12 +174,14 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
             );
             exe.icon = Some(path);
         }
-        Ok(ProjectIr::Windows(WindowsProjectIr {
-            application: "app".into(),
-            executables: [("app".into(), exe)].into(),
+        Ok(Project::Windows(Box::new(WindowsProject {
+            app: exe,
+            executables: BTreeMap::new(),
+            resources: vec![],
+            application_package: None,
+            packages: BTreeMap::new(),
             files,
-            ..Default::default()
-        }))
+        })))
     } else {
         let mut entry = DesktopEntry {
             entries: BTreeMap::from([
@@ -259,10 +219,10 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
                 .entries
                 .insert("Icon".into(), DesktopEntryValue::String(i.app_id.clone()));
         }
-        Ok(ProjectIr::Linux(LinuxProjectIr {
+        Ok(Project::Linux(Box::new(LinuxProject {
             app_id: i.app_id.clone(),
-            application: "app".into(),
-            executables: [("app".into(), executable)].into(),
+            app: executable,
+            executables: BTreeMap::new(),
             desktop_entries: [(
                 ProjectPath::new(format!("share/applications/{}.desktop", i.app_id))?,
                 entry,
@@ -270,8 +230,11 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
             .into(),
             resources,
             files,
-            ..Default::default()
-        }))
+            mime_packages: BTreeMap::new(),
+            metainfo: BTreeMap::new(),
+            dbus_services: BTreeMap::new(),
+            packages: BTreeMap::new(),
+        })))
     }
 }
 fn modules_package(i: &DesktopInputs) -> String {

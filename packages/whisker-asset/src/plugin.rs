@@ -1,9 +1,9 @@
-//! Asset declarations for the project plugin pipeline.
+//! The plugin that adds the assets to the platform projects.
 //!
 //! Configure with `app.project_plugin::<WhiskerAsset>(|c| { c.dir("assets"); });`.
 //! Paths are relative to the app crate. Directory contents retain their relative
-//! paths; individual files use their basename. The plugin enumerates inputs and
-//! returns AppFile declarations; renderers read, fingerprint, and copy the bytes.
+//! paths; individual files use their basename. The plugin declares each
+//! input as an AppFile; renderers read, fingerprint, and copy the bytes.
 //! Android uses the application module's main assets/whisker directory, iOS/macOS copy
 //! a whisker_assets folder into the application bundle, and Web distributes the
 //! logical paths at its configured URL prefix. Windows uses a sibling asset
@@ -15,9 +15,9 @@ use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
-use whisker_plugin::{PluginConfig, project::*};
+use whisker_plugin::project::*;
 
-const IOS_NAMESPACE: &str = "whisker_assets";
+const NAMESPACE: &str = "whisker_assets";
 const WEB_STAGING: &str = "whisker_assets";
 pub(crate) const WEB_BASE_META: &str = "whisker-asset-base";
 
@@ -54,11 +54,7 @@ impl WhiskerAssetConfig {
     }
 }
 
-impl PluginConfig for WhiskerAssetConfig {
-    const NAME: &'static str = "whisker-asset";
-}
-
-/// Bundles configured app assets through the declarative project pipeline.
+/// Bundles the configured assets with the app.
 pub struct WhiskerAsset;
 
 // Normalize host separators without lossy Unicode conversion. Accept ./assets
@@ -78,7 +74,7 @@ fn project_path(path: &Path) -> Result<ProjectPath> {
     ProjectPath::new(parts.join("/"))
 }
 
-// logical path -> app-relative source. Keeping sources in the IR lets the common
+// logical path -> app-relative source. Keeping sources in the project lets the common
 // staging layer preserve file modes and notice changes in bytes on regeneration.
 fn collect(cfg: &WhiskerAssetConfig, root: &Path) -> Result<BTreeMap<ProjectPath, ProjectPath>> {
     let mut assets = BTreeMap::new();
@@ -174,116 +170,83 @@ fn staged(assets: &BTreeMap<ProjectPath, ProjectPath>, prefix: &str) -> Result<P
         .collect()
 }
 
-impl ProjectPlugin for WhiskerAsset {
+impl Plugin for WhiskerAsset {
+    const NAME: &'static str = "whisker-asset";
     type Config = WhiskerAssetConfig;
+
     fn validate(&self, cfg: &Self::Config) -> Result<()> {
         for path in cfg.dirs.iter().chain(&cfg.files) {
             project_path(path)?;
         }
         Ok(())
     }
-    fn contribute(&self, ctx: &ProjectContext, cfg: &Self::Config) -> Result<ProjectUpdate> {
-        if cfg.dirs.is_empty() && cfg.files.is_empty() {
-            return Ok(ProjectUpdate::Keep);
-        }
-        self.validate(cfg)?;
-        let root = ctx
-            .app_crate_dir
-            .as_deref()
-            .context("whisker-asset: missing app crate dir")?;
-        let assets = collect(cfg, root)?;
+
+    fn apply(&self, project: &mut Project, app_dir: &Path, cfg: &Self::Config) -> Result<()> {
+        let assets = collect(cfg, app_dir)?;
         if assets.is_empty() {
-            return Ok(ProjectUpdate::Keep);
+            return Ok(());
         }
-        let project = match &ctx.project {
-            ProjectIr::Android(current) => {
-                let mut module = current
-                    .modules
-                    .get(&current.application)
-                    .context("whisker-asset: missing Android application module")?
-                    .clone();
-                let assets_root =
-                    ProjectPath::new(format!("{}/src/main/assets", module.directory.as_str()))?;
-                let AndroidModuleKind::Application(app) = &mut module.kind else {
-                    anyhow::bail!("whisker-asset: primary Android module is not an application");
-                };
-                let source_set = app.android.source_sets.entry("main".into()).or_default();
-                if !source_set.assets.contains(&assets_root) {
-                    source_set.assets.push(assets_root.clone());
+        match project {
+            Project::Android(android) => {
+                android
+                    .files
+                    .extend(staged(&assets, "app/src/main/assets/whisker")?);
+                let root = ProjectPath::new("app/src/main/assets")?;
+                let sources = &mut android.app.android.source_sets;
+                let main = sources.entry("main".into()).or_default();
+                if !main.assets.contains(&root) {
+                    main.assets.push(root);
                 }
-                ProjectIr::Android(Box::new(AndroidProjectIr {
-                    modules: [(current.application.clone(), module)].into(),
-                    files: staged(&assets, &format!("{}/whisker", assets_root.as_str()))?,
-                    ..Default::default()
-                }))
             }
-            ProjectIr::Ios(current) => ProjectIr::Ios(IosProjectIr {
-                apple: apple_assets(&current.apple, &assets)?,
-            }),
-            ProjectIr::Macos(current) => ProjectIr::Macos(MacosProjectIr {
-                apple: apple_assets(&current.apple, &assets)?,
-            }),
-            ProjectIr::Web(current) => {
+            Project::Ios(apple) | Project::Macos(apple) => {
+                apple.app.resources.push(AppleResource::Copy {
+                    resource: directory_resource(NAMESPACE.into())?,
+                });
+                apple.files.extend(staged(&assets, NAMESPACE)?);
+            }
+            Project::Web(web) => {
                 ensure!(
-                    !current.base_path.is_empty(),
+                    !web.base_path.is_empty(),
                     "whisker-asset: Web application must declare base_path first"
                 );
-                let resources = assets
-                    .keys()
-                    .map(|rel| {
-                        Ok(Resource {
-                            source: ProjectPath::new(format!("{WEB_STAGING}/{}", rel.as_str()))?,
-                            destination: rel.clone(),
-                            kind: ResourceKind::File,
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                ProjectIr::Web(Box::new(WebProjectIr {
-                    files: staged(&assets, WEB_STAGING)?,
-                    resources,
-                    head: vec![WebHtmlContribution {
-                        id: WEB_BASE_META.into(),
-                        element: HtmlElement {
-                            name: "meta".into(),
-                            attributes: [
-                                ("name".into(), Some(WEB_BASE_META.into())),
-                                ("content".into(), Some(current.base_path.clone())),
-                            ]
-                            .into(),
-                            children: vec![],
-                        },
-                    }],
-                    ..Default::default()
-                }))
+                web.files.extend(staged(&assets, WEB_STAGING)?);
+                for path in assets.keys() {
+                    web.resources.push(Resource {
+                        source: ProjectPath::new(format!("{WEB_STAGING}/{}", path.as_str()))?,
+                        destination: path.clone(),
+                        kind: ResourceKind::File,
+                    });
+                }
+                web.head.push(WebHtmlContribution {
+                    id: WEB_BASE_META.into(),
+                    element: HtmlElement {
+                        name: "meta".into(),
+                        attributes: [
+                            ("name".into(), Some(WEB_BASE_META.into())),
+                            ("content".into(), Some(web.base_path.clone())),
+                        ]
+                        .into(),
+                        children: vec![],
+                    },
+                });
             }
-            ProjectIr::Windows(current) => {
-                let exe = &current
-                    .executables
-                    .get(&current.application)
-                    .context("whisker-asset: missing Windows application")?
-                    .executable;
-                let directory = exe
+            Project::Windows(windows) => {
+                let directory = windows
+                    .app
+                    .executable
                     .destination
                     .as_str()
                     .rsplit_once('/')
                     .map(|(dir, _)| format!("{dir}/"))
                     .unwrap_or_default();
-                ProjectIr::Windows(WindowsProjectIr {
-                    files: staged(&assets, IOS_NAMESPACE)?,
-                    resources: vec![Resource {
-                        source: ProjectPath::new(IOS_NAMESPACE)?,
-                        destination: ProjectPath::new(format!("{directory}{IOS_NAMESPACE}"))?,
-                        kind: ResourceKind::Directory,
-                    }],
-                    ..Default::default()
-                })
+                windows.files.extend(staged(&assets, NAMESPACE)?);
+                windows
+                    .resources
+                    .push(directory_resource(format!("{directory}{NAMESPACE}"))?);
             }
-            ProjectIr::Linux(current) => {
-                let exe = current
-                    .executables
-                    .get(&current.application)
-                    .context("whisker-asset: missing Linux application")?;
-                let binary = exe
+            Project::Linux(linux) => {
+                let binary = linux
+                    .app
                     .destination
                     .as_str()
                     .strip_prefix("bin/")
@@ -291,45 +254,19 @@ impl ProjectPlugin for WhiskerAsset {
                     .context(
                         "whisker-asset: Linux application must be installed directly in bin/",
                     )?;
-                ProjectIr::Linux(LinuxProjectIr {
-                    files: staged(&assets, IOS_NAMESPACE)?,
-                    resources: vec![Resource {
-                        source: ProjectPath::new(IOS_NAMESPACE)?,
-                        destination: ProjectPath::new(format!("share/{binary}/{IOS_NAMESPACE}"))?,
-                        kind: ResourceKind::Directory,
-                    }],
-                    ..Default::default()
-                })
+                let destination = format!("share/{binary}/{NAMESPACE}");
+                linux.files.extend(staged(&assets, NAMESPACE)?);
+                linux.resources.push(directory_resource(destination)?);
             }
-        };
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(project),
-        })
+        }
+        Ok(())
     }
 }
 
-fn apple_assets(
-    current: &AppleProjectIr,
-    assets: &BTreeMap<ProjectPath, ProjectPath>,
-) -> Result<AppleProjectIr> {
-    let mut target = current
-        .targets
-        .get(&current.application)
-        .context("whisker-asset: missing Apple application target")?
-        .clone();
-    let folder = AppleResource::Copy {
-        resource: Resource {
-            source: ProjectPath::new(IOS_NAMESPACE)?,
-            destination: ProjectPath::new(IOS_NAMESPACE)?,
-            kind: ResourceKind::Directory,
-        },
-    };
-    if !target.resources.contains(&folder) {
-        target.resources.push(folder);
-    }
-    Ok(AppleProjectIr {
-        targets: [(current.application.clone(), target)].into(),
-        files: staged(assets, IOS_NAMESPACE)?,
-        ..Default::default()
+fn directory_resource(destination: String) -> Result<Resource> {
+    Ok(Resource {
+        source: ProjectPath::new(NAMESPACE)?,
+        destination: ProjectPath::new(destination)?,
+        kind: ResourceKind::Directory,
     })
 }

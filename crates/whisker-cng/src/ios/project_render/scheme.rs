@@ -6,8 +6,8 @@ fn xml(s: &str) -> String {
         .replace('\r', "&#13;")
         .replace('\t', "&#9;")
 }
-fn reference(id: &str, apple: &AppleProjectIr, container: &str) -> Result<String> {
-    let target = &apple.targets[id];
+fn reference(id: &str, apple: &AppleProject, container: &str) -> Result<String> {
+    let target = apple_targets(apple)[id];
     let name = if target.kind == AppleTargetKind::Native {
         let (ext, _, prefix) = product_kind(target)?;
         format!("{prefix}{}{ext}", target.product_name)
@@ -25,7 +25,7 @@ fn reference(id: &str, apple: &AppleProjectIr, container: &str) -> Result<String
 fn actions(
     scripts: &[AppleSchemeScript],
     name: &str,
-    apple: &AppleProjectIr,
+    apple: &AppleProject,
     container: &str,
 ) -> Result<String> {
     if scripts.is_empty() {
@@ -51,7 +51,7 @@ fn actions(
 fn options(
     s: &AppleScheme,
     action: AppleSchemeAction,
-    apple: &AppleProjectIr,
+    apple: &AppleProject,
     container: &str,
 ) -> Result<String> {
     let Some(o) = s.action_options.get(&action) else {
@@ -93,7 +93,7 @@ fn options(
     }
     Ok(out)
 }
-pub(super) fn render(s: &AppleScheme, apple: &AppleProjectIr, container: &str) -> Result<String> {
+pub(super) fn render(s: &AppleScheme, apple: &AppleProject, container: &str) -> Result<String> {
     let yes = |v: Option<bool>| if v.unwrap_or(true) { "YES" } else { "NO" };
     let mut out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Scheme LastUpgradeVersion=\"1600\" version=\"1.7\"><BuildAction parallelizeBuildables=\"YES\" buildImplicitDependencies=\"YES\">".to_string();
     out += &options(s, AppleSchemeAction::Build, apple, container)?;

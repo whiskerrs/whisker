@@ -1,7 +1,10 @@
 #![cfg(feature = "generate")]
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use whisker_cng::{Config, ProjectEngine, web::*};
-use whisker_plugin::{FileEntry, PluginConfig, project::*};
+use whisker_plugin::{FileEntry, project::*};
 fn root() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
@@ -26,10 +29,7 @@ fn inputs() -> WebInputs {
     .unwrap()
 }
 fn base() -> WebProjectInputs {
-    let result = ProjectEngine::with_web_application(inputs())
-        .compose(&Config::default(), &ProjectIr::Web(Box::default()))
-        .unwrap();
-    let ProjectIr::Web(project) = result.project else {
+    let Project::Web(project) = inputs().project().unwrap() else {
         panic!()
     };
     WebProjectInputs {
@@ -46,7 +46,7 @@ fn path(v: &str) -> ProjectPath {
 fn text(files: &BTreeMap<ProjectPath, FileEntry>, name: &str) -> String {
     String::from_utf8(files[&path(name)].to_bytes().unwrap()).unwrap()
 }
-fn resource(project: &mut WebProjectIr, source: &str, dest: &str, content: &str) {
+fn resource(project: &mut WebProject, source: &str, dest: &str, content: &str) {
     project.files.insert(
         path(source),
         ProjectFile::Generated {
@@ -59,41 +59,26 @@ fn resource(project: &mut WebProjectIr, source: &str, dest: &str, content: &str)
         kind: ResourceKind::File,
     });
 }
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Options;
-impl PluginConfig for Options {
-    const NAME: &'static str = "a-web-feature";
-}
 struct Feature;
-impl ProjectPlugin for Feature {
-    type Config = Options;
-    fn contribute(&self, ctx: &ProjectContext, _: &Options) -> anyhow::Result<ProjectUpdate> {
-        let ProjectIr::Web(original) = &ctx.project else {
-            return Ok(ProjectUpdate::Keep);
-        };
-        assert!(original.wasm.is_some());
-        let mut project = original.clone();
-        project.title = "Edited <Web> & title".into();
-        resource(
-            &mut project,
-            "input/data.json",
-            "data.json",
-            "{\"ok\":true}",
-        );
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(ProjectIr::Web(project)),
-            reason: "set feature document title and data".into(),
-        })
+impl Plugin for Feature {
+    const NAME: &'static str = "a-web-feature";
+    type Config = ();
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        if let Project::Web(project) = project {
+            project.title = "Edited <Web> & title".into();
+            resource(project, "input/data.json", "data.json", "{\"ok\":true}");
+        }
+        Ok(())
     }
 }
 #[test]
 fn application_and_feature_plugins_determine_the_final_document_and_distribution() {
-    let mut engine = ProjectEngine::with_web_application(inputs());
+    let mut engine = ProjectEngine::with_builtins(".");
     engine.register(Feature);
     let result = engine
-        .compose(&Config::default(), &ProjectIr::Web(Box::default()))
+        .compose(&Config::default(), inputs().project().unwrap())
         .unwrap();
-    let ProjectIr::Web(project) = result.project else {
+    let Project::Web(project) = result.project else {
         panic!()
     };
     let input = WebProjectInputs {
@@ -251,7 +236,7 @@ fn backend_rejects_unsupported_headers_and_unowned_build_outputs() {
             .contains("hosting adapter")
     );
     input.project.response_headers.clear();
-    input.project.wasm.as_mut().unwrap().target = "other".into();
+    input.project.wasm.target = "other".into();
     assert!(
         render_project(&input)
             .unwrap_err()

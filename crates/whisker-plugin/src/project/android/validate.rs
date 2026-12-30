@@ -1,17 +1,30 @@
 //! Structural Android validation without evaluating Gradle configurations
 
 use super::*;
+use crate::project::entries::android_modules;
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 
-pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result<()> {
+pub(in crate::project) fn validate_android(project: &AndroidProject) -> Result<()> {
     ensure!(
-        matches!(
-            module(project, &project.application)?.kind,
-            AndroidModuleKind::Application(_)
-        ),
-        "Android application must refer to an application module"
+        !project.modules.contains_key(":app"),
+        "module ID \":app\" belongs to the app itself"
     );
+    nonempty(&project.app.application_id, "application ID")?;
+    ensure!(
+        project.app.manifest.name == "manifest",
+        "the root of the app manifest must be <manifest>"
+    );
+    ensure!(
+        project
+            .app
+            .android
+            .source_sets
+            .get("main")
+            .is_none_or(|main| main.manifest.is_none()),
+        "the main manifest of the app belongs in AndroidApp::manifest"
+    );
+    let modules = &android_modules(project);
     validate_script(&project.root_build)?;
     validate_plugins(&project.settings.plugins)?;
     validate_repositories(&project.settings.plugin_management.repositories)?;
@@ -22,7 +35,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
         nonempty(version, "plugin version")?;
     }
     let mut directories = BTreeSet::new();
-    for (id, entry) in &project.modules {
+    for (id, entry) in modules {
         ensure!(
             id.starts_with(':')
                 && id[1..].split(':').all(|part| !part.is_empty()
@@ -40,7 +53,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
         for dependency in &entry.dependencies {
             nonempty(&dependency.configuration, "dependency configuration")?;
             if let GradleDependencySource::Project(target) = &dependency.source {
-                module(project, target)?;
+                module(modules, target)?;
             }
         }
         match &entry.kind {
@@ -48,7 +61,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
                 validate_build(&app.android)?;
                 unique(&app.dynamic_features, "dynamic feature")?;
                 for target in &app.dynamic_features {
-                    let AndroidModuleKind::DynamicFeature(feature) = &module(project, target)?.kind
+                    let AndroidModuleKind::DynamicFeature(feature) = &module(modules, target)?.kind
                     else {
                         anyhow::bail!("module {target} is not a dynamic feature");
                     };
@@ -61,7 +74,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
                 unique(&app.asset_packs, "asset pack")?;
                 let mut names = BTreeSet::new();
                 for target in &app.asset_packs {
-                    let AndroidModuleKind::AssetPack(pack) = &module(project, target)?.kind else {
+                    let AndroidModuleKind::AssetPack(pack) = &module(modules, target)?.kind else {
                         anyhow::bail!("module {target} is not an asset pack");
                     };
                     ensure!(
@@ -74,7 +87,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
             AndroidModuleKind::Library(build) => validate_build(build)?,
             AndroidModuleKind::DynamicFeature(feature) => {
                 validate_build(&feature.android)?;
-                let AndroidModuleKind::Application(base) = &module(project, &feature.base)?.kind
+                let AndroidModuleKind::Application(base) = &module(modules, &feature.base)?.kind
                 else {
                     anyhow::bail!("feature {id} base must be an application");
                 };
@@ -88,7 +101,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
                 validate_build(&test.android)?;
                 ensure!(
                     matches!(
-                        module(project, &test.target)?.kind,
+                        module(modules, &test.target)?.kind,
                         AndroidModuleKind::Application(_)
                     ),
                     "test module {id} target must be an application"
@@ -120,9 +133,8 @@ pub(in crate::project) fn validate_android(project: &AndroidProjectIr) -> Result
     Ok(())
 }
 
-fn module<'a>(project: &'a AndroidProjectIr, id: &str) -> Result<&'a AndroidModule> {
-    project
-        .modules
+fn module<'a>(modules: &'a BTreeMap<String, AndroidModule>, id: &str) -> Result<&'a AndroidModule> {
+    modules
         .get(id)
         .ok_or_else(|| anyhow::anyhow!("Android module references unknown ID {id:?}"))
 }

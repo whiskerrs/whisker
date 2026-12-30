@@ -1,66 +1,63 @@
 {
   "platform": "windows",
   "project": {
-    "application": "app",
-    "executables": {
-      "app": {
-        "executable": {
-          "source": {
-            "kind": "cargo",
-            "value": {
-              "manifest": "Host/Cargo.toml",
-              "package": "example-host",
-              "target": "example-host",
-              "kind": "bin",
-              "default_features": true
-            }
-          },
-          "destination": "Example.exe"
-        },
-        "manifest": {
-          "name": "assembly",
-          "attributes": {
-            "xmlns": "urn:schemas-microsoft-com:asm.v1",
-            "manifestVersion": "1.0"
-          },
-          "children": [
-            {
-              "kind": "element",
-              "value": {
-                "name": "assemblyIdentity",
-                "attributes": {
-                  "type": "win32",
-                  "name": "Example",
-                  "version": "1.0.0.0"
-                }
-              }
-            }
-          ]
-        },
-        "icon": "assets/icon.ico",
-        "version_info": {
-          "file_version": [
-            1,
-            2,
-            0,
-            3
-          ],
-          "product_version": [
-            1,
-            2,
-            0,
-            0
-          ],
-          "strings": {
-            "040904b0": {
-              "ProductName": "Example"
-            }
+    "app": {
+      "executable": {
+        "source": {
+          "kind": "cargo",
+          "value": {
+            "manifest": "Host/Cargo.toml",
+            "package": "example-host",
+            "target": "example-host",
+            "kind": "bin",
+            "default_features": true
           }
         },
-        "resource_scripts": [
-          "native/extra.rc"
+        "destination": "Example.exe"
+      },
+      "manifest": {
+        "name": "assembly",
+        "attributes": {
+          "xmlns": "urn:schemas-microsoft-com:asm.v1",
+          "manifestVersion": "1.0"
+        },
+        "children": [
+          {
+            "kind": "element",
+            "value": {
+              "name": "assemblyIdentity",
+              "attributes": {
+                "type": "win32",
+                "name": "Example",
+                "version": "1.0.0.0"
+              }
+            }
+          }
         ]
-      }
+      },
+      "icon": "assets/icon.ico",
+      "version_info": {
+        "file_version": [
+          1,
+          2,
+          0,
+          3
+        ],
+        "product_version": [
+          1,
+          2,
+          0,
+          0
+        ],
+        "strings": {
+          "040904b0": {
+            "ProductName": "Example"
+          }
+        }
+      },
+      "resource_scripts": [
+        "native/extra.rc"
+      ]
     },
     "resources": [
       {

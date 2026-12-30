@@ -3,11 +3,12 @@ use super::*;
 use crate::project_files::{check_destination, insert, stage_declared};
 use std::collections::{BTreeMap, BTreeSet};
 use whisker_plugin::FileEntry;
+use whisker_plugin::project::__private::{linux_executables, windows_executables};
 const PLAN: &str = ".whisker/desktop-build.json";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DesktopProjectInputs {
-    pub project: ProjectIr,
+    pub project: Project,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
 }
@@ -79,24 +80,27 @@ impl DesktopBuildPlan {
             }
         }
         if self.platform == crate::GenerationTarget::Windows {
-            ProjectIr::Windows(WindowsProjectIr {
-                application: self.application.clone(),
-                executables: self
-                    .executables
-                    .iter()
-                    .map(|(id, e)| {
-                        (
-                            id.clone(),
-                            WindowsExecutable {
-                                executable: e.clone(),
-                                manifest: None,
-                                icon: None,
-                                version_info: None,
-                                resource_scripts: vec![],
-                            },
-                        )
-                    })
-                    .collect(),
+            let mut executables: BTreeMap<_, _> = self
+                .executables
+                .iter()
+                .map(|(id, e)| {
+                    (
+                        id.clone(),
+                        WindowsExecutable {
+                            executable: e.clone(),
+                            manifest: None,
+                            icon: None,
+                            version_info: None,
+                            resource_scripts: vec![],
+                        },
+                    )
+                })
+                .collect();
+            Project::Windows(Box::new(WindowsProject {
+                app: executables
+                    .remove(&self.application)
+                    .context("missing desktop application")?,
+                executables,
                 resources: self
                     .files
                     .iter()
@@ -106,8 +110,10 @@ impl DesktopBuildPlan {
                         kind: ResourceKind::File,
                     })
                     .collect(),
-                ..Default::default()
-            })
+                application_package: None,
+                packages: BTreeMap::new(),
+                files: BTreeMap::new(),
+            }))
             .validate_structure()?;
         }
         Ok(())
@@ -144,32 +150,33 @@ pub fn distribution_files(
 }
 pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     inputs.project.validate_structure()?;
-    let (platform, application, executables, resources, declared) = match &inputs.project {
-        ProjectIr::Windows(w) => {
+    let (platform, executables, resources, declared) = match &inputs.project {
+        Project::Windows(w) => {
             ensure!(
                 w.packages.is_empty() && w.application_package.is_none(),
                 "MSIX packaging is not supported by the Cargo distribution backend"
             );
             (
                 crate::GenerationTarget::Windows,
-                &w.application,
-                w.executables
-                    .iter()
-                    .map(|(id, e)| (id.clone(), e.executable.clone()))
+                windows_executables(w)
+                    .into_iter()
+                    .map(|(id, e)| (id.to_owned(), e.executable.clone()))
                     .collect(),
                 &w.resources,
                 &w.files,
             )
         }
-        ProjectIr::Linux(l) => {
+        Project::Linux(l) => {
             ensure!(
                 l.packages.is_empty(),
                 "Linux package backends (Flatpak/recipes) are not connected; use the installation tree"
             );
             (
                 crate::GenerationTarget::Linux,
-                &l.application,
-                l.executables.clone(),
+                linux_executables(l)
+                    .into_iter()
+                    .map(|(id, e)| (id.to_owned(), e.clone()))
+                    .collect(),
                 &l.resources,
                 &l.files,
             )
@@ -197,7 +204,7 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
     let mut plan = DesktopBuildPlan {
         version: 1,
         platform,
-        application: application.clone(),
+        application: "app".into(),
         executables,
         files: BTreeMap::new(),
         cargo_selection: inputs.cargo_selection.for_platform(platform),
@@ -205,7 +212,7 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
     for resource in resources {
         add_resource(&mut plan.files, &files, resource)?;
     }
-    if let ProjectIr::Linux(l) = &inputs.project {
+    if let Project::Linux(l) = &inputs.project {
         let mut metadata = BTreeMap::new();
         for (path, entry) in &l.desktop_entries {
             metadata.insert(path.clone(), super::metadata::desktop(entry)?);
@@ -231,8 +238,8 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
     // A manifest is a package, not a binary: group Windows resources by package
     // and use compile_for to attach them only to the declared bin.
     let mut scripts: BTreeMap<ProjectPath, Vec<(String, String)>> = BTreeMap::new();
-    if let ProjectIr::Windows(w) = &inputs.project {
-        for (index, exe) in w.executables.values().enumerate() {
+    if let Project::Windows(w) = &inputs.project {
+        for (index, exe) in windows_executables(w).into_values().enumerate() {
             if exe.manifest.is_none()
                 && exe.icon.is_none()
                 && exe.version_info.is_none()
@@ -364,13 +371,13 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
     )?;
     crate::project_files::validate(&files)?;
     // Expanded directory contents need native filename checks too.
-    if let ProjectIr::Windows(w) = &inputs.project {
+    if let Project::Windows(w) = &inputs.project {
         let mut expanded = w.clone();
         expanded.files = files
             .iter()
             .map(|(p, e)| (p.clone(), ProjectFile::Generated { entry: e.clone() }))
             .collect();
-        ProjectIr::Windows(expanded).validate_structure()?;
+        Project::Windows(expanded).validate_structure()?;
     }
     Ok(files)
 }
@@ -432,7 +439,7 @@ pub fn sync_project(out: &Path, inputs: &DesktopProjectInputs) -> Result<bool> {
         for entry in std::fs::read_dir(out)? {
             let entry = entry?;
             if entry.file_name().to_str().is_some_and(|name| {
-                if matches!(inputs.project, ProjectIr::Windows(_)) {
+                if matches!(inputs.project, Project::Windows(_)) {
                     name.eq_ignore_ascii_case("target")
                 } else {
                     name == "target"

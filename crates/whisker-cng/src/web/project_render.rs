@@ -9,7 +9,7 @@ const OUTPUT_ROOT: &str = ".whisker/web-output";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebProjectInputs {
-    pub project: WebProjectIr,
+    pub project: WebProject,
     /// By crate name.
     pub typescript: BTreeMap<String, TypeScriptSources>,
     pub app_crate_dir: Option<PathBuf>,
@@ -151,7 +151,7 @@ pub fn sync_project(out_dir: &Path, inputs: &WebProjectInputs) -> Result<bool> {
 }
 pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     let web = &inputs.project;
-    ProjectIr::Web(Box::new(web.clone())).validate_structure()?;
+    Project::Web(Box::new(web.clone())).validate_structure()?;
     ensure!(
         web.response_headers.is_empty(),
         "Web response_headers require a hosting adapter; the current static backend cannot apply them"
@@ -169,7 +169,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
         );
     }
     let mut distribution = BTreeMap::new();
-    let doc = web.document.as_ref().unwrap();
+    let doc = &web.document;
     insert(&mut files, doc.clone(), FileEntry::text(document(web)?))?;
     distribution.insert(doc.clone(), doc.clone());
     for resource in &web.resources {
@@ -226,7 +226,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
             worker.script.as_str()
         );
     }
-    let wasm = web.wasm.as_ref().unwrap();
+    let wasm = &web.wasm;
     let cargo_file = files
         .get(&wasm.manifest)
         .context("Web Cargo manifest must be staged")?;
@@ -340,7 +340,7 @@ fn element(e: &HtmlElement) -> Result<String> {
     out.push_str(&format!("</{}>", e.name));
     Ok(out)
 }
-fn document(web: &WebProjectIr) -> Result<String> {
+fn document(web: &WebProject) -> Result<String> {
     ensure!(
         !web.title.contains('\0') && !web.lang.contains('\0'),
         "Web title/lang contains a null character"

@@ -2,51 +2,14 @@
 use super::*;
 use whisker_plugin::project::*;
 
-/// Whisker's standard Android application contribution.
-///
-/// Resolves native declarations from application inputs and returns Merge, just
-/// like a library plugin. Register with ProjectEngine::with_initializer to run
-/// before feature plugins. Inputs may include resolved legacy contributions;
-/// they are never reapplied after project plugins run.
-pub struct ApplicationPlugin {
-    inputs: AndroidInputs,
-}
-
-/// The application's settings come from AndroidInputs; no second override set
-/// is accepted through Config.plugins.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplicationPluginConfig {}
-
-impl whisker_plugin::PluginConfig for ApplicationPluginConfig {
-    const NAME: &'static str = ApplicationPlugin::NAME;
-}
-
-impl ApplicationPlugin {
-    /// Stable identity used in ordering constraints and composition reports.
-    pub const NAME: &'static str = "whisker-android-application";
-
-    /// Capture resolved application settings and native toolchain inputs.
-    pub fn new(inputs: AndroidInputs) -> Self {
-        Self { inputs }
+impl AndroidInputs {
+    /// The standard project, before any plugin edits it.
+    pub fn project(&self) -> Result<Project> {
+        Ok(Project::Android(Box::new(declarations(self)?)))
     }
 }
 
-impl ProjectPlugin for ApplicationPlugin {
-    type Config = ApplicationPluginConfig;
-
-    fn contribute(&self, context: &ProjectContext, _: &Self::Config) -> Result<ProjectUpdate> {
-        if !matches!(context.project, ProjectIr::Android(_)) {
-            return Ok(ProjectUpdate::Keep);
-        }
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Android(Box::new(declarations(&self.inputs)?))),
-        })
-    }
-}
-
-/// Build the declarations owned by the standard application plugin.
-pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
+pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
     crate::background::AppBackground::parse(&inputs.background)?;
     anyhow::ensure!(
         inputs.application_id.split('.').all(|part| {
@@ -175,7 +138,6 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
     build.source_sets.insert(
         "main".into(),
         AndroidSourceSet {
-            manifest: Some(manifest(inputs)),
             sources: vec![
                 ProjectPath::new("app/src/main/java")?,
                 ProjectPath::new("app/src/main/kotlin")?,
@@ -183,14 +145,12 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
             ..Default::default()
         },
     );
-    let mut module = AndroidModule {
-        directory: ProjectPath::new("app")?,
-        kind: AndroidModuleKind::Application(AndroidApplication {
-            android: build,
-            application_id: Some(inputs.application_id.clone()),
-            dynamic_features: vec![],
-            asset_packs: vec![],
-        }),
+    let mut app = AndroidApp {
+        application_id: inputs.application_id.clone(),
+        manifest: manifest(inputs),
+        android: build,
+        dynamic_features: vec![],
+        asset_packs: vec![],
         build: GradleBuildScript {
             plugins: [
                 "com.android.application",
@@ -207,12 +167,12 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         }],
     };
     for entry in &inputs.extra_gradle_plugins {
-        add_plugin(&mut module.build, entry);
+        add_plugin(&mut app.build, entry);
     }
-    module.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n{}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version)), render_extra_gradle_dependencies(&inputs.extra_gradle_dependencies)));
-    let mut project = AndroidProjectIr {
-        application: ":app".into(),
-        modules: BTreeMap::from([(":app".into(), module)]),
+    app.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n{}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version)), render_extra_gradle_dependencies(&inputs.extra_gradle_dependencies)));
+    let mut project = AndroidProject {
+        app,
+        modules: BTreeMap::new(),
         settings: GradleSettings {
             plugin_management: GradlePluginManagement {
                 statements: vec![render(

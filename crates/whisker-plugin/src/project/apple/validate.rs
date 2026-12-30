@@ -1,16 +1,21 @@
 use super::*;
+use crate::project::entries::apple_targets;
 use crate::project::validate::{acyclic, files, ids, reference, unique_paths};
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()> {
+pub(in crate::project) fn validate_apple(project: &AppleProject) -> Result<()> {
     ids(project.targets.keys())?;
     ids(project.swift_packages.keys())?;
     ids(project.schemes.keys())?;
     ids(project.configurations.keys())?;
-    reference(&project.targets, &project.application, "Apple application")?;
     ensure!(
-        project.targets[&project.application].kind == AppleTargetKind::Native,
+        !project.targets.contains_key("app"),
+        "target ID \"app\" belongs to the app itself"
+    );
+    let targets = apple_targets(project);
+    ensure!(
+        project.app.kind == AppleTargetKind::Native,
         "Apple application must produce a native product"
     );
     files(&project.files)?;
@@ -20,7 +25,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
     // Conditional dependencies are checked independently for each native platform
     // token. An empty token selects only unconditional edges.
     let mut platforms = BTreeSet::from([String::new()]);
-    for target in project.targets.values() {
+    for target in targets.values() {
         for dep in &target.dependencies {
             platforms.extend(filters(dep).iter().cloned());
         }
@@ -28,7 +33,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
             platforms.extend(embed.platform_filters.iter().cloned());
         }
     }
-    for (id, target) in &project.targets {
+    for (id, target) in &targets {
         ensure!(
             !target.product_name.trim().is_empty(),
             "empty Apple product name: {id}"
@@ -68,7 +73,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
         let mut dependency_ids = BTreeSet::new();
         for d in &target.dependencies {
             ensure!(
-                dependency_ids.insert(super::compose::dependency_key(d)),
+                dependency_ids.insert(dependency_key(d)),
                 "duplicate Apple dependency in {id}"
             );
             unique_strings(filters(d), "platform filter")?;
@@ -76,10 +81,10 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
                 AppleDependency::Target {
                     target, link, weak, ..
                 } => {
-                    reference(&project.targets, target, &format!("target {id} dependency"))?;
+                    reference(&targets, target, &format!("target {id} dependency"))?;
                     ensure!(!weak || *link, "weak target dependency requires linking");
                     ensure!(
-                        !link || project.targets[target].kind == AppleTargetKind::Native,
+                        !link || targets[target.as_str()].kind == AppleTargetKind::Native,
                         "cannot link aggregate target"
                     );
                 }
@@ -109,13 +114,9 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
             );
             match &embed.source {
                 AppleEmbedSource::Target { target } => {
-                    reference(
-                        &project.targets,
-                        target,
-                        &format!("target {id} embedded product"),
-                    )?;
+                    reference(&targets, target, &format!("target {id} embedded product"))?;
                     ensure!(
-                        project.targets[target].kind == AppleTargetKind::Native,
+                        targets[target.as_str()].kind == AppleTargetKind::Native,
                         "cannot embed aggregate target"
                     );
                 }
@@ -183,7 +184,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
     for platform in platforms {
         let active = |filters: &[String]| filters.is_empty() || filters.contains(&platform);
         let mut graph = BTreeMap::new();
-        for (id, target) in &project.targets {
+        for (id, target) in &targets {
             let mut edges = BTreeSet::new();
             for dep in &target.dependencies {
                 if let AppleDependency::Target {
@@ -203,7 +204,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
                     edges.insert(target.as_str());
                 }
             }
-            graph.insert(id.as_str(), edges);
+            graph.insert(*id, edges);
         }
         acyclic(graph)?;
     }
@@ -214,7 +215,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
             .chain(&scheme.test_targets)
             .chain(&scheme.run_target)
         {
-            reference(&project.targets, target, &format!("scheme {id}"))?;
+            reference(&targets, target, &format!("scheme {id}"))?;
         }
         for config in [
             Some(&scheme.run_configuration),
@@ -246,7 +247,7 @@ pub(in crate::project) fn validate_apple(project: &AppleProjectIr) -> Result<()>
                         "duplicate or empty scheme script name"
                     );
                     if let Some(target) = &script.environment_target {
-                        reference(&project.targets, target, "scheme action environment")?;
+                        reference(&targets, target, "scheme action environment")?;
                     }
                 }
             }
@@ -299,4 +300,38 @@ fn build_path(path: &AppleBuildPath) -> Result<()> {
         ),
     }
     Ok(())
+}
+
+fn dependency_key(d: &AppleDependency) -> (String, Vec<String>) {
+    match d {
+        AppleDependency::Target {
+            target,
+            platform_filters,
+            ..
+        } => (format!("target:{target}"), platform_filters.clone()),
+        AppleDependency::SwiftProduct {
+            package,
+            product,
+            platform_filters,
+            ..
+        } => (
+            format!("package:{package}/{product}"),
+            platform_filters.clone(),
+        ),
+        AppleDependency::SystemFramework {
+            name,
+            platform_filters,
+            ..
+        } => (format!("system:{name}"), platform_filters.clone()),
+        AppleDependency::BuildOutput {
+            path,
+            platform_filters,
+            ..
+        } => (format!("build-output:{path:?}"), platform_filters.clone()),
+        AppleDependency::File {
+            path,
+            platform_filters,
+            ..
+        } => (format!("file:{}", path.as_str()), platform_filters.clone()),
+    }
 }

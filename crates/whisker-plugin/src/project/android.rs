@@ -9,25 +9,18 @@ use super::{ProjectFiles, ProjectPath, XmlElement};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-mod compose;
-mod manifest;
 mod validate;
-pub use manifest::*;
 pub(super) use validate::validate_android;
 
-/// An Android application's Gradle project, keyed by project paths such as `:app`
+/// The Gradle project of an Android app
 ///
-/// Default is an empty composition input, not a valid finished application.
-/// Plugins supply the primary application and modules before final validation.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Other declarations refer to the app's module as `":app"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AndroidProjectIr {
-    /// ID of the primary application module. Empty means undeclared during
-    /// composition; final validation requires an existing application module.
-    /// Merge fills an empty ID, ignores an empty contribution, and rejects
-    /// differing nonempty IDs.
-    pub application: String,
-    /// All included modules, including custom or externally owned modules.
+pub struct AndroidProject {
+    /// The app itself.
+    pub app: AndroidApp,
+    /// Modules besides the app, by Gradle path such as `:widget`.
     #[serde(default)]
     pub modules: BTreeMap<String, AndroidModule>,
     /// Settings script and dependency resolution scopes.
@@ -42,6 +35,30 @@ pub struct AndroidProjectIr {
     /// Files staged at the generated project root.
     #[serde(default)]
     pub files: ProjectFiles,
+}
+
+/// The app module, in the `app` directory of the generated project
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidApp {
+    /// ID that Google Play and the device identify the app by.
+    pub application_id: String,
+    /// `app/src/main/AndroidManifest.xml`.
+    pub manifest: XmlElement,
+    /// The `android` block. Its `main` source set must not have a manifest.
+    pub android: AndroidBuild,
+    /// The rest of the build script.
+    #[serde(default)]
+    pub build: GradleBuildScript,
+    /// Dependencies; configuration names remain native Gradle names.
+    #[serde(default)]
+    pub dependencies: Vec<GradleDependency>,
+    /// Dynamic feature IDs packaged with the app.
+    #[serde(default)]
+    pub dynamic_features: Vec<String>,
+    /// Asset pack IDs packaged with the app.
+    #[serde(default)]
+    pub asset_packs: Vec<String>,
 }
 
 /// Common Gradle module structure, independent of its Android role
@@ -78,7 +95,7 @@ pub struct AndroidModule {
     deny_unknown_fields
 )]
 pub enum AndroidModuleKind {
-    /// Installable application and the products it packages.
+    /// Another installable application, such as one for watches.
     Application(AndroidApplication),
     /// Android library.
     Library(AndroidBuild),
@@ -301,7 +318,7 @@ pub struct AndroidProductFlavor {
     pub statements: Vec<String>,
 }
 
-/// Keyed values that plugins commonly contribute to the same variant
+/// Keyed values that several plugins commonly add to the same variant
 ///
 /// Value strings are Kotlin expressions, not pre-escaped XML or literal Kotlin
 /// strings. For example, a string-valued placeholder uses `"\"example\""`.

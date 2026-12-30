@@ -4,7 +4,6 @@ use super::{ProjectFiles, ProjectPath, Resource, RustBuild, XmlElement};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-mod compose;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -15,18 +14,19 @@ pub(super) use validate::{validate_linux, validate_windows};
 /// Win32 manifests and PE resources belong to individual executables. MSIX
 /// metadata belongs to a separate, optional package. An unpackaged application
 /// therefore does not acquire a package identity merely by using this model.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Packages refer to the app's executable as `"app"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WindowsProjectIr {
-    /// ID of the main executable.
-    pub application: String,
-    /// Executables keyed by stable ID, including any helpers.
+pub struct WindowsProject {
+    /// The app itself.
+    pub app: WindowsExecutable,
+    /// Executables besides the app, by ID.
     #[serde(default)]
     pub executables: BTreeMap<String, WindowsExecutable>,
     /// Files copied relative to the distribution root.
     #[serde(default)]
     pub resources: Vec<Resource>,
-    /// Optional application package ID. Only this package must contain application.
+    /// Optional application package ID. Only this package must contain the app.
     pub application_package: Option<String>,
     /// Independent MSIX packages, including optional/resource/framework packages.
     /// Each package explicitly owns its files; distribution resources are not implicit.
@@ -84,7 +84,7 @@ pub struct WindowsVersionInfo {
 /// The complete XML retains package identity, applications, capabilities, and
 /// extensions. Native package tooling validates the manifest's schema and paths.
 /// AppxManifest.xml is reserved in this package. Resources are not inherited from
-/// WindowsProjectIr.resources, so auxiliary packages can own disjoint file sets.
+/// WindowsProject.resources, so auxiliary packages can own disjoint file sets.
 /// Certificates and signing keys are supplied by the distribution workflow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,14 +105,15 @@ pub struct MsixPackage {
 /// Package backends decide how to install these declarations alongside native modules.
 /// There is no universal Linux sandbox permission list: permissions belong to
 /// the selected distribution format, such as Flatpak.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Packages refer to the app's executable as `"app"`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LinuxProjectIr {
+pub struct LinuxProject {
     /// Stable desktop application identifier.
     pub app_id: String,
-    /// ID of the main executable.
-    pub application: String,
-    /// Executables keyed by stable ID.
+    /// The app itself.
+    pub app: DesktopExecutable,
+    /// Executables besides the app, by ID.
     #[serde(default)]
     pub executables: BTreeMap<String, DesktopExecutable>,
     /// Data files and icons, relative to the installation prefix.
@@ -211,7 +212,7 @@ pub enum LinuxPackage {
 
 /// Flatpak-specific build and sandbox configuration
 ///
-/// The app ID comes from LinuxProjectIr.app_id. Build modules use native Flatpak
+/// The app ID comes from LinuxProject.app_id. Build modules use native Flatpak
 /// JSON objects so their source/build-system grammars are not duplicated here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,7 +261,7 @@ pub enum DesktopEntryValue {
 pub enum FlatpakCommand {
     /// Use the installed path of a declared executable.
     Executable {
-        /// ID in LinuxProjectIr.executables.
+        /// ID in LinuxProject.executables.
         id: String,
     },
     /// A command/wrapper installed by the native Flatpak modules.
@@ -283,9 +284,7 @@ pub enum FlatpakModule {
 impl DesktopEntry {
     /// Append logical list values without changing existing order or duplicating entries
     ///
-    /// The key is created when absent. A scalar under the same key is a conflict.
-    /// This is an explicit additive operation; merge_from requires entire list
-    /// equality because arbitrary native lists can have order-sensitive meaning.
+    /// The key is created when absent. A scalar under the same key is an error.
     pub fn append_list(&mut self, key: impl Into<String>, values: &[String]) -> anyhow::Result<()> {
         let key = key.into();
         if let Some(value) = self.entries.get(&key) {
@@ -301,7 +300,11 @@ impl DesktopEntry {
         else {
             unreachable!()
         };
-        crate::project::merge::append(list, values);
+        for value in values {
+            if !list.contains(value) {
+                list.push(value.clone());
+            }
+        }
         Ok(())
     }
 }

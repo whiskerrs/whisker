@@ -14,7 +14,7 @@
 
 mod runner;
 mod selection;
-pub use runner::{GenerationReport, GenerationTarget, PlatformSync, run};
+pub use runner::{GenerationReport, GenerationTarget, Overwrite, PlatformSync, run};
 pub use selection::CargoSelection;
 #[cfg(feature = "generate")]
 mod generator;
@@ -54,6 +54,8 @@ pub mod macos;
 #[cfg(feature = "generate")]
 pub mod modules;
 #[cfg(feature = "generate")]
+mod overwrites;
+#[cfg(feature = "generate")]
 mod plugin_order;
 #[cfg(feature = "generate")]
 pub mod plugins;
@@ -87,7 +89,7 @@ pub use modules::{
     refresh_gradle_module_cache,
 };
 #[cfg(feature = "generate")]
-pub use project_compose::{ProjectComposition, ProjectEngine, ProjectStep};
+pub use project_compose::{ProjectComposition, ProjectEngine};
 #[cfg(feature = "generate")]
 pub use target_dir::cargo_target_dir;
 #[cfg(feature = "generate")]

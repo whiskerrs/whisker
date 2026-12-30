@@ -1,30 +1,23 @@
 //! Existing mobile helpers contributing to the main iOS target.
 use super::*;
-use whisker_plugin::{GenerateContext, Plugin, PluginConfig, project::*};
-pub(crate) fn contribution<P: Plugin>(
+use whisker_plugin::{GenerateContext, Plugin, project::*};
+pub(crate) fn apply<P: Plugin>(
     plugin: &P,
-    ctx: &ProjectContext,
+    project: &mut AppleProject,
+    app_dir: &Path,
     cfg: &P::Config,
-) -> Result<ProjectUpdate> {
-    let ProjectIr::Ios(original) = &ctx.project else {
-        return Ok(ProjectUpdate::Keep);
-    };
+) -> Result<()> {
     let mut scratch = GenerateContext {
         ios: Some(Default::default()),
-        app_crate_dir: ctx.app_crate_dir.clone(),
+        app_crate_dir: Some(app_dir.into()),
         ..Default::default()
     };
     Plugin::apply(plugin, &mut scratch, cfg)?;
     if scratch.journal.records.is_empty() {
-        return Ok(ProjectUpdate::Keep);
+        return Ok(());
     }
     let delta = scratch.ios.expect("iOS context");
-    let mut project = original.clone();
-    let target = project
-        .apple
-        .targets
-        .get_mut(&project.apple.application)
-        .context("missing primary iOS target")?;
+    let target = &mut project.app;
     target.info_plist.extend(
         delta
             .info_plist
@@ -34,29 +27,10 @@ pub(crate) fn contribution<P: Plugin>(
     application::apply_ops(target, &delta.pbxproj_ops)?;
     for (path, entry) in delta.extra_files {
         crate::render::validate_extra_file_path(&path)?;
-        project.apple.files.insert(
+        project.files.insert(
             ProjectPath::new(path.to_str().context("non-UTF-8 plugin path")?)?,
             ProjectFile::Generated { entry },
         );
     }
-    if project == *original {
-        Ok(ProjectUpdate::Keep)
-    } else {
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(ProjectIr::Ios(project)),
-            reason: format!(
-                "apply explicit {} configuration to the main iOS target",
-                P::Config::NAME
-            ),
-        })
-    }
-}
-impl crate::ProjectEngine {
-    /// Start with the standard iOS application, followed by the existing mobile
-    /// configuration helpers. Android-only configurations contribute nothing.
-    pub fn with_ios_application(inputs: IosInputs) -> Self {
-        let mut engine = Self::with_initializer(application::ApplicationPlugin::new(inputs));
-        engine.register_mobile_builtins();
-        engine
-    }
+    Ok(())
 }

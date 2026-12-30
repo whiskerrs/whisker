@@ -67,6 +67,30 @@ pub struct PlatformSync {
     pub regenerated: bool,
     /// The renderer's template revision, when the platform exposes one.
     pub template_version: Option<u32>,
+    /// Values of one plugin that a later plugin changed or removed.
+    #[serde(default)]
+    pub overwrites: Vec<Overwrite>,
+}
+
+/// A value that one plugin wrote and a later one changed or removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overwrite {
+    /// Where the value is in the project.
+    pub path: String,
+    /// The plugin whose value is gone.
+    pub written_by: String,
+    /// The plugin that changed or removed it.
+    pub overwritten_by: String,
+}
+
+impl std::fmt::Display for Overwrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` overwrote {} of `{}`",
+            self.overwritten_by, self.path, self.written_by
+        )
+    }
 }
 
 /// Metadata written only after every requested project has been generated.
@@ -241,6 +265,11 @@ fn run_inner(configure: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
             target.as_str(),
             project.gen_dir.display()
         );
+        if project.regenerated {
+            for overwrite in &project.overwrites {
+                eprintln!("  {overwrite}");
+            }
+        }
     }
     Ok(())
 }

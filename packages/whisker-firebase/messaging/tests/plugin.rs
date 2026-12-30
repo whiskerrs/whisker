@@ -1,3 +1,4 @@
+use std::path::Path;
 use whisker_cng::{Config, Engine, ProjectEngine, android, ios};
 use whisker_firebase_messaging::WhiskerFirebaseMessaging;
 use whisker_plugin::project::*;
@@ -10,21 +11,19 @@ fn config() -> Config {
     config
 }
 
-fn compose_ios(config: &Config) -> anyhow::Result<IosProjectIr> {
+fn compose_ios(config: &Config) -> anyhow::Result<Box<AppleProject>> {
     let dir = std::env::temp_dir().join(format!("whisker-messaging-test-{}", std::process::id()));
-    let mut engine = ProjectEngine::with_ios_application(ios::inputs_from_with_engine(
+    let inputs = ios::inputs_from_with_engine(
         &Engine::new(),
         &self::config(),
         dir.join("whisker_modules"),
         dir,
         "fixture".into(),
-    )?);
+    )?;
+    let mut engine = ProjectEngine::new(".");
     engine.register(WhiskerFirebaseMessaging);
-    match engine
-        .compose(config, &ProjectIr::Ios(Default::default()))?
-        .project
-    {
-        ProjectIr::Ios(ios) => Ok(ios),
+    match engine.compose(config, inputs.project()?)?.project {
+        Project::Ios(ios) => Ok(ios),
         _ => unreachable!(),
     }
 }
@@ -33,25 +32,16 @@ fn compose_ios(config: &Config) -> anyhow::Result<IosProjectIr> {
 fn ios_app_gets_push_entitlement_and_background_mode() {
     let mut ios = compose_ios(&config()).unwrap();
     // Keep modes contributed by other plugins, such as whisker-audio.
-    let app = ios.apple.application.clone();
-    ios.apple.targets.get_mut(&app).unwrap().info_plist.insert(
+    ios.app.info_plist.insert(
         "UIBackgroundModes".into(),
         PropertyListValue::Array(vec![PropertyListValue::String("audio".into())]),
     );
-    let context = ProjectContext {
-        project: ProjectIr::Ios(ios),
-        app_crate_dir: None,
-    };
-    let ProjectUpdate::Replace { project, .. } = WhiskerFirebaseMessaging
-        .contribute(&context, &Default::default())
-        .unwrap()
-    else {
-        panic!("expected a replacement")
-    };
-    let ProjectIr::Ios(ios) = *project else {
-        panic!()
-    };
-    let target = &ios.apple.targets[&app];
+    let mut project = Project::Ios(ios);
+    WhiskerFirebaseMessaging
+        .apply(&mut project, Path::new("."), &Default::default())
+        .unwrap();
+    let Project::Ios(ios) = project else { panic!() };
+    let target = &ios.app;
     assert_eq!(
         target.entitlements["aps-environment"],
         PropertyListValue::String("development".into())
@@ -73,7 +63,7 @@ fn configuration_selects_the_environment_and_rejects_typos() {
         messaging.background_remote_notifications = false;
     });
     let ios = compose_ios(&config).unwrap();
-    let target = &ios.apple.targets[&ios.apple.application];
+    let target = &ios.app;
     assert_eq!(
         target.entitlements["aps-environment"],
         PropertyListValue::String("production".into())
@@ -101,12 +91,9 @@ fn android_project_is_unchanged() {
         "https://example.invalid/maven".into(),
     )
     .unwrap();
-    let plain = ProjectEngine::with_android_application(inputs.clone());
-    let mut engine = ProjectEngine::with_android_application(inputs);
+    let standard = inputs.project().unwrap();
+    let mut engine = ProjectEngine::new(".");
     engine.register(WhiskerFirebaseMessaging);
-    let empty = ProjectIr::Android(Box::default());
-    assert_eq!(
-        engine.compose(&config, &empty).unwrap().project,
-        plain.compose(&config, &empty).unwrap().project
-    );
+    let result = engine.compose(&config, standard.clone()).unwrap();
+    assert_eq!(result.project, standard);
 }

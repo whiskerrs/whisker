@@ -27,14 +27,14 @@ crate-type = ["rlib"]
 # and runs it as part of every `whisker build` / `whisker run` gen-tree
 # sync. The user opts into actual bundling by calling
 # `app.project_plugin::<WhiskerAsset>(|c| …)` in their `whisker.rs`; with no
-# opt-in the plugin runs with `Config::default()` and contributes
+# opt-in the plugin runs with `Config::default()` and adds
 # nothing.
 [package.metadata.whisker.plugins.whisker-asset]
 bin = "whisker-asset-plugin"
 protocol = "project"
 
 # Subprocess binary entry point Whisker spawns. Reads a versioned project request
-# and returns an additive IR contribution in the project response.
+# and returns the edited project.
 [[bin]]
 name = "whisker-asset-plugin"
 path = "bin/whisker_asset_plugin.rs"

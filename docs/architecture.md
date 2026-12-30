@@ -311,6 +311,12 @@ Legacy `configure(&mut Config)` files receive an entry point that calls
 `whisker_cng::run`.
 There is no configuration-only execution mode or configuration-output cache.
 
+Whisker first declares the standard project of each platform, and each plugin then
+edits it: plugins that `whisker.rs` does not name run in name order, those it names
+run after them in the order it is written, and a later plugin wins. A plugin that
+reads the result of another one names it in `after`, which takes precedence over
+that order. Generation prints each value of one plugin that a later one changed.
+
 Each execution performs generation and its fingerprint checks. After all requested
 projects succeed, CNG atomically publishes `target/.whisker/generation.json`
 containing application identity, configuration, and generated project paths. CLI

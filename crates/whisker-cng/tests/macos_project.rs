@@ -1,7 +1,7 @@
 #![cfg(feature = "generate")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use whisker_cng::{Config, ProjectEngine, macos::*};
-use whisker_plugin::{FileEntry, PluginConfig, project::*};
+use whisker_plugin::{FileEntry, project::*};
 struct Root(PathBuf);
 impl Root {
     fn new() -> Self {
@@ -33,17 +33,11 @@ fn base() -> MacosProjectInputs {
         "/workspace".into(),
     )
     .unwrap();
-    let result = ProjectEngine::with_macos_application(inputs)
-        .compose(&cfg, &ProjectIr::Macos(Default::default()))
-        .unwrap();
-    assert!(
-        matches!(&result.steps[0],whisker_cng::ProjectStep::Merge { plugin } if plugin == application::ApplicationPlugin::NAME)
-    );
-    let ProjectIr::Macos(project) = result.project else {
+    let Project::Macos(project) = inputs.project().unwrap() else {
         panic!()
     };
     MacosProjectInputs {
-        project,
+        project: *project,
         links: Default::default(),
         project_name: "Mac Test".into(),
         app_crate_dir: None,
@@ -52,45 +46,29 @@ fn base() -> MacosProjectInputs {
     }
 }
 fn resource(input: &mut MacosProjectInputs, source: &str, destination: &str) {
-    input.project.apple.files.insert(
+    input.project.files.insert(
         path(source),
         ProjectFile::Generated {
             entry: FileEntry::text("hello"),
         },
     );
-    input
-        .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
-        .resources
-        .push(AppleResource::Copy {
-            resource: Resource {
-                source: path(source),
-                destination: path(destination),
-                kind: ResourceKind::File,
-            },
-        });
-}
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Options;
-impl PluginConfig for Options {
-    const NAME: &'static str = "mac-feature";
+    input.project.app.resources.push(AppleResource::Copy {
+        resource: Resource {
+            source: path(source),
+            destination: path(destination),
+            kind: ResourceKind::File,
+        },
+    });
 }
 struct Feature;
-impl ProjectPlugin for Feature {
-    type Config = Options;
-    fn contribute(&self, ctx: &ProjectContext, _: &Options) -> anyhow::Result<ProjectUpdate> {
-        let ProjectIr::Macos(current) = &ctx.project else {
-            return Ok(ProjectUpdate::Keep);
+impl Plugin for Feature {
+    const NAME: &'static str = "mac-feature";
+    type Config = ();
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        let Project::Macos(project) = project else {
+            return Ok(());
         };
-        let mut project = current.clone();
-        let target = project
-            .apple
-            .targets
-            .get_mut(&project.apple.application)
-            .unwrap();
+        let target = &mut project.app;
         target.info_plist.insert(
             "NSCameraUsageDescription".into(),
             PropertyListValue::String("Scan <codes> & labels".into()),
@@ -109,23 +87,24 @@ impl ProjectPlugin for Feature {
                 .into(),
             ),
         );
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Macos(project)),
-        })
+        Ok(())
     }
 }
 #[test]
 fn metadata_entitlements_and_resources_reach_the_xcode_project() {
     let mut input = base();
-    let mut engine = ProjectEngine::new();
+    let mut engine = ProjectEngine::new(".");
     engine.register(Feature);
     let result = engine
-        .compose(&Config::default(), &ProjectIr::Macos(input.project.clone()))
+        .compose(
+            &Config::default(),
+            Project::Macos(Box::new(input.project.clone())),
+        )
         .unwrap();
-    let ProjectIr::Macos(project) = result.project else {
+    let Project::Macos(project) = result.project else {
         panic!()
     };
-    input.project = project;
+    input.project = *project;
     resource(&mut input, "staged/message.txt", "nested/message.txt");
     let root = Root::new();
     sync_project(&root.0, &input).unwrap();
@@ -178,9 +157,7 @@ fn deployment_targets_below_the_appkit_host_minimum_are_rejected() {
     )
     .unwrap();
     inputs.minimum_system_version = "13.0".into();
-    let error = ProjectEngine::with_macos_application(inputs)
-        .compose(&cfg, &ProjectIr::Macos(Default::default()))
-        .unwrap_err();
+    let error = inputs.project().unwrap_err();
     assert!(format!("{error:#}").contains("below the AppKit Host minimum"));
 }
 #[test]
@@ -190,7 +167,7 @@ fn file_changes_invalidate_cache_and_missing_inputs_preserve_prior_output() {
     let out = root.0.join("gen");
     std::fs::write(root.0.join("data"), "one").unwrap();
     resource(&mut input, "staged/data", "data");
-    input.project.apple.files.insert(
+    input.project.files.insert(
         path("staged/data"),
         ProjectFile::AppFile {
             source: path("data"),
@@ -216,13 +193,13 @@ fn case_collisions_are_rejected_before_staging() {
         "WHISKER_MODULES/Package.swift",
     ] {
         let mut input = base();
-        input.project.apple.files.insert(
+        input.project.files.insert(
             path(name),
             ProjectFile::Generated {
                 entry: FileEntry::text("wrong"),
             },
         );
-        input.project.apple.files.insert(
+        input.project.files.insert(
             path("A/file"),
             ProjectFile::Generated {
                 entry: FileEntry::text("nested"),
