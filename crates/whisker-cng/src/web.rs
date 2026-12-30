@@ -65,7 +65,7 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         whisker_web_dependency,
-        template_version: 19,
+        template_version: 20,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -196,7 +196,7 @@ mod tests {
             user_package: "hello".into(),
             user_crate_path: PathBuf::from("/tmp/hello"),
             whisker_web_dependency: "{ path = \"/tmp/whisker/platforms/web\" }".into(),
-            template_version: 19,
+            template_version: 20,
             cargo_selection: crate::CargoSelection::default(),
         }
     }

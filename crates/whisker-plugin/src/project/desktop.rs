@@ -32,6 +32,9 @@ pub struct WindowsProject {
     /// Each package explicitly owns its files; distribution resources are not implicit.
     #[serde(default)]
     pub packages: BTreeMap<String, MsixPackage>,
+    /// Tables and keys of the generated `Cargo.toml`, as JSON values. Empty writes no file.
+    #[serde(default)]
+    pub cargo_manifest: BTreeMap<String, serde_json::Value>,
     /// Files staged at the generated project root.
     #[serde(default)]
     pub files: ProjectFiles,
@@ -134,6 +137,9 @@ pub struct LinuxProject {
     /// Optional packaging declarations, keyed by caller-chosen recipe ID.
     #[serde(default)]
     pub packages: BTreeMap<String, LinuxPackage>,
+    /// Tables and keys of the generated `Cargo.toml`, as JSON values. Empty writes no file.
+    #[serde(default)]
+    pub cargo_manifest: BTreeMap<String, serde_json::Value>,
     /// Files staged at the generated project root.
     #[serde(default)]
     pub files: ProjectFiles,

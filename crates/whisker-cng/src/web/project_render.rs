@@ -1,6 +1,6 @@
 //! Serialize final Web declarations and describe their distribution to the builder.
 use super::*;
-use crate::project_files::{check_destination, insert, stage_declared};
+use crate::project_files::{check_destination, insert, stage_cargo_manifest, stage_declared};
 use anyhow::ensure;
 use std::collections::BTreeMap;
 use whisker_plugin::{FileEntry, project::*};
@@ -158,6 +158,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
     );
     let mut files = BTreeMap::new();
     stage_declared(&mut files, &web.files, inputs.app_crate_dir.as_deref())?;
+    stage_cargo_manifest(&mut files, &web.cargo_manifest)?;
     for path in files.keys() {
         ensure!(
             !matches!(

@@ -64,6 +64,16 @@ pub struct WebProject {
     /// Hosting backends must report unsupported rules rather than discard them.
     #[serde(default)]
     pub response_headers: Vec<WebResponseHeaders>,
+    /// Tables and keys of the generated `Cargo.toml`, as JSON values. Empty writes no file.
+    ///
+    /// ```
+    /// # use whisker_plugin::project::WebProject;
+    /// fn add_crate(web: &mut WebProject) {
+    ///     web.cargo_manifest.entry("dependencies".into()).or_default()["web-time"] = "1".into();
+    /// }
+    /// ```
+    #[serde(default)]
+    pub cargo_manifest: BTreeMap<String, serde_json::Value>,
     /// Files staged at the generated project root.
     #[serde(default)]
     pub files: ProjectFiles,

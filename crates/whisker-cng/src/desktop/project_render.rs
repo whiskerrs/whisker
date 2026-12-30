@@ -1,6 +1,6 @@
 //! Lower composed declarations to staged files plus an explicit distribution plan.
 use super::*;
-use crate::project_files::{check_destination, insert, stage_declared};
+use crate::project_files::{check_destination, insert, stage_cargo_manifest, stage_declared};
 use std::collections::{BTreeMap, BTreeSet};
 use whisker_plugin::FileEntry;
 use whisker_plugin::project::__private::{linux_executables, windows_executables};
@@ -112,6 +112,7 @@ impl DesktopBuildPlan {
                     .collect(),
                 application_package: None,
                 packages: BTreeMap::new(),
+                cargo_manifest: BTreeMap::new(),
                 files: BTreeMap::new(),
             }))
             .validate_structure()?;
@@ -150,7 +151,7 @@ pub fn distribution_files(
 }
 pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     inputs.project.validate_structure()?;
-    let (platform, executables, resources, declared) = match &inputs.project {
+    let (platform, executables, resources, cargo_manifest, declared) = match &inputs.project {
         Project::Windows(w) => {
             ensure!(
                 w.packages.is_empty() && w.application_package.is_none(),
@@ -163,6 +164,7 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
                     .map(|(id, e)| (id.to_owned(), e.executable.clone()))
                     .collect(),
                 &w.resources,
+                &w.cargo_manifest,
                 &w.files,
             )
         }
@@ -178,6 +180,7 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
                     .map(|(id, e)| (id.to_owned(), e.clone()))
                     .collect(),
                 &l.resources,
+                &l.cargo_manifest,
                 &l.files,
             )
         }
@@ -185,6 +188,7 @@ pub fn render_project(inputs: &DesktopProjectInputs) -> Result<BTreeMap<ProjectP
     };
     let mut files = BTreeMap::new();
     stage_declared(&mut files, declared, inputs.app_crate_dir.as_deref())?;
+    stage_cargo_manifest(&mut files, cargo_manifest)?;
     for path in files.keys() {
         let first = path.as_str().split('/').next().unwrap();
         let first = if platform == crate::GenerationTarget::Windows {

@@ -69,14 +69,12 @@ pub(super) fn declarations(inputs: &WebInputs) -> Result<WebProject> {
         ));
     }
     let mut files = BTreeMap::new();
-    for (path, template) in [("Cargo.toml", CARGO_TOML), ("src/lib.rs", LIB_RS)] {
-        files.insert(
-            ProjectPath::new(path)?,
-            ProjectFile::Generated {
-                entry: FileEntry::text(render(template, &vars)?),
-            },
-        );
-    }
+    files.insert(
+        ProjectPath::new("src/lib.rs")?,
+        ProjectFile::Generated {
+            entry: FileEntry::text(render(LIB_RS, &vars)?),
+        },
+    );
     Ok(WebProject {
         wasm: RustBuild {
             manifest: ProjectPath::new("Cargo.toml")?,
@@ -114,6 +112,7 @@ pub(super) fn declarations(inputs: &WebInputs) -> Result<WebProject> {
                 )?),
             ),
         ],
+        cargo_manifest: crate::project_files::cargo_manifest(&render(CARGO_TOML, &vars)?)?,
         files,
         resources: vec![],
         typescript: BTreeMap::new(),
