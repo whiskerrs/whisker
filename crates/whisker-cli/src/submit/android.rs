@@ -6,7 +6,7 @@
 //! library and reaches nobody, mirroring `submit ios`, where
 //! distribution is a separate step too.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use clap::Args as ClapArgs;
 use std::path::PathBuf;
 use whisker_build::ui;
@@ -43,17 +43,10 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let m = manifest::resolve_for_target(args.manifest_path.as_deref(), Target::Android)?;
-    let application_id = manifest::android_application_id(&m.config).ok_or_else(|| {
-        anyhow!(
-            "whisker.rs: app.android(|a| a.application_id(\"…\")) (or app.bundle_id) \
-             is required for Android submits"
-        )
-    })?;
+    let application_id = m.application_id()?;
     let aab = super::artifact(
         args.path,
-        Some(whisker_build::android::release_bundle_path(
-            &m.project(Target::Android)?.gen_dir,
-        )),
+        whisker_build::android::release_bundle(&m.project(Target::Android)?.gen_dir),
         "whisker build appbundle",
     )?;
     let store = crate::store::load(&m.crate_dir)?;
@@ -65,7 +58,7 @@ pub fn run(args: Args) -> Result<()> {
         "Google Play",
         whisker_submit::playstore::RELEASE_NOTES_LIMIT,
     )?;
-    let account = credential::require_playstore_service_account(&m.crate_dir, &application_id)?;
+    let account = credential::require_playstore_service_account(&m.crate_dir, application_id)?;
 
     ui::section("Submit");
     ui::info(format!(
@@ -78,7 +71,7 @@ pub fn run(args: Args) -> Result<()> {
         },
     ));
 
-    let client = play::Client::connect(&account, &application_id)?;
+    let client = play::Client::connect(&account, application_id)?;
     let edit = client.insert_edit()?;
     let step = ui::step(ui::OperationKind::Upload, "app bundle");
     let version_code = match client.upload_bundle(&edit, &aab) {

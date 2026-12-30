@@ -340,9 +340,7 @@ fn whisker_rs(v: &Vars) -> String {
             .build_number(1);
 
         app.android(|a| {{
-            a.package("{bundle_id}")
-                .application_id("{bundle_id}")
-                .launcher_activity(".MainActivity")
+            a.application_id("{bundle_id}")
                 .min_sdk(24)
                 .target_sdk(34);
         }});

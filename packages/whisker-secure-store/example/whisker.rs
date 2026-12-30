@@ -10,9 +10,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.securestoreexample")
-                .application_id("rs.whisker.securestoreexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.securestoreexample")
                 // whisker-secure-store floors at API 23 (Keystore master key).
                 .min_sdk(24)
                 .target_sdk(34);

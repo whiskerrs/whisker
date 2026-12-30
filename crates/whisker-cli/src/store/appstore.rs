@@ -1,6 +1,6 @@
 //! `whisker store push appstore` and `whisker store pull appstore`.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use clap::Args as ClapArgs;
 use std::path::PathBuf;
 use whisker_build::ui;
@@ -27,21 +27,6 @@ pub struct Args {
     manifest_path: Option<PathBuf>,
 }
 
-// Same resolution `whisker build ipa` uses.
-fn bundle_id(m: &manifest::ResolvedManifest) -> Result<String> {
-    m.config
-        .ios
-        .bundle_id
-        .clone()
-        .or_else(|| m.config.bundle_id.clone())
-        .ok_or_else(|| {
-            anyhow!(
-                "whisker.rs: app.ios(|i| i.bundle_id(\"…\")) or app.bundle_id(\"…\") \
-                 is required to reach App Store Connect"
-            )
-        })
-}
-
 #[derive(ClapArgs, Debug)]
 pub struct PullArgs {
     /// Explicit path to the app's Cargo.toml. Defaults to walking up
@@ -52,14 +37,14 @@ pub struct PullArgs {
 
 pub fn pull(args: PullArgs) -> Result<()> {
     let m = manifest::resolve_for_target(args.manifest_path.as_deref(), Target::IosSimulator)?;
-    let bundle_id = bundle_id(&m)?;
-    let key = credential::require_asc_key(&m.crate_dir, &bundle_id)?;
+    let bundle_id = m.bundle_id()?;
+    let key = credential::require_asc_key(&m.crate_dir, bundle_id)?;
     let auth = asc::KeyAuth {
         p8_pem: &key.p8_pem,
         key_id: &key.key_id,
         issuer_id: &key.issuer_id,
     };
-    let (config, notes) = appstore::pull(&auth, &bundle_id)?;
+    let (config, notes) = appstore::pull(&auth, bundle_id)?;
     ui::info(format!("read {bundle_id} from App Store Connect"));
     for note in notes {
         ui::info(note);
@@ -70,7 +55,7 @@ pub fn pull(args: PullArgs) -> Result<()> {
 
 pub fn run(args: Args) -> Result<()> {
     let m = manifest::resolve_for_target(args.manifest_path.as_deref(), Target::IosSimulator)?;
-    let bundle_id = bundle_id(&m)?;
+    let bundle_id = m.bundle_id()?;
     let create_version = match (args.create_version, &m.config.version) {
         (true, Some(version)) => Some(version.as_str()),
         (true, None) => bail!("--create-version needs app.version(\"…\") in whisker.rs"),
@@ -92,14 +77,14 @@ pub fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
-    let key = credential::require_asc_key(&m.crate_dir, &bundle_id)?;
+    let key = credential::require_asc_key(&m.crate_dir, bundle_id)?;
     let auth = asc::KeyAuth {
         p8_pem: &key.p8_pem,
         key_id: &key.key_id,
         issuer_id: &key.issuer_id,
     };
     let options = appstore::PushOptions { create_version };
-    for line in appstore::push(&auth, &bundle_id, &config, &m.crate_dir, &options)? {
+    for line in appstore::push(&auth, bundle_id, &config, &m.crate_dir, &options)? {
         ui::info(line);
     }
     Ok(())

@@ -6,9 +6,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.wgpuexample")
-                .application_id("rs.whisker.wgpuexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.wgpuexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });

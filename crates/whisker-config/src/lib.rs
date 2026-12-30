@@ -305,27 +305,13 @@ pub enum IosDevice {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AndroidConfig {
-    pub package: Option<String>,
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
-    /// Android `applicationId` (= JVM package the launcher invokes).
-    /// Used as the left side of `am start -n <id>/<launcher>`.
-    /// Distinct from `package` (the Kotlin/Java package the manifest
-    /// declares for `R.java` lookups), which is purely a build-time
-    /// convention.
+    /// `applicationId` of the app. Defaults to [`Config::bundle_id`].
     pub application_id: Option<String>,
-    /// Launcher activity class name, with a leading dot. `am start
-    /// -n` expands `.MainActivity` against `application_id`.
-    /// Defaults to `.MainActivity` if unset.
-    pub launcher_activity: Option<String>,
 }
 
 impl AndroidConfig {
-    pub fn package(&mut self, p: impl Into<String>) -> &mut Self {
-        self.package = Some(p.into());
-        self
-    }
-
     pub fn min_sdk(&mut self, v: u32) -> &mut Self {
         self.min_sdk = Some(v);
         self
@@ -338,11 +324,6 @@ impl AndroidConfig {
 
     pub fn application_id(&mut self, id: impl Into<String>) -> &mut Self {
         self.application_id = Some(id.into());
-        self
-    }
-
-    pub fn launcher_activity(&mut self, a: impl Into<String>) -> &mut Self {
-        self.launcher_activity = Some(a.into());
         self
     }
 }

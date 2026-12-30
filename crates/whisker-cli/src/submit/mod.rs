@@ -15,7 +15,7 @@
 mod android;
 mod ios;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
@@ -46,16 +46,15 @@ pub fn run(args: SubmitArgs) -> Result<()> {
 /// `--path` if given, else the last build's artifact.
 fn artifact(
     explicit: Option<PathBuf>,
-    last_build: Option<PathBuf>,
+    last_build: Result<PathBuf>,
     build_command: &str,
 ) -> Result<PathBuf> {
     match explicit {
         Some(path) if path.is_file() => Ok(path),
         Some(path) => bail!("{} is not a file", path.display()),
-        None => match last_build.filter(|p| p.is_file()) {
-            Some(path) => Ok(path),
-            None => bail!("nothing to submit — run `{build_command}` first, or pass --path"),
-        },
+        None => last_build.with_context(|| {
+            format!("found nothing to submit — run `{build_command}` first, or pass --path")
+        }),
     }
 }
 

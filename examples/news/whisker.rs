@@ -11,9 +11,7 @@ fn main() {
             ios.scheme("Fieldnotes").deployment_target("15.0");
         });
         app.android(|android| {
-            android
-                .package("rs.whisker.news")
-                .application_id("rs.whisker.news");
+            android.application_id("rs.whisker.news");
         });
     });
 }

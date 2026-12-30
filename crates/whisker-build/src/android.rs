@@ -512,23 +512,79 @@ pub fn run_gradle_assemble(
         return Err(anyhow!("gradle {task} failed ({status})"));
     }
     gradle_step.done("");
-    let kind = profile.dir_name();
-    // Release APKs are unsigned by default; sniff both filenames so the
-    // function works whether the user has wired up a signingConfig.
-    let outputs = gen_android.join(format!("app/build/outputs/apk/{kind}"));
-    for name in [
-        format!("app-{kind}.apk"),
-        format!("app-{kind}-unsigned.apk"),
-    ] {
-        let cand = outputs.join(&name);
-        if cand.is_file() {
-            return Ok(cand);
-        }
+    Ok(built_apk(gen_android, profile)?.path)
+}
+
+/// An APK that Gradle built, and the ID it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Apk {
+    /// The file.
+    pub path: PathBuf,
+    /// `applicationId` with the suffixes of its build type and product flavor.
+    pub application_id: String,
+}
+
+/// The APK of the last [`run_gradle_assemble`] with `profile`.
+pub fn built_apk(gen_android: &Path, profile: Profile) -> Result<Apk> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Metadata {
+        application_id: String,
+        elements: Vec<Element>,
     }
-    Err(anyhow!(
-        "gradle succeeded but no APK found under {}",
-        outputs.display(),
-    ))
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Element {
+        output_file: String,
+    }
+    let outputs = gen_android.join("app/build/outputs/apk");
+    let build_type = profile.dir_name();
+    let mut apks = Vec::new();
+    // `debug/`, or `<flavor>/debug/` with product flavors.
+    let flavors = subdirectories(&outputs)
+        .filter(|flavor| !flavor.ends_with("androidTest"))
+        .map(|flavor| flavor.join(build_type));
+    for variant in std::iter::once(outputs.join(build_type)).chain(flavors) {
+        let metadata = variant.join("output-metadata.json");
+        if !metadata.is_file() {
+            continue;
+        }
+        let metadata: Metadata = serde_json::from_slice(&std::fs::read(&metadata)?)
+            .with_context(|| format!("read {}", metadata.display()))?;
+        apks.extend(metadata.elements.into_iter().map(|element| Apk {
+            path: variant.join(element.output_file),
+            application_id: metadata.application_id.clone(),
+        }));
+    }
+    apks.retain(|apk| apk.path.is_file());
+    only(apks, |apk| &apk.path, "APK", &outputs)
+}
+
+fn subdirectories(directory: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+}
+
+fn only<T>(mut found: Vec<T>, path: impl Fn(&T) -> &Path, kind: &str, outputs: &Path) -> Result<T> {
+    if found.len() > 1 {
+        let mut paths: Vec<_> = found
+            .iter()
+            .map(|found| format!("  {}", path(found).display()))
+            .collect();
+        paths.sort();
+        return Err(anyhow!(
+            "Whisker cannot choose between these {kind}s. Product flavors and ABI splits are not \
+             supported. Delete the {kind}s that an earlier build left.\n{}",
+            paths.join("\n"),
+        ));
+    }
+    found
+        .pop()
+        .ok_or_else(|| anyhow!("no {kind} under {}", outputs.display()))
 }
 
 /// Shared skeleton for one `./gradlew <task>` invocation against a
@@ -610,14 +666,22 @@ pub enum ReleaseArtifact {
     Apk,
 }
 
-const RELEASE_BUNDLE_DIR: &str = "app/build/outputs/bundle/release";
-const RELEASE_BUNDLE_NAME: &str = "app-release.aab";
-
-/// Where [`run_gradle_release`] leaves the `.aab` inside the gen tree.
-pub fn release_bundle_path(gen_android: &Path) -> PathBuf {
-    gen_android
-        .join(RELEASE_BUNDLE_DIR)
-        .join(RELEASE_BUNDLE_NAME)
+/// The `.aab` of the last [`run_gradle_release`].
+pub fn release_bundle(gen_android: &Path) -> Result<PathBuf> {
+    let outputs = gen_android.join("app/build/outputs/bundle");
+    let bundles = subdirectories(&outputs)
+        // `release/`, or `<flavor>Release/` with product flavors.
+        .filter(|variant| {
+            variant
+                .to_string_lossy()
+                .to_lowercase()
+                .ends_with("release")
+        })
+        .flat_map(|variant| std::fs::read_dir(variant).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "aab"))
+        .collect();
+    only(bundles, |path: &PathBuf| path, "app bundle", &outputs)
 }
 
 /// Run the release gradle task for `artifact`, with signing material
@@ -631,19 +695,9 @@ pub fn run_gradle_release(
     artifact: ReleaseArtifact,
     signing_env: &[(String, String)],
 ) -> Result<PathBuf> {
-    let (task, out_dir, candidates): (&str, &str, &[&str]) = match artifact {
-        ReleaseArtifact::AppBundle => (
-            ":app:bundleRelease",
-            RELEASE_BUNDLE_DIR,
-            &[RELEASE_BUNDLE_NAME],
-        ),
-        ReleaseArtifact::Apk => (
-            ":app:assembleRelease",
-            "app/build/outputs/apk/release",
-            // `-unsigned` shows up when signing env was absent; keep
-            // it discoverable so the error path can name what it found.
-            &["app-release.apk", "app-release-unsigned.apk"],
-        ),
+    let task = match artifact {
+        ReleaseArtifact::AppBundle => ":app:bundleRelease",
+        ReleaseArtifact::Apk => ":app:assembleRelease",
     };
     let gradle_step = crate::ui::step(crate::ui::OperationKind::Gradle, task.to_string());
     let mut cmd = gradle_command(gen_android, task)?;
@@ -659,17 +713,10 @@ pub fn run_gradle_release(
         return Err(anyhow!("gradle {task} failed ({status})"));
     }
     gradle_step.done("");
-    let outputs = gen_android.join(out_dir);
-    let found = candidates
-        .iter()
-        .map(|name| outputs.join(name))
-        .find(|cand| cand.is_file())
-        .ok_or_else(|| {
-            anyhow!(
-                "gradle succeeded but no release artifact found under {}",
-                outputs.display(),
-            )
-        })?;
+    let found = match artifact {
+        ReleaseArtifact::AppBundle => release_bundle(gen_android)?,
+        ReleaseArtifact::Apk => built_apk(gen_android, Profile::Release)?.path,
+    };
     ensure_release_artifact_signed(artifact, &found)?;
     Ok(found)
 }
@@ -844,6 +891,53 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn finds_the_only_apk_with_its_id_and_the_only_release_bundle() {
+        let gen_android =
+            std::env::temp_dir().join(format!("whisker-build-apk-test-{}", std::process::id()));
+        let outputs = gen_android.join("app/build/outputs/apk");
+        let variant = |directory: &str, id: &str, file: &str| {
+            let directory = outputs.join(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join(file), "").unwrap();
+            let metadata = serde_json::json!({
+                "version": 3, "applicationId": id, "elements": [{"outputFile": file}],
+            });
+            std::fs::write(directory.join("output-metadata.json"), metadata.to_string()).unwrap();
+        };
+        assert!(built_apk(&gen_android, Profile::Debug).is_err());
+
+        variant("debug", "org.demo.dev", "renamed.apk");
+        variant("release", "org.demo", "app-release.apk");
+        variant("androidTest/debug", "org.demo.test", "app-test.apk");
+        assert_eq!(
+            built_apk(&gen_android, Profile::Debug).unwrap(),
+            Apk {
+                path: outputs.join("debug/renamed.apk"),
+                application_id: "org.demo.dev".into(),
+            }
+        );
+
+        variant("free/debug", "org.demo.free", "app-free-debug.apk");
+        let error = built_apk(&gen_android, Profile::Debug).unwrap_err();
+        assert!(error.to_string().contains("free/debug/app-free-debug.apk"));
+        let bundles = gen_android.join("app/build/outputs/bundle");
+        let bundle = |directory: &str, file: &str| {
+            std::fs::create_dir_all(bundles.join(directory)).unwrap();
+            std::fs::write(bundles.join(directory).join(file), "").unwrap();
+        };
+        bundle("debug", "app-debug.aab");
+        assert!(release_bundle(&gen_android).is_err());
+        bundle("release", "app-release.aab");
+        assert_eq!(
+            release_bundle(&gen_android).unwrap(),
+            bundles.join("release/app-release.aab")
+        );
+        bundle("freeRelease", "app-free-release.aab");
+        assert!(release_bundle(&gen_android).is_err());
+        let _ = std::fs::remove_dir_all(&gen_android);
     }
 
     #[test]

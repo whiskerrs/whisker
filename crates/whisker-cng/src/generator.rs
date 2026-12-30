@@ -55,7 +55,7 @@ pub(crate) fn generate_config(
         );
     }
     Ok(GenerationReport {
-        schema_version: 1,
+        schema_version: 2,
         selection: selection.clone(),
         crate_dir: crate_dir.to_path_buf(),
         workspace_root: workspace_root.to_path_buf(),
@@ -223,6 +223,7 @@ fn sync_android(
         gen_dir,
         regenerated,
         template_version: Some(template_version),
+        project: Project::Android(Box::new(inputs.project)),
         overwrites: result.overwrites,
     })
 }
@@ -264,22 +265,20 @@ fn sync_ios(
             && project.app.product_name == project_name,
         "Whisker iOS build driver requires the configured main scheme and application product name"
     );
-    let regenerated = crate::ios::sync_project(
-        &gen_dir,
-        &crate::ios::IosProjectInputs {
-            project: *project,
-            packages: graph.packages.clone(),
-            project_name,
-            app_crate_dir: Some(crate_dir.to_path_buf()),
-            cargo_selection: selection.clone(),
-            template_version,
-        },
-    )
-    .context("render gen/ios")?;
+    let inputs = crate::ios::IosProjectInputs {
+        project: *project,
+        packages: graph.packages.clone(),
+        project_name,
+        app_crate_dir: Some(crate_dir.to_path_buf()),
+        cargo_selection: selection.clone(),
+        template_version,
+    };
+    let regenerated = crate::ios::sync_project(&gen_dir, &inputs).context("render gen/ios")?;
     Ok(PlatformSync {
         gen_dir,
         regenerated,
         template_version: Some(template_version),
+        project: Project::Ios(Box::new(inputs.project)),
         overwrites: result.overwrites,
     })
 }
@@ -322,22 +321,20 @@ fn sync_macos(
             && project.app.product_name == project_name,
         "Whisker macOS build driver requires the configured main scheme and application product name"
     );
-    let regenerated = crate::macos::sync_project(
-        &gen_dir,
-        &crate::macos::MacosProjectInputs {
-            project: *project,
-            packages: graph.packages.clone(),
-            project_name,
-            app_crate_dir: Some(crate_dir.to_path_buf()),
-            cargo_selection: selection.clone(),
-            template_version,
-        },
-    )
-    .context("render gen/macos")?;
+    let inputs = crate::macos::MacosProjectInputs {
+        project: *project,
+        packages: graph.packages.clone(),
+        project_name,
+        app_crate_dir: Some(crate_dir.to_path_buf()),
+        cargo_selection: selection.clone(),
+        template_version,
+    };
+    let regenerated = crate::macos::sync_project(&gen_dir, &inputs).context("render gen/macos")?;
     Ok(PlatformSync {
         gen_dir,
         regenerated,
         template_version: Some(template_version),
+        project: Project::Macos(Box::new(inputs.project)),
         overwrites: result.overwrites,
     })
 }
@@ -393,18 +390,17 @@ fn sync_desktop(
         selection,
         inputs.project()?,
     )?;
-    let regenerated = crate::desktop::sync_project(
-        &gen_dir,
-        &crate::desktop::DesktopProjectInputs {
-            project: result.project,
-            app_crate_dir: Some(crate_dir.to_path_buf()),
-            cargo_selection: selection.clone(),
-        },
-    )?;
+    let inputs = crate::desktop::DesktopProjectInputs {
+        project: result.project,
+        app_crate_dir: Some(crate_dir.to_path_buf()),
+        cargo_selection: selection.clone(),
+    };
+    let regenerated = crate::desktop::sync_project(&gen_dir, &inputs)?;
     Ok(PlatformSync {
         gen_dir,
         regenerated,
         template_version: Some(1),
+        project: inputs.project,
         overwrites: result.overwrites,
     })
 }
@@ -449,21 +445,19 @@ fn sync_web(
         project.wasm.package == generated_package,
         "Web build/run driver requires the configured generated package name"
     );
-    let regenerated = crate::web::sync_project(
-        &gen_dir,
-        &crate::web::WebProjectInputs {
-            project: *project,
-            packages: graph.packages.clone(),
-            app_crate_dir: Some(crate_dir.to_path_buf()),
-            cargo_selection: selection.clone(),
-            template_version,
-        },
-    )
-    .context("render gen/web")?;
+    let inputs = crate::web::WebProjectInputs {
+        project: *project,
+        packages: graph.packages.clone(),
+        app_crate_dir: Some(crate_dir.to_path_buf()),
+        cargo_selection: selection.clone(),
+        template_version,
+    };
+    let regenerated = crate::web::sync_project(&gen_dir, &inputs).context("render gen/web")?;
     Ok(PlatformSync {
         gen_dir,
         regenerated,
         template_version: Some(template_version),
+        project: Project::Web(Box::new(inputs.project)),
         overwrites: result.overwrites,
     })
 }

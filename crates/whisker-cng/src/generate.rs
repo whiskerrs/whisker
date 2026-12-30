@@ -191,7 +191,7 @@ pub fn generate_with_runner(
     )?)
     .context("read generation report")?;
     ensure!(
-        generated.schema_version == 1,
+        generated.schema_version == 2,
         "unsupported generation report version {}",
         generated.schema_version
     );

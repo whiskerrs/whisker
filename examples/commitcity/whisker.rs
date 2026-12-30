@@ -10,9 +10,7 @@ fn main() {
         });
         app.android(|android| {
             android
-                .package("rs.whisker.commitcity")
                 .application_id("rs.whisker.commitcity")
-                .launcher_activity(".MainActivity")
                 .min_sdk(24)
                 .target_sdk(36);
         });

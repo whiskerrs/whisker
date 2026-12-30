@@ -148,7 +148,7 @@ impl Installer {
                 let executable = whisker_build::desktop::linux_executable(
                     &params.target_dir,
                     whisker_build::Profile::Debug,
-                    &params.generated_package,
+                    &params.executable,
                 );
                 self.launch_host(&executable).await
             }
@@ -159,7 +159,7 @@ impl Installer {
                 let executable = whisker_build::desktop::windows_executable(
                     &params.target_dir,
                     whisker_build::Profile::Debug,
-                    &params.generated_package,
+                    &params.executable,
                 );
                 self.launch_host(&executable).await
             }
@@ -229,13 +229,21 @@ impl Installer {
                 // since the install, and its property may hold a previous
                 // session's secret.
                 android_prepare_dev_channel(self.dev_port, self.dev_token.as_deref()).await?;
-                android_launch(params).await
+                let apk = whisker_build::android::built_apk(
+                    &params.project_dir,
+                    whisker_build::Profile::Debug,
+                )?;
+                android_launch(&apk.application_id).await
             }
             Target::IosSimulator => {
                 let params = self.ios.as_ref().context(
                     "target=IosSimulator but no IosParams — cli must populate Config.ios",
                 )?;
-                ios_launch(params, self.dev_port, self.dev_token.as_deref()).await
+                let app = crate::ios_native_cache::app_path(
+                    &ios_derived_data(&self.workspace_root, &self.package),
+                    &params.scheme,
+                );
+                ios_launch(params, &app, self.dev_port, self.dev_token.as_deref()).await
             }
             Target::Macos | Target::Linux | Target::Windows => self.install_and_launch().await,
             Target::Web => Ok(()),
@@ -458,57 +466,76 @@ async fn android_install_and_launch(
     dev_port: u16,
     dev_token: Option<&str>,
 ) -> Result<()> {
-    let apk = p
-        .project_dir
-        .join("app/build/outputs/apk/debug/app-debug.apk");
-    if !apk.is_file() {
-        anyhow::bail!("APK missing at {}", apk.display());
-    }
+    let apk = whisker_build::android::built_apk(&p.project_dir, whisker_build::Profile::Debug)?;
 
     android_prepare_dev_channel(dev_port, dev_token).await?;
 
     let install_step = whisker_build::ui::step(
         whisker_build::ui::OperationKind::Install,
-        apk.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "app-debug.apk".into()),
+        apk.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
     );
     let mut install_cmd = adb();
-    install_cmd.args(["install", "-r"]).arg(&apk);
+    install_cmd.args(["install", "-r"]).arg(&apk.path);
     let install = run_filtered(install_cmd, SimctlNoise::AdbInstall)
         .await
         .context("spawn adb install")?;
     if !install.success() {
         install_step.fail(format!("{install}"));
-        anyhow::bail!("adb install -r {} failed ({install})", apk.display());
+        anyhow::bail!("adb install -r {} failed ({install})", apk.path.display());
     }
     install_step.done("");
 
-    android_launch(p).await
+    android_launch(&apk.application_id).await
 }
 
-async fn android_launch(p: &AndroidParams) -> Result<()> {
+/// The Activity that the launcher starts: the first one that `cmd package query-activities
+/// --brief` lists for the app.
+fn launcher_component<'a>(output: &'a str, application_id: &str) -> Option<&'a str> {
+    output.lines().map(str::trim).find(|line| {
+        line.strip_prefix(application_id)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+async fn android_launch(application_id: &str) -> Result<()> {
     // force-stop first, so the relaunch really re-bootstraps.
     let mut stop_cmd = adb();
-    stop_cmd.args(["shell", "am", "force-stop", &p.application_id]);
+    stop_cmd.args(["shell", "am", "force-stop", application_id]);
     let _ = run_filtered(stop_cmd, SimctlNoise::Other).await;
 
-    let component = format!("{}/{}", p.application_id, p.launcher_activity);
-    let launch_step =
-        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, component.clone());
-    let mut launch_cmd = adb();
-    // Launcher action/category so a later launcher tap resumes this task instead of stacking a new Activity.
-    launch_cmd.args([
-        "shell",
-        "am",
-        "start",
+    const LAUNCHER: [&str; 4] = [
         "-a",
         "android.intent.action.MAIN",
         "-c",
         "android.intent.category.LAUNCHER",
-        "-n",
-        &component,
-    ]);
+    ];
+    let query = adb()
+        .args(["shell", "cmd", "package", "query-activities", "--brief"])
+        .args(LAUNCHER)
+        .arg(application_id)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .context("spawn adb shell cmd package")?;
+    let output = String::from_utf8_lossy(&query.stdout);
+    let component = launcher_component(&output, application_id)
+        .with_context(|| {
+            let error = String::from_utf8_lossy(&query.stderr);
+            format!("{application_id} has no Activity for the launcher\n{output}{error}")
+        })?
+        .to_owned();
+    let launch_step =
+        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, component.clone());
+    let mut launch_cmd = adb();
+    // Launcher action/category so a later launcher tap resumes this task instead of stacking a new Activity.
+    launch_cmd
+        .args(["shell", "am", "start"])
+        .args(LAUNCHER)
+        .args(["-n", &component]);
     let launch = run_filtered(launch_cmd, SimctlNoise::AdbAmStart)
         .await
         .context("spawn adb am start")?;
@@ -536,9 +563,7 @@ async fn ios_install_and_launch(
             xcode_project.display()
         );
     }
-    let derived = workspace_root
-        .join("target/.whisker/ios-derived")
-        .join(package);
+    let derived = ios_derived_data(workspace_root, package);
 
     let xc_step = whisker_build::ui::step(
         whisker_build::ui::OperationKind::Xcodebuild,
@@ -634,9 +659,7 @@ async fn ios_install_and_launch(
     }
     whisker_build::ui::section("Launch");
 
-    let app_path = derived
-        .join("Build/Products/Debug-iphonesimulator")
-        .join(format!("{}.app", p.scheme));
+    let app_path = crate::ios_native_cache::app_path(&derived, &p.scheme);
     if !app_path.is_dir() {
         anyhow::bail!(
             "expected {}.app missing under {} after build",
@@ -676,10 +699,38 @@ async fn ios_install_and_launch(
     }
     install_step.done("");
 
-    ios_launch(p, dev_port, dev_token).await
+    ios_launch(p, &app_path, dev_port, dev_token).await
 }
 
-async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Result<()> {
+fn ios_derived_data(workspace_root: &Path, package: &str) -> PathBuf {
+    workspace_root
+        .join("target/.whisker/ios-derived")
+        .join(package)
+}
+
+async fn built_bundle_id(app: &Path) -> Result<String> {
+    let info = app.join("Info.plist");
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(&info)
+        .output()
+        .await
+        .context("spawn plutil")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{} has no CFBundleIdentifier",
+        info.display()
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+async fn ios_launch(
+    p: &IosParams,
+    app: &Path,
+    dev_port: u16,
+    dev_token: Option<&str>,
+) -> Result<()> {
+    let bundle_id = built_bundle_id(app).await?;
     // `SIMCTL_CHILD_<NAME>` shows up as `<NAME>` inside the launched
     // app's env — that's how the dev-runtime finds us.
     //
@@ -689,10 +740,8 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
     // terminate` first would print `Simulator device failed to
     // terminate <bundle>.` on every cold start, where the app is
     // installed but not running; the flag handles that silently.
-    let launch_step = whisker_build::ui::step(
-        whisker_build::ui::OperationKind::Launch,
-        p.bundle_id.clone(),
-    );
+    let launch_step =
+        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, bundle_id.clone());
     let mut launch_cmd = Command::new("xcrun");
     launch_cmd
         .args([
@@ -700,7 +749,7 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
             "launch",
             "--terminate-running-process",
             simulator_target(p),
-            &p.bundle_id,
+            &bundle_id,
         ])
         // The Simulator shares the host loopback, so it dials the
         // dev-server's bind port directly. Honors `--bind <port>`.
@@ -718,7 +767,7 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
         .context("spawn simctl launch")?;
     if !launch.success() {
         launch_step.fail(format!("{launch}"));
-        anyhow::bail!("simctl launch {} failed ({launch})", p.bundle_id);
+        anyhow::bail!("simctl launch {} failed ({launch})", bundle_id);
     }
     launch_step.done("");
     Ok(())
@@ -772,8 +821,6 @@ mod tests {
     fn android_params() -> AndroidParams {
         AndroidParams {
             project_dir: PathBuf::from("/tmp/x"),
-            application_id: "rs.whisker.examples.helloworld".into(),
-            launcher_activity: ".MainActivity".into(),
             abi: "arm64-v8a".into(),
         }
     }
@@ -829,6 +876,17 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_starts_an_activity_whose_package_differs_from_the_app_id() {
+        let output = "1 activities found:\n  Activity #0:\n    priority=0 preferredOrder=0\n    \
+                      org.demo.dev/org.demo.MainActivity\n";
+        assert_eq!(
+            launcher_component(output, "org.demo.dev"),
+            Some("org.demo.dev/org.demo.MainActivity")
+        );
+        assert_eq!(launcher_component(output, "org.demo"), None);
+    }
+
+    #[test]
     fn android_install_errors_when_apk_missing() {
         let p = android_params();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -837,7 +895,7 @@ mod tests {
         let err = rt
             .block_on(async { android_install_and_launch(&p, 9876, None).await })
             .unwrap_err();
-        assert!(err.to_string().contains("APK missing"), "got: {err:#}");
+        assert!(err.to_string().contains("no APK"), "got: {err:#}");
     }
 
     #[test]

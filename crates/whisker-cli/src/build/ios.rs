@@ -55,18 +55,7 @@ pub fn run(args: Args, no_tui: bool) -> Result<()> {
         &args.cargo.selection(),
     )?;
     // Same resolution `whisker run ios` uses (run.rs::ios_params_from).
-    let bundle_id = m
-        .config
-        .ios
-        .bundle_id
-        .clone()
-        .or_else(|| m.config.bundle_id.clone())
-        .ok_or_else(|| {
-            anyhow!(
-                "whisker.rs: app.ios(|i| i.bundle_id(\"…\")) or app.bundle_id(\"…\") \
-                 is required for iOS builds"
-            )
-        })?;
+    let bundle_id = m.bundle_id()?;
     let scheme = m
         .config
         .ios
@@ -85,13 +74,13 @@ pub fn run(args: Args, no_tui: bool) -> Result<()> {
     // Credential pre-step before native application compilation (prompt up front,
     // fail fast on key problems). `_staging` holds the decrypted .p8
     // until xcodebuild finishes.
-    let (_staging, signing) = credential::require_ios_signing(&m.crate_dir, &bundle_id)?;
+    let (_staging, signing) = credential::require_ios_signing(&m.crate_dir, bundle_id)?;
 
     let build_ui = super::BuildUi::start(
         no_tui,
         &m,
         whisker_cng::GenerationTarget::Ios,
-        &bundle_id,
+        bundle_id,
         &format!("release ipa ({})", method.plist_value()),
     );
 

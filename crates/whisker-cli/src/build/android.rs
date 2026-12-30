@@ -3,7 +3,7 @@
 //! sync → `gradle :app:bundleRelease` / `:app:assembleRelease` with
 //! signing injected via env vars.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use clap::Args as ClapArgs;
 use std::path::PathBuf;
 use whisker_build::android::ReleaseArtifact;
@@ -28,12 +28,7 @@ pub fn run(artifact: ReleaseArtifact, args: Args, no_tui: bool) -> Result<()> {
         whisker_cng::GenerationTarget::Android,
         &args.cargo.selection(),
     )?;
-    let application_id = manifest::android_application_id(&m.config).ok_or_else(|| {
-        anyhow!(
-            "whisker.rs: app.android(|a| a.application_id(\"…\")) (or app.bundle_id) \
-             is required for Android builds"
-        )
-    })?;
+    let application_id = m.application_id()?;
 
     let flavor = match artifact {
         ReleaseArtifact::AppBundle => "release appbundle",
@@ -43,13 +38,13 @@ pub fn run(artifact: ReleaseArtifact, args: Args, no_tui: bool) -> Result<()> {
     // prompt (if any) happens now, and key problems fail before, not
     // after, the long gradle+cargo build. `_staging` must stay alive
     // until gradle exits — the signing paths point into it.
-    let (_staging, signing) = credential::require_android_signing(&m.crate_dir, &application_id)?;
+    let (_staging, signing) = credential::require_android_signing(&m.crate_dir, application_id)?;
 
     let build_ui = super::BuildUi::start(
         no_tui,
         &m,
         whisker_cng::GenerationTarget::Android,
-        &application_id,
+        application_id,
         flavor,
     );
 

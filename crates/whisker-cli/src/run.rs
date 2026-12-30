@@ -13,6 +13,8 @@
 use anyhow::{Context, Result, anyhow};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use whisker_cng::Project;
+use whisker_cng::project::ExecutableSource;
 use whisker_dev_server::{
     AndroidParams, Config, DevServer, HotPatchMode, IosParams, Target, WebParams,
 };
@@ -122,11 +124,15 @@ pub fn run(args: Args, no_tui: bool) -> Result<()> {
         );
     }
     let target_label = target_label(target);
-    let bundle = m
-        .config
-        .bundle_id
-        .clone()
-        .unwrap_or_else(|| m.package.clone());
+    let bundle = match target {
+        Target::Android => m.application_id()?.to_owned(),
+        Target::IosSimulator if m.bundle_id().is_ok() => m.bundle_id()?.to_owned(),
+        _ => m
+            .config
+            .bundle_id
+            .clone()
+            .unwrap_or_else(|| m.package.clone()),
+    };
 
     // Generation resolves the identity before the build and development UI starts.
     let tui_session = if tui_enabled {
@@ -160,7 +166,14 @@ pub fn run(args: Args, no_tui: bool) -> Result<()> {
     // through `tui_handle`. If the TUI isn't running, every step is
     // a no-op + the existing `whisker_build::ui::*` lines fall back
     // to scrollback.
-    let result = run_inner(args, m, workspace_root, target, tui_handle.as_ref());
+    let result = run_inner(
+        args,
+        m,
+        workspace_root,
+        target,
+        &bundle,
+        tui_handle.as_ref(),
+    );
 
     // Stop the render thread + restore the terminal. Use should_quit
     // as the signal so the render thread exits cleanly.
@@ -175,6 +188,7 @@ fn run_inner(
     m: manifest::ResolvedManifest,
     workspace_root: PathBuf,
     target: Target,
+    app_id: &str,
     tui: Option<&crate::tui::TuiHandle>,
 ) -> Result<()> {
     // `set_phase(Setup)` already fired in `run()`; re-issuing it here
@@ -197,7 +211,11 @@ fn run_inner(
         );
     }
     let android = match target {
-        Target::Android => Some(android_params_from(&m, &sync.gen_dir)?),
+        Target::Android => Some(AndroidParams {
+            project_dir: sync.gen_dir.clone(),
+            // Single-ABI dev loops only — multi-ABI is a release concern.
+            abi: "arm64-v8a".into(),
+        }),
         _ => None,
     };
     let ios = match target {
@@ -229,7 +247,7 @@ fn run_inner(
             target_dir: whisker_build::cargo_target_dir(&workspace_root)
                 .join(".whisker/linux")
                 .join(&m.package),
-            generated_package: format!("{}-whisker-linux", m.package),
+            executable: cargo_executable(&sync.project)?,
         }),
         _ => None,
     };
@@ -240,7 +258,7 @@ fn run_inner(
             target_dir: whisker_build::cargo_target_dir(&workspace_root)
                 .join(".whisker/windows")
                 .join(&m.package),
-            generated_package: format!("{}-whisker-windows", m.package),
+            executable: cargo_executable(&sync.project)?,
         }),
         _ => None,
     };
@@ -287,7 +305,7 @@ fn run_inner(
         .map(|p| p.display().to_string())
         .collect();
     if let Some(t) = tui {
-        t.set_dev_server(target_destination(&config), watching_paths);
+        t.set_dev_server(target_destination(&config, app_id), watching_paths);
         t.set_phase(crate::tui::AppPhase::Initializing);
     }
 
@@ -320,6 +338,21 @@ fn run_inner(
     });
 
     rt.block_on(server.run())
+}
+
+/// The Cargo target that builds the app of a desktop project.
+fn cargo_executable(project: &Project) -> Result<String> {
+    let app = match project {
+        Project::Windows(windows) => &windows.app.executable,
+        Project::Linux(linux) => &linux.app,
+        _ => anyhow::bail!("not a desktop project"),
+    };
+    match &app.source {
+        ExecutableSource::Cargo(build) => Ok(build.target.clone()),
+        ExecutableSource::Prebuilt(_) => {
+            anyhow::bail!("`whisker run` needs an app that Cargo builds")
+        }
+    }
 }
 
 fn watch_paths_for(manifest: &manifest::ResolvedManifest) -> Vec<PathBuf> {
@@ -407,24 +440,16 @@ fn run_macos(
     runtime.block_on(server.run())
 }
 
-fn target_destination(config: &Config) -> String {
+fn target_destination(config: &Config, app_id: &str) -> String {
     match config.target {
-        Target::Android => config
-            .android
-            .as_ref()
-            .map(|params| params.application_id.clone())
-            .unwrap_or_else(|| "Android application".into()),
-        Target::IosSimulator => config
-            .ios
-            .as_ref()
-            .map(|params| {
-                format!(
-                    "{} · {}",
-                    params.device_override.as_deref().unwrap_or("iOS Simulator"),
-                    params.bundle_id
-                )
-            })
-            .unwrap_or_else(|| "iOS Simulator".into()),
+        Target::Android => app_id.to_owned(),
+        Target::IosSimulator => {
+            let device = config
+                .ios
+                .as_ref()
+                .and_then(|params| params.device_override.as_deref());
+            format!("{} · {app_id}", device.unwrap_or("iOS Simulator"))
+        }
         Target::Macos => config
             .macos
             .as_ref()
@@ -433,12 +458,12 @@ fn target_destination(config: &Config) -> String {
         Target::Linux => config
             .linux
             .as_ref()
-            .map(|params| format!("{} · local application", params.generated_package))
+            .map(|params| format!("{} · local application", params.executable))
             .unwrap_or_else(|| "Linux application".into()),
         Target::Windows => config
             .windows
             .as_ref()
-            .map(|params| format!("{} · local application", params.generated_package))
+            .map(|params| format!("{} · local application", params.executable))
             .unwrap_or_else(|| "Windows application".into()),
         Target::Web => format!("http://127.0.0.1:{}/", config.bind_addr.port()),
     }
@@ -493,55 +518,11 @@ fn forward_event_to_ui(event: whisker_dev_server::Event) {
     }
 }
 
-/// Build [`AndroidParams`] from the resolved manifest. Returns an
-/// error if the user's `whisker.rs` left required fields (like the
-/// `applicationId`) unset.
-///
-/// `project_dir` is the *generated* Gradle project under
-/// `gen/android/` — `whisker-cng` writes the tree, this function just
-/// stitches in the `applicationId` + launcher activity for installer
-/// use.
-fn android_params_from(
-    m: &manifest::ResolvedManifest,
-    project_dir: &Path,
-) -> Result<AndroidParams> {
-    let a = &m.config.android;
-    let application_id = a
-        .application_id
-        .clone()
-        .or_else(|| m.config.bundle_id.clone())
-        .ok_or_else(|| {
-            anyhow!(
-                "whisker.rs: app.android(|a| a.application_id(\"…\")) is required for the android target"
-            )
-        })?;
-    let launcher_activity = a
-        .launcher_activity
-        .clone()
-        .unwrap_or_else(|| ".MainActivity".into());
-    Ok(AndroidParams {
-        project_dir: project_dir.to_path_buf(),
-        application_id,
-        launcher_activity,
-        // Single-ABI dev loops only — multi-ABI is a release concern.
-        abi: "arm64-v8a".into(),
-    })
-}
-
 /// Build [`IosParams`] from the resolved manifest. `project_dir` is
 /// the generated `gen/ios/` tree (after `whisker-cng` + xcodegen
 /// have run).
 fn ios_params_from(m: &manifest::ResolvedManifest, project_dir: &Path) -> Result<IosParams> {
     let i = &m.config.ios;
-    let bundle_id = i
-        .bundle_id
-        .clone()
-        .or_else(|| m.config.bundle_id.clone())
-        .ok_or_else(|| {
-            anyhow!(
-                "whisker.rs: app.ios(|i| i.bundle_id(\"…\")) or app.bundle_id(\"…\") is required for the ios target"
-            )
-        })?;
     let scheme = i
         .scheme
         .clone()
@@ -554,7 +535,6 @@ fn ios_params_from(m: &manifest::ResolvedManifest, project_dir: &Path) -> Result
     Ok(IosParams {
         project_dir: project_dir.to_path_buf(),
         scheme,
-        bundle_id,
         device_override: std::env::var("WHISKER_IOS_SIMULATOR").ok().or_else(|| {
             ipad_only(&i.devices)
                 .then(|| whisker_dev_server::installer::pick_available_simulator("iPad "))

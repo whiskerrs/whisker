@@ -58,7 +58,7 @@ pub fn run(args: PlaystoreArgs) -> Result<()> {
     let application_id = args
         .id
         .clone()
-        .or_else(|| manifest::android_application_id(&m.config));
+        .or_else(|| m.application_id().ok().map(str::to_owned));
     acquire_and_store(
         &store,
         &rel,
