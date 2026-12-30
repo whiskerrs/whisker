@@ -85,7 +85,7 @@ fn app() -> Element {
     let greeting = NewObject::new().and_then(|object| object.greet("Whisker"));
     render! {
         View {
-            NewView(highlighted: true)
+            NewView(highlighted: true, style: css!(width: px(100), height: px(100)))
             Text(value: greeting.unwrap_or_default())
         }
     }
