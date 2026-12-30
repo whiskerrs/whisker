@@ -28,6 +28,7 @@ fn manifest(engine: &ProjectEngine, label: &str) -> String {
     let _ = std::fs::remove_dir_all(&out);
     let inputs = android::AndroidProjectInputs {
         project: *project,
+        packages: Default::default(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
         template_version: inputs.template_version,

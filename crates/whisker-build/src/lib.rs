@@ -17,8 +17,7 @@
 //! - [`ios`] — `cargo rustc` per iOS triple, lipo of simulator
 //!   slices, `WhiskerDriver.xcframework` assembly, `xcodebuild` for
 //!   the generated app project.
-//! - [`modules`] — compatibility re-exports for CNG-owned dependency
-//!   resolution used by build-system adapters.
+//! - [`modules`] — module discovery of `whisker-cng`, re-exported.
 //!
 //! Sync-only API. Dev-server callers wrap invocations in
 //! `tokio::task::spawn_blocking`; the cli runs them directly.

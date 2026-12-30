@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use whisker_plugin::Plugin;
-use whisker_plugin::project::{PackagePath, Project, ProjectFile, ProjectPath};
+use whisker_plugin::project::{
+    GradleDependency, GradleDependencySource, PackagePath, Project, ProjectFile, ProjectPath,
+};
 
 use super::LinkModules;
 use crate::ios::{IosProjectInputs, inputs_from, sync_project};
@@ -221,4 +223,90 @@ fn a_mac_links_only_its_modules_and_its_own_platform_version() {
     let manifest = String::from_utf8(entry.to_bytes().unwrap()).unwrap();
     assert!(manifest.contains("platforms: [.macOS(.v14)]"));
     assert!(!manifest.contains("a-notes"), "the module is only for iOS");
+}
+
+struct AddDependency;
+
+impl Plugin for AddDependency {
+    const NAME: &'static str = "a-dependency";
+    type Config = ();
+
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        let Project::Android(android) = project else {
+            unreachable!()
+        };
+        android.app.dependencies.push(GradleDependency {
+            configuration: "implementation".into(),
+            source: GradleDependencySource::Maven("test:first:1".into()),
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn gradle_modules_come_before_every_other_dependency_of_the_app() {
+    let fixture = Fixture::new("gradle");
+    fixture.write("module/android/build.gradle.kts", "// author");
+    let mut module = fixture.module();
+    module.platforms.android = Some(ResolvedPlatformImplementation::NativeManifest(
+        ResolvedNativeManifest {
+            path: module.manifest_dir.join("android/build.gradle.kts"),
+            kind: NativeManifestKind::Gradle,
+            kotlin_package: Some("test.notes".into()),
+        },
+    ));
+    let graph = ProjectDependencyGraph {
+        packages: Default::default(),
+        modules: vec![module],
+        cng_plugins: Vec::new(),
+        host_sdk: None,
+        whisker_git: None,
+    };
+    let mut config = Config::default();
+    config.name("Notes").bundle_id("test.notes");
+    let inputs = crate::android::inputs_from(
+        &config,
+        "notes".into(),
+        fixture.0.clone(),
+        "notes".into(),
+        "0".into(),
+        "0".into(),
+        "https://example.invalid/maven".into(),
+    )
+    .unwrap();
+    let project = ProjectEngine::new(&fixture.0)
+        .register(LinkModules::new(&graph, &fixture.0))
+        .register(AddDependency)
+        .compose(&config, inputs.project().unwrap())
+        .unwrap()
+        .project;
+    let Project::Android(android) = project else {
+        unreachable!()
+    };
+    let link = &android.package_modules[":a-notes"];
+    assert_eq!(
+        (link.package.as_str(), link.path.as_str()),
+        ("a-notes", "android")
+    );
+    assert_eq!(
+        android.app.dependencies[0].source,
+        GradleDependencySource::Project(":a-notes".into())
+    );
+    let text = |path: &str| match &android.files[&ProjectPath::new(path).unwrap()] {
+        ProjectFile::Generated { entry } => String::from_utf8(entry.to_bytes().unwrap()).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let generated = "rs/whisker/runtime/generated";
+    assert!(
+        text(&format!(
+            "app/src/main/kotlin/{generated}/WhiskerModuleBehaviors.kt"
+        ))
+        .contains("        ANotesBehaviors.registerAll()\n        WhiskerAppEvents.start()\n")
+    );
+    assert!(
+        text(&format!(
+            "whisker_modules/a-notes/{generated}/ANotesBehaviors.kt"
+        ))
+        .contains("object ANotesBehaviors")
+    );
 }

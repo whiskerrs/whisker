@@ -25,6 +25,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProject) -> Result<(
         "the main manifest of the app belongs in AndroidApp::manifest"
     );
     let modules = &android_modules(project);
+    validate_package_modules(modules, &project.package_modules)?;
     validate_script(&project.root_build)?;
     validate_plugins(&project.settings.plugins)?;
     validate_repositories(&project.settings.plugin_management.repositories)?;
@@ -36,14 +37,7 @@ pub(in crate::project) fn validate_android(project: &AndroidProject) -> Result<(
     }
     let mut directories = BTreeSet::new();
     for (id, entry) in modules {
-        ensure!(
-            id.starts_with(':')
-                && id[1..].split(':').all(|part| !part.is_empty()
-                    && !part
-                        .chars()
-                        .any(|c| c.is_whitespace() || matches!(c, '/' | '\\'))),
-            "invalid Gradle module ID: {id:?}"
-        );
+        validate_id(id)?;
         ensure!(
             directories.insert(&entry.directory),
             "duplicate Android module directory: {}",
@@ -52,7 +46,9 @@ pub(in crate::project) fn validate_android(project: &AndroidProject) -> Result<(
         validate_script(&entry.build)?;
         for dependency in &entry.dependencies {
             nonempty(&dependency.configuration, "dependency configuration")?;
-            if let GradleDependencySource::Project(target) = &dependency.source {
+            if let GradleDependencySource::Project(target) = &dependency.source
+                && !project.package_modules.contains_key(target)
+            {
                 module(modules, target)?;
             }
         }
@@ -130,6 +126,39 @@ pub(in crate::project) fn validate_android(project: &AndroidProject) -> Result<(
     }
     // A module-level union invents cycles across disjoint variants/classpaths.
     // Gradle alone resolves those configurations and their resulting task graph.
+    Ok(())
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        id.starts_with(':')
+            && id[1..].split(':').all(|part| !part.is_empty()
+                && !part
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '/' | '\\'))),
+        "invalid Gradle module ID: {id:?}"
+    );
+    Ok(())
+}
+
+fn validate_package_modules(
+    modules: &BTreeMap<String, AndroidModule>,
+    package_modules: &BTreeMap<String, PackagePath>,
+) -> Result<()> {
+    let mut folders = BTreeSet::new();
+    for (id, source) in package_modules {
+        validate_id(id)?;
+        ensure!(
+            !modules.contains_key(id),
+            "{id} is both a module of the project and a module of a package"
+        );
+        ensure!(
+            folders.insert((&source.package, &source.path)),
+            "two Gradle modules use {} of `{}`",
+            source.path.as_str(),
+            source.package
+        );
+    }
     Ok(())
 }
 

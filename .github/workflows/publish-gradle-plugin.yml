@@ -44,10 +44,10 @@ jobs:
         id: check
         if: inputs.publish
         run: cargo xtask release native-check gradle "$VERSION"
-      - name: Stamp both plugin versions
+      - name: Stamp the plugin version
         if: steps.check.outputs.published != 'true'
         run: cargo xtask release native-stamp gradle "$VERSION"
-      - name: Stage both Gradle plugins and their markers
+      - name: Stage the Gradle plugin and its marker
         if: steps.check.outputs.published != 'true'
         working-directory: platforms/android/gradle-plugin
         run: ./gradlew --no-daemon publishAllPublicationsToGhPagesRepository -PpublishUrl="file://${{ github.workspace }}/maven-out"
@@ -56,7 +56,7 @@ jobs:
         with:
           name: gradle-maven
           path: maven-out/**
-      - name: Tag built plugins
+      - name: Tag the built plugin
         if: inputs.publish && steps.check.outputs.published != 'true'
         run: cargo xtask release native-tag gradle "$VERSION"
       - name: Publish Maven artifacts

@@ -8,41 +8,12 @@ import org.gradle.api.Project
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 import org.gradle.api.file.FileCollection
-import java.io.File
-import java.util.Properties
 
-// Project-scope plugin (id `rs.whisker.gradle`). Users declare in
-// `app/build.gradle.kts` AFTER `com.android.application` /
-// `com.android.library`:
-//
-// ```kotlin
-// plugins {
-//     id("com.android.application")
-//     id("org.jetbrains.kotlin.android")
-//     id("rs.whisker.gradle")           // version inherited from settings
-// }
-// android { ... }
-// ```
-//
-// `version` is inherited automatically from the version pin the user
-// already declared on `rs.whisker` in `settings.gradle.kts` — Gradle
-// caches the pluginManagement resolution across the build.
-//
-// On apply this plugin:
-//   1. Reads `<rootDir>/.whisker/config.properties` (workspace +
-//      userPackage) the Settings plugin wrote.
-//   2. Reads `<workspace>/target/whisker/module-info-<package>.json`
-//      (the module list).
-//   3. For each module with an Android subproject:
-//      `implementation(project(":<crate>"))`.
-//   4. Per variant: register `WhiskerModuleBehaviorsTask` (aggregator
-//      Kotlin) + `WhiskerBuildTask` per ABI (cargo cross-compile).
-//      Both are wired into the variant via
-//      `addGeneratedSourceDirectory`.
-//
-// If the user applies `rs.whisker.gradle` without the Settings plugin
-// having run first, the config file lookup fails with a clear error
-// message pointing at the missing `id("rs.whisker")` declaration.
+/**
+ * Builds the Rust library of the app and finds the `AppEvents` objects of its modules.
+ *
+ * Applied to the generated app as `rs.whisker.gradle`, after `com.android.application`.
+ */
 class WhiskerProjectPlugin : Plugin<Project> {
     override fun apply(project: Project) {
         val androidComponents =
@@ -52,19 +23,7 @@ class WhiskerProjectPlugin : Plugin<Project> {
                         "(or com.android.library) — the AndroidComponentsExtension was not found.",
                 )
 
-        val (workspaceFile, userPackageStr) = readConfig(project.rootDir)
-        val report = readModulesReport(workspaceFile, userPackageStr)
-
-        // Module deps onto this project (each android-capable Whisker
-        // module is a Gradle subproject the Settings plugin `include`d).
-        report.modules
-            .filter { it.android != null }
-            .forEach { m ->
-                project.dependencies.add(
-                    "implementation",
-                    project.dependencies.project(mapOf("path" to ":${m.crateName}")),
-                )
-            }
+        val whisker = project.extensions.create("whisker", WhiskerExtension::class.java)
 
         androidComponents.onVariants { variant ->
             val agpDsl = project.extensions.getByType(CommonExtension::class.java)
@@ -76,33 +35,17 @@ class WhiskerProjectPlugin : Plugin<Project> {
                 "debug"
             }
 
-            // Aggregator task — generates
-            // `rs/whisker/runtime/generated/WhiskerModuleBehaviors.kt`
-            // into a per-variant build dir. AGP wires the dir into
-            // `compile<Variant>Kotlin` via addGeneratedSourceDirectory.
-            val aggregatorOut = project.layout.buildDirectory.dir(
-                "generated/whisker/${variant.name}/kotlin",
-            )
-            val aggregatorTask = project.tasks.register(
-                "whiskerGenerateAggregator${variant.name.titlecaseFirst()}",
-                WhiskerModuleBehaviorsTask::class.java,
+            val appEventsTask = project.tasks.register(
+                "whiskerFindAppEvents${variant.name.titlecaseFirst()}",
+                WhiskerAppEventsTask::class.java,
             ) {
                 group = "whisker"
-                description = "Generate WhiskerModuleBehaviors.kt for ${variant.name}."
-                behaviorsClasses.set(report.modules.mapNotNull { it.android?.behaviorsClass })
+                description = "Find the AppEvents objects of the modules for ${variant.name}."
                 moduleClasses.from(moduleClasses(variant))
-                outputDir.set(aggregatorOut)
             }
-            // AGP 8.6 routes the Kotlin Android plugin's generated
-            // sources through `variant.sources.java`, not
-            // `variant.sources.kotlin`. Only `java`'s
-            // `addGeneratedSourceDirectory` propagates the implicit
-            // task dependency into `compile<Variant>Kotlin`; wiring
-            // through `.kotlin` alone leaves the generator unscheduled
-            // and the compile fails on an unresolved reference.
             variant.sources.java?.addGeneratedSourceDirectory(
-                aggregatorTask,
-                WhiskerModuleBehaviorsTask::outputDir,
+                appEventsTask,
+                WhiskerAppEventsTask::outputDir,
             )
 
             // Cargo + .so staging per (variant, ABI).
@@ -117,8 +60,8 @@ class WhiskerProjectPlugin : Plugin<Project> {
                     group = "whisker"
                     description =
                         "Cross-compile the Whisker Rust crate for $abi (${variant.name})."
-                    workspace.fileValue(workspaceFile)
-                    packageName.set(userPackageStr)
+                    workspace.set(whisker.workspace)
+                    packageName.set(whisker.userPackage)
                     profile.set(cargoProfile)
                     this.abi.set(abi)
                     this.jniLibsDir.set(jniLibsDir)
@@ -147,36 +90,6 @@ class WhiskerProjectPlugin : Plugin<Project> {
                 "android-classes-jar",
             )
         }.files
-
-    private fun readConfig(rootDir: File): Pair<File, String> {
-        val cfg = File(rootDir, ".whisker/config.properties")
-        if (!cfg.isFile) {
-            error(
-                "rs.whisker.gradle: missing ${cfg.absolutePath}. " +
-                    "Did you forget `plugins { id(\"rs.whisker\") version ... }` in settings.gradle.kts?",
-            )
-        }
-        val props = Properties().apply { cfg.inputStream().use { load(it) } }
-        val ws = props.getProperty("workspace")
-            ?: error("rs.whisker.gradle: ${cfg.absolutePath} missing `workspace` key")
-        val pkg = props.getProperty("user_package")
-            ?: error("rs.whisker.gradle: ${cfg.absolutePath} missing `user_package` key")
-        return File(ws) to pkg
-    }
-
-    private fun readModulesReport(workspace: File, userPackage: String): ModulesReport {
-        // Per-package filename, matching the Settings plugin's cache
-        // writer — a workspace-shared name lets one app's (possibly
-        // empty) module report poison sibling apps in a monorepo.
-        val path = File(workspace, "target/whisker/module-info-$userPackage.json")
-        if (!path.isFile) {
-            error(
-                "rs.whisker.gradle: missing ${path.absolutePath} — the Settings " +
-                    "plugin should have written this. Re-run Sync.",
-            )
-        }
-        return ModulesReport.parse(path)
-    }
 }
 
 private fun String.titlecaseFirst(): String = replaceFirstChar { it.uppercase() }
