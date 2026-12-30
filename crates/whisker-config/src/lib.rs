@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use whisker_plugin::Plugin;
 pub use whisker_plugin::{
-    FileEntry,
+    FileEntry, anyhow,
     project::{self, Project},
+    serde_json,
 };
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! use std::path::Path;
-//! use whisker_plugin::{Plugin, project::Project};
+//! use whisker_plugin::{Plugin, anyhow, project::Project};
 //!
 //! struct Camera;
 //!
@@ -233,3 +233,6 @@ pub mod protocol;
 pub use file_entry::FileEntry;
 pub use plugin::Plugin;
 pub use protocol::run_as_subprocess;
+
+pub use anyhow;
+pub use serde_json;

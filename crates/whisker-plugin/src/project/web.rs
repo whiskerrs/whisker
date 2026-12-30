@@ -67,9 +67,11 @@ pub struct WebProject {
     /// Tables and keys of the generated `Cargo.toml`, as JSON values. Empty writes no file.
     ///
     /// ```
-    /// # use whisker_plugin::project::WebProject;
-    /// fn add_crate(web: &mut WebProject) {
+    /// use whisker_plugin::{project::WebProject, serde_json::json};
+    ///
+    /// fn configure(web: &mut WebProject) {
     ///     web.cargo_manifest.entry("dependencies".into()).or_default()["web-time"] = "1".into();
+    ///     web.cargo_manifest.insert("profile".into(), json!({ "release": { "lto": true } }));
     /// }
     /// ```
     #[serde(default)]

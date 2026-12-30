@@ -7345,7 +7345,6 @@ dependencies = [
 name = "whisker-map-example"
 version = "0.1.0"
 dependencies = [
- "serde_json",
  "whisker",
  "whisker-cng",
  "whisker-map",

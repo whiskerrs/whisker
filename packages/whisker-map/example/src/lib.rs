@@ -9,6 +9,7 @@ use whisker::runtime::view::Element;
 
 use whisker_map::{
     LatLng, MapCamera, MapProjection, MapRef, MapStyle, MapTap, MapView, Marker, RenderedQuery,
+    serde_json,
 };
 use whisker_safe_area::safe_area_insets;
 
