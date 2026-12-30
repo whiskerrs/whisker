@@ -184,3 +184,25 @@ fn the_app_owns_its_module_id_and_its_main_manifest() {
         "{error}"
     );
 }
+
+#[test]
+fn a_dependency_can_name_a_module_of_a_package() {
+    let mut value = json_fixture();
+    value["project"]["app"]["dependencies"] = json!([
+        {"configuration":"implementation", "source":{"kind":"project", "value":":a-notes"}}
+    ]);
+    let error = check(project(value.clone())).unwrap_err().to_string();
+    assert!(error.contains("unknown ID"), "{error}");
+
+    let source = json!({"package":"a-notes", "path":"android"});
+    value["project"]["package_modules"] = json!({ ":a-notes": source.clone() });
+    check(project(value.clone())).unwrap();
+
+    value["project"]["package_modules"][":other"] = source.clone();
+    let error = check(project(value.clone())).unwrap_err().to_string();
+    assert!(error.contains("two Gradle modules use"), "{error}");
+
+    value["project"]["package_modules"] = json!({ ":app": source });
+    let error = check(project(value)).unwrap_err().to_string();
+    assert!(error.contains(":app is both"), "{error}");
+}

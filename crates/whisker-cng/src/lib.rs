@@ -85,8 +85,7 @@ pub use macos::MacosInputs;
 #[cfg(feature = "generate")]
 pub use modules::{
     ModulePlatform, NativeManifestKind, ResolvedModule, ResolvedNativeManifest,
-    ResolvedPlatformImplementation, build_modules_report, discover as discover_modules,
-    refresh_gradle_module_cache,
+    ResolvedPlatformImplementation, discover as discover_modules,
 };
 #[cfg(feature = "generate")]
 pub use project_compose::{ProjectComposition, ProjectEngine};

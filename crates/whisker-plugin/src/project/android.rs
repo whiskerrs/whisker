@@ -5,7 +5,7 @@
 //! not resolve variants or execute Gradle; references are checked by CNG and
 //! configuration/task dependency cycles are checked by Gradle.
 
-use super::{ProjectFiles, ProjectPath, XmlElement};
+use super::{PackagePath, ProjectFiles, ProjectPath, XmlElement};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -23,6 +23,10 @@ pub struct AndroidProject {
     /// Modules besides the app, by Gradle path such as `:widget`.
     #[serde(default)]
     pub modules: BTreeMap<String, AndroidModule>,
+    /// Folders of Gradle projects that belong to packages, by Gradle path such as
+    /// `:whisker-image`. A dependency refers to them like to `modules`.
+    #[serde(default)]
+    pub package_modules: BTreeMap<String, PackagePath>,
     /// Settings script and dependency resolution scopes.
     #[serde(default)]
     pub settings: GradleSettings,

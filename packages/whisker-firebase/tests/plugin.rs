@@ -91,6 +91,7 @@ fn configuration_reaches_native_renderers_and_preserves_the_application() {
     );
     let inputs = android::AndroidProjectInputs {
         project: *android,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 1,
@@ -226,6 +227,7 @@ fn crashlytics_gradle_plugin_is_applied_after_google_services() {
     };
     let files = android::render_project(&android::AndroidProjectInputs {
         project: *android,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 1,

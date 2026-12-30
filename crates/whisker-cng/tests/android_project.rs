@@ -28,6 +28,7 @@ fn base() -> AndroidProjectInputs {
             };
             *project
         },
+        packages: Default::default(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
         template_version: 40,
@@ -241,6 +242,37 @@ fn extra_modules_variants_and_scoped_files_are_rendered() {
             &ProjectPath::new("native/library/src/main/AndroidManifest.xml").unwrap()
         )
     );
+}
+#[test]
+fn a_module_of_a_package_is_included_from_the_folder_of_the_package() {
+    let dir = temp();
+    let folder = dir.join("android");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut input = base();
+    input.packages = [("a-notes".to_owned(), dir.clone())].into_iter().collect();
+    input.project.package_modules.insert(
+        ":a-notes".into(),
+        PackagePath {
+            package: "a-notes".into(),
+            path: ProjectPath::new("android").unwrap(),
+        },
+    );
+    input.project.app.dependencies.push(GradleDependency {
+        configuration: "implementation".into(),
+        source: GradleDependencySource::Project(":a-notes".into()),
+    });
+    let error = render_project(&input).unwrap_err().to_string();
+    assert!(error.contains("has no build script"), "{error}");
+
+    std::fs::write(folder.join("build.gradle.kts"), "").unwrap();
+    let files = render_project(&input).unwrap();
+    let included = format!(
+        "includePackageModule(\":a-notes\", file({:?}))\n",
+        folder.display().to_string()
+    );
+    assert!(text(&files, "settings.gradle.kts").contains(&included));
+    assert!(text(&files, "app/build.gradle.kts").contains("project(\":a-notes\")"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn staged_directory_content_changes_invalidate_fingerprint_and_failures_preserve_output() {

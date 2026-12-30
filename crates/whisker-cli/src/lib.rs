@@ -143,11 +143,6 @@ enum Command {
     /// by the Whisker Gradle plugin's `cargoBuild*` task, not by users.
     #[command(name = "build-android", hide = true)]
     BuildAndroid(build_dispatch::AndroidArgs),
-
-    /// (internal) Emit a JSON manifest of the app's Whisker modules.
-    /// Invoked by the Gradle Settings plugin at init, not by users.
-    #[command(name = "modules", hide = true)]
-    Modules(build_dispatch::ModulesArgs),
 }
 
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
@@ -179,7 +174,6 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
         Command::Clean(a) => clean::run(a),
         Command::BuildIos(a) => build_dispatch::run_ios(a),
         Command::BuildAndroid(a) => build_dispatch::run_android(a),
-        Command::Modules(a) => build_dispatch::run_modules(a),
     }
 }
 
@@ -430,14 +424,6 @@ mod tests {
         {
             Command::BuildAndroid(_) => {}
             other => panic!("expected BuildAndroid, got {other:?}"),
-        }
-
-        match parse(["whisker", "modules", "--workspace=/ws", "--package=app"])
-            .unwrap()
-            .command
-        {
-            Command::Modules(_) => {}
-            other => panic!("expected Modules, got {other:?}"),
         }
     }
 

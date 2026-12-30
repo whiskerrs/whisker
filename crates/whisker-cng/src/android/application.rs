@@ -166,10 +166,15 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
             source: GradleDependencySource::Maven("androidx.activity:activity:1.8.2".into()),
         }],
     };
+    app.build.statements.push(render(
+        include_str!("../templates/android/host-app.gradle.kts"),
+        &vars,
+    )?);
     app.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version))));
     let mut project = AndroidProject {
         app,
         modules: BTreeMap::new(),
+        package_modules: BTreeMap::new(),
         settings: GradleSettings {
             plugin_management: GradlePluginManagement {
                 statements: vec![render(
@@ -177,12 +182,13 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
                     &vars,
                 )?],
                 repositories: repositories(true),
-                plugins: ["rs.whisker", "rs.whisker.gradle"]
-                    .map(|id| (id.into(), inputs.whisker_gradle_plugin_version.clone()))
-                    .into(),
+                plugins: [(
+                    "rs.whisker.gradle".into(),
+                    inputs.whisker_gradle_plugin_version.clone(),
+                )]
+                .into(),
                 ..Default::default()
             },
-            plugins: vec![plugin("rs.whisker", None, true)],
             dependency_resolution: GradleDependencyResolution {
                 repositories_mode: Some(GradleRepositoriesMode::FailOnProjectRepos),
                 repositories: repositories(false),

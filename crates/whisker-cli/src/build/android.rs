@@ -34,7 +34,6 @@ pub fn run(artifact: ReleaseArtifact, args: Args, no_tui: bool) -> Result<()> {
              is required for Android builds"
         )
     })?;
-    let workspace_root = m.workspace_root.clone();
 
     let flavor = match artifact {
         ReleaseArtifact::AppBundle => "release appbundle",
@@ -55,12 +54,6 @@ pub fn run(artifact: ReleaseArtifact, args: Args, no_tui: bool) -> Result<()> {
     );
 
     let sync = m.project(Target::Android)?;
-
-    // The Gradle Settings plugin trusts a Cargo.lock-keyed module
-    // report cache that goes stale in ways the lock hash can't see
-    // (multi-app workspaces, metadata-only edits). Rewrite it fresh
-    // before gradle reads it — see refresh_gradle_module_cache docs.
-    whisker_build::modules::refresh_gradle_module_cache(&workspace_root, &m.package)?;
 
     // Contract with the generated app/build.gradle.kts — see the
     // WHISKER_ANDROID_* block in the template.

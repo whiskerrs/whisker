@@ -11,10 +11,10 @@ use whisker_plugin::project::{PackagePath, Project, ProjectPath};
 use crate::ProjectDependencyGraph;
 use crate::modules::{ModulePlatform, ResolvedModule};
 
-/// The plugin that links modules on iOS, macOS, Windows, Linux, and the Web.
+/// The plugin that links modules on every platform.
 ///
-/// Gradle links them on Android. The other plugins and `whisker.rs` can order themselves
-/// around it by its name, `whisker-modules`.
+/// The other plugins and `whisker.rs` can order themselves around it by its name,
+/// `whisker-modules`.
 pub(crate) struct LinkModules {
     graph: ProjectDependencyGraph,
     workspace_root: PathBuf,
@@ -63,7 +63,7 @@ impl Plugin for LinkModules {
             }
             Project::Linux(linux) => crate::desktop::modules::link_linux(linux, modules),
             Project::Web(web) => crate::web::link_modules(web, modules),
-            Project::Android(_) => Ok(()),
+            Project::Android(android) => crate::android::link(android, modules),
         }
     }
 }

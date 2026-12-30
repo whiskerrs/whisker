@@ -172,13 +172,8 @@ fn sync_with_graph(
 // the standalone whisker-runtime-android AAR. 0.1.20 failed before publishing.
 pub const WHISKER_SDK_VERSION: &str = "0.1.30";
 /// Gradle plugin version pinned into the generated
-/// `settings.gradle.kts` `pluginManagement.plugins` + `plugins`
-/// blocks. Bumped independently from the SDK via the
-/// `gradle-plugin-v*` release tag. The Settings plugin and the
-/// Project plugin ship as separate Maven artifacts but share this
-/// version.
-// 0.5.0 ships the package-scoped module-report contract and the build-process
-// fixes required by the standalone new-architecture Android Host.
+/// `settings.gradle.kts`. Bumped independently from the SDK via the
+/// `gradle-plugin-v*` release tag.
 const WHISKER_GRADLE_PLUGIN_VERSION: &str = "0.5.1";
 const WHISKER_MAVEN_URL: &str = "https://whiskerrs.github.io/whisker/maven";
 
@@ -190,15 +185,10 @@ fn sync_android(
     graph: &ProjectDependencyGraph,
     selection: &crate::CargoSelection,
 ) -> Result<PlatformSync> {
-    // The Settings plugin reads `workspace` as a `file(...)`, which
-    // Gradle resolves relative to `gen/android/`. Pass an absolute
-    // path — the template embeds it verbatim, and absolute keeps the
-    // generated tree independent of where `gen/android` sits on disk.
-    let workspace_path = workspace_root.to_path_buf();
     let mut inputs = crate::android::inputs_from(
         app_config,
         package.replace('-', "_"),
-        workspace_path,
+        workspace_root.to_path_buf(),
         package.to_string(),
         WHISKER_SDK_VERSION.to_string(),
         WHISKER_GRADLE_PLUGIN_VERSION.to_string(),
@@ -218,10 +208,9 @@ fn sync_android(
     let Project::Android(project) = result.project else {
         unreachable!("project engine preserves platform")
     };
-    let mut project = *project;
-    crate::android::add_module_glue(&mut project, &graph.modules)?;
     let inputs = crate::android::AndroidProjectInputs {
-        project,
+        project: *project,
+        packages: graph.packages.clone(),
         app_crate_dir: Some(crate_dir.to_path_buf()),
         cargo_selection: selection.clone(),
         template_version,
@@ -230,18 +219,6 @@ fn sync_android(
     let template_version = inputs.template_version;
     let regenerated =
         crate::android::sync_project(&gen_dir, &inputs).context("render gen/android")?;
-    // Gradle is the build driver after CNG finishes. Seed the module report
-    // that the Settings/Project plugins share so a fresh generated project
-    // can immediately run `./gradlew assembleDebug` without a preceding
-    // `whisker run` or `whisker build` invocation.
-    let mut report = crate::modules::build_modules_report_from_resolved(
-        workspace_root,
-        package,
-        &graph.modules,
-    )?;
-    report.selection = selection.clone();
-    crate::modules::write_gradle_report(workspace_root, &report)
-        .context("stage Android module dependency report")?;
     Ok(PlatformSync {
         gen_dir,
         regenerated,

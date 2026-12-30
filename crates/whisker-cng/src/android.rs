@@ -37,8 +37,8 @@ use crate::render::render;
 pub mod application;
 mod module_glue;
 mod project_render;
-pub(crate) use module_glue::add_module_glue;
 pub use module_glue::kotlin_module_glue;
+pub(crate) use module_glue::link;
 pub use project_render::{AndroidProjectInputs, render_project, sync_project};
 
 // Text templates go through `{{placeholder}}` substitution; the gradle
@@ -76,26 +76,20 @@ pub struct AndroidInputs {
     /// Crate name with hyphens replaced by underscores — what
     /// `System.loadLibrary` and `keepDebugSymbols` reference.
     pub rust_lib_name: String,
-    /// Path the generated `settings.gradle.kts` writes into the
-    /// `whisker { workspace = file(...) }` block. The Settings
-    /// plugin resolves it relative to `gen/android/`, so callers
-    /// typically pass `../..` (or similar) — the path to the cargo
-    /// workspace root containing the user app's `Cargo.toml`.
+    /// Cargo workspace of the app, written into the `whisker` block of
+    /// `app/build.gradle.kts`. Gradle resolves a relative path against `app`.
     pub whisker_workspace_path: PathBuf,
     /// Whisker source checkout whose `platforms/android` builds the Host
     /// runtime and Gradle plugin. `None` uses the published artifacts unless
     /// `whisker_workspace_path` is a Whisker source checkout.
     #[serde(default)]
     pub whisker_host_sdk_path: Option<PathBuf>,
-    /// Cargo crate name of the user app. Echoed into
-    /// `whisker { userPackage = "..." }`. The Settings plugin
-    /// walks the cargo dep graph rooted here for
-    /// `[package.metadata.whisker.module.platforms]` module deps.
+    /// Cargo package name of the app, written into the same block.
     pub whisker_user_package: String,
     /// Version for `rs.whisker:whisker-runtime-android:<this>` and its
     /// sibling SDK coordinates.
     pub whisker_sdk_version: String,
-    /// `rs.whisker:rs.whisker.gradle.plugin:<this>` version pinned in
+    /// Version of the Gradle plugin `rs.whisker.gradle` pinned in
     /// `pluginManagement.plugins`. Independent of `whisker_sdk_version`
     /// — gradle-plugin and SDK release on separate `gradle-plugin-v*` /
     /// `sdk-v*` tag streams.
@@ -127,6 +121,7 @@ pub fn sync(out_dir: &Path, inputs: &AndroidInputs) -> Result<bool> {
         out_dir,
         &AndroidProjectInputs {
             project: application::declarations(inputs)?,
+            packages: Default::default(),
             app_crate_dir: None,
             cargo_selection: inputs.cargo_selection.clone(),
             template_version: inputs.template_version,
@@ -330,7 +325,7 @@ pub fn inputs_from(
             &app_config.orientations,
         )
         .map(str::to_owned),
-        template_version: 51,
+        template_version: 52,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -540,13 +535,12 @@ mod tests {
             2,
             "the published SDK repository must resolve plugins and AARs",
         );
-        assert!(settings.contains("id(\"rs.whisker\") version \"0.1.0\""));
+        assert!(settings.contains("id(\"rs.whisker.gradle\") version \"0.1.0\""));
         assert!(settings.contains("includeBuild(localGradlePlugin.path)"));
-        assert!(settings.contains("userPackage = \"hello-world\""));
 
         let app_gradle = std::fs::read_to_string(out.join("app/build.gradle.kts")).unwrap();
         assert!(app_gradle.contains("id(\"rs.whisker.gradle\")"));
-        assert!(!app_gradle.contains("whisker_module_deps.gradle.kts"));
+        assert!(app_gradle.contains("userPackage = \"hello-world\""));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

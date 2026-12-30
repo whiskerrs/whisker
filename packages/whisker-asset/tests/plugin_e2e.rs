@@ -117,6 +117,7 @@ fn android_stages_assets_and_registers_the_main_source_set() {
     };
     let input = android::AndroidProjectInputs {
         project: *project,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 38,

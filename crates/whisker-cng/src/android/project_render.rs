@@ -9,6 +9,9 @@ use whisker_plugin::project::{__private::android_modules, *};
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AndroidProjectInputs {
     pub project: AndroidProject,
+    /// Where the modules of packages are.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -54,7 +57,11 @@ pub fn render_project(inputs: &AndroidProjectInputs) -> Result<BTreeMap<ProjectP
     Project::Android(Box::new(inputs.project.clone())).validate_structure()?;
     let p = &inputs.project;
     let mut files = BTreeMap::new();
-    put(&mut files, "settings.gradle.kts", settings(p)?)?;
+    put(
+        &mut files,
+        "settings.gradle.kts",
+        settings(p, &inputs.packages)?,
+    )?;
     put(&mut files, "build.gradle.kts", script(&p.root_build, "")?)?;
     let mut properties = String::new();
     for (k, v) in &p.properties {
@@ -187,7 +194,14 @@ fn script(s: &GradleBuildScript, generated: &str) -> Result<String> {
         lines(&s.statements)
     ))
 }
-fn settings(p: &AndroidProject) -> Result<String> {
+/// Gradle ignores a missing folder, which happens when Cargo selects another version of a package.
+const INCLUDE_PACKAGE_MODULE: &str = r#"fun includePackageModule(id: String, folder: File) {
+    check(folder.isDirectory) { "$folder does not exist. Run `whisker run android` to generate this project again." }
+    include(id)
+    project(id).projectDir = folder
+}
+"#;
+fn settings(p: &AndroidProject, packages: &crate::PackageFolders) -> Result<String> {
     let s = &p.settings;
     let m = &s.plugin_management;
     let includes = |paths: &[ProjectPath]| {
@@ -267,6 +281,26 @@ fn settings(p: &AndroidProject) -> Result<String> {
             );
             body += &format!("project({}).buildFileName = {}\n", quote(id), quote(name));
         }
+    }
+    if !p.package_modules.is_empty() {
+        body += INCLUDE_PACKAGE_MODULE;
+    }
+    for (id, source) in &p.package_modules {
+        let folder = packages
+            .resolve(source)
+            .with_context(|| format!("find the Gradle module {id}"))?;
+        ensure!(
+            ["build.gradle.kts", "build.gradle"]
+                .iter()
+                .any(|name| folder.join(name).is_file()),
+            "the Gradle module {id} has no build script in {}",
+            folder.display()
+        );
+        body += &format!(
+            "includePackageModule({}, file({}))\n",
+            quote(id),
+            quote(&folder.display().to_string())
+        );
     }
     body += &lines(&s.statements);
     Ok(body)
