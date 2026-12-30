@@ -52,9 +52,9 @@ jobs:
         run: cargo xtask mobile-link-test macos
         env:
           RUSTFLAGS: ""
-      - name: Build generated app with embedded Share Extension
+      - name: Build generated Xcode projects
         if: ${{ !cancelled() }}
-        run: cargo test -p whisker-cng --test ios_project xcode_builds_app_and_embedded_share_extension -- --ignored
+        run: cargo test -p whisker-cng --test xcode_build -- --ignored
       - name: Host conformance (macOS)
         if: ${{ !cancelled() }}
         run: cargo xtask host-conformance macos

@@ -331,7 +331,8 @@ fn product_kind(t: &AppleTarget) -> Result<(&'static str, &'static str, &'static
             "com.apple.product-type.library.static" => (".a", "archive.ar", "lib"),
             "com.apple.product-type.library.dynamic" => (".dylib", "compiled.mach-o.dylib", "lib"),
             "com.apple.product-type.tool" => ("", "compiled.mach-o.executable", ""),
-            other => bail!("unsupported Xcode product type: {other}"),
+            // Xcode names the product of every type itself, whatever the project file says.
+            _ => ("", "wrapper.cfbundle", ""),
         },
     )
 }
@@ -384,12 +385,15 @@ impl Pbx {
     }
     fn file(&mut self, path: &str, tree: &str, ty: Option<&str>) -> Result<String> {
         let seed = format!("file:{tree}:{path}:{}", ty.unwrap_or(""));
+        let known_type = ty
+            .or_else(|| file_type(path))
+            .map(|ty| format!("lastKnownFileType = {ty}; "))
+            .unwrap_or_default();
         let r = self.object(
             &seed,
             path,
             format!(
-                "isa = PBXFileReference; lastKnownFileType = {}; path = {}; sourceTree = {};",
-                ty.unwrap_or_else(|| file_type(path)),
+                "isa = PBXFileReference; {known_type}path = {}; sourceTree = {};",
                 q(path),
                 if tree == "SOURCE_ROOT" || tree == "SDKROOT" || tree == "BUILT_PRODUCTS_DIR" {
                     tree.into()
@@ -815,17 +819,11 @@ impl Pbx {
                         false,
                     )
                 }
-                AppleEmbedSource::File { path } => {
-                    ensure!(
-                        !path.as_str().ends_with(".xcframework"),
-                        "embedding a staged XCFramework requires explicit slice selection"
-                    );
-                    (
-                        self.file(path.as_str(), "SOURCE_ROOT", None)?,
-                        path.as_str().into(),
-                        false,
-                    )
-                }
+                AppleEmbedSource::File { path } => (
+                    self.file(path.as_str(), "SOURCE_ROOT", None)?,
+                    path.as_str().into(),
+                    false,
+                ),
                 AppleEmbedSource::BuildOutput { path } => {
                     (self.build_path(path)?, path_text(path).into(), false)
                 }
@@ -938,8 +936,8 @@ impl Pbx {
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
-fn file_type(path: &str) -> &'static str {
-    match Path::new(path).extension().and_then(|s| s.to_str()) {
+fn file_type(path: &str) -> Option<&'static str> {
+    Some(match Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("framework") => "wrapper.framework",
         Some("xcframework") => "wrapper.xcframework",
         Some("a") => "archive.ar",
@@ -948,6 +946,6 @@ fn file_type(path: &str) -> &'static str {
         Some("cpp" | "cc") => "sourcecode.cpp.cpp",
         Some("metal") => "sourcecode.metal",
         Some("xcconfig") => "text.xcconfig",
-        _ => last_known_file_type(Path::new(path)),
-    }
+        _ => return last_known_file_type(Path::new(path)),
+    })
 }
