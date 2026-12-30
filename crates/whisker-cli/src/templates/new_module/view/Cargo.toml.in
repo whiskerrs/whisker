@@ -1,0 +1,14 @@
+linux = { module = "linux", feature = "gtk" }
+windows = { sources = "windows" }
+
+[features]
+gtk = ["dep:whisker-linux"]
+
+[dependencies]
+whisker = "{{whisker}}"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+whisker-linux = { version = "{{whisker}}", optional = true }
+
+[dev-dependencies]
+whisker = { version = "{{whisker}}", features = ["test-util"] }

@@ -1,0 +1,5 @@
+```rust
+use {{ident}}::{{name}};
+
+let greeting = {{name}}::new()?.greet("Whisker")?;
+```

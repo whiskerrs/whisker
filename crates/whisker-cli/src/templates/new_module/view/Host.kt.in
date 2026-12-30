@@ -1,0 +1,13 @@
+package rs.whisker.modules.{{ident}}
+
+import android.graphics.Color
+import android.view.View
+import rs.whisker.module.ViewContext
+
+class {{name}}(context: ViewContext) : {{name}}Spec() {
+    override val view = View(context.context)
+
+    override fun setHighlighted(highlighted: Boolean) {
+        view.setBackgroundColor(if (highlighted) Color.rgb(255, 128, 0) else Color.LTGRAY)
+    }
+}

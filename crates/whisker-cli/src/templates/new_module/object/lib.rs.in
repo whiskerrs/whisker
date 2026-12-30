@@ -1,0 +1,30 @@
+//! `{{crate}}` adds the object [`{{name}}`].
+
+use whisker::ModuleError;
+
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+mod desktop;
+
+/// Greets people.
+#[whisker::module]
+pub struct {{name}} {}
+
+#[whisker::methods({{name}})]
+pub trait {{name}}Spec {
+    fn new() -> Result<Self, ModuleError>;
+
+    /// A greeting for `name`.
+    fn greet(&self, name: &str) -> Result<String, ModuleError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[whisker::test]
+    async fn greets_by_name() {
+        whisker::test::set_host::<{{name}}, desktop::{{name}}>();
+        let greeting = {{name}}::new().unwrap().greet("Whisker").unwrap();
+        assert_eq!(greeting, "Hello, Whisker");
+    }
+}

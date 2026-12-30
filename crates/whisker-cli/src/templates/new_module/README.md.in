@@ -1,0 +1,10 @@
+# {{crate}}
+
+A [Whisker](https://whisker.rs) module.
+
+```toml
+[dependencies]
+{{crate}} = "0.1"
+```
+
+{{usage}}

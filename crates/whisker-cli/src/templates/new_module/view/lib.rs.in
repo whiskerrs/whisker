@@ -1,0 +1,49 @@
+//! `{{crate}}` adds the View [`{{name}}`].
+
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+mod linux;
+
+/// A box in one of two colors.
+#[whisker::view]
+pub struct {{name}} {}
+
+#[whisker::methods({{name}})]
+pub trait {{name}}Spec {
+    /// Whether the box has the stronger color.
+    #[prop(default = false)]
+    fn set_highlighted(&self, highlighted: bool);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use whisker::ViewContext;
+    use whisker::prelude::*;
+    use whisker::test::{mount, set_host, settled};
+
+    use super::*;
+
+    struct Fake(RefCell<Vec<bool>>);
+
+    impl {{name}}Spec for Fake {
+        fn new(_: ViewContext<{{name}}>) -> Self {
+            Self(RefCell::default())
+        }
+
+        fn set_highlighted(&self, highlighted: bool) {
+            self.0.borrow_mut().push(highlighted);
+        }
+    }
+
+    #[whisker::test]
+    async fn the_view_follows_the_signal() {
+        let views = set_host::<{{name}}, Fake>();
+        let highlighted = RwSignal::new(false);
+        mount(render! { {{name}}(highlighted: highlighted) });
+        settled().await;
+        highlighted.set(true);
+        settled().await;
+        assert_eq!(*views.alive()[0].0.borrow(), [false, true]);
+    }
+}
