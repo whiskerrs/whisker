@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use whisker_cng::modules::{
-    ModulePlatform, NativeManifestKind, ResolvedModulePlatforms, ResolvedNativeManifest,
+    NativeManifestKind, ResolvedModulePlatforms, ResolvedNativeManifest,
     ResolvedPlatformImplementation,
 };
 use whisker_cng::{Config, ResolvedModule};

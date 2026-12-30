@@ -25,21 +25,16 @@ pub type LinkedElementProvider = fn() -> ElementProviderMetadata;
 #[doc(hidden)]
 pub static LINKED_ELEMENT_PROVIDERS: [LinkedElementProvider];
 
-/// Authoring syntax generated for one element provider.
+/// What an element is called where an app writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ElementAuthoringBinding {
     /// A standard `render!` tag implemented through the provider path.
     Builtin(ElementTag),
-    /// A generated module component resolved by its schema name.
+    /// An element found by the name in its schema.
     Named,
 }
 
-/// Generated bootstrap metadata for one UI-providing module definition.
-///
-/// Service-only modules do not emit this value and continue through the
-/// existing function, event, and observer registration path. This is an owned
-/// description rather than a public factory trait so build-generated metadata
-/// can be normalized before a target Host binds its implementation.
+/// One element that a Host can make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElementProviderMetadata {
     /// Host-independent element contract.

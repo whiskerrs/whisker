@@ -321,8 +321,8 @@ fn ensure_macro_reads(
 
 // ----- JSON report for build-system plugins ---------------------------------
 //
-// The Kotlin Settings Plugin / Swift Build Tool Plugin can't link
-// against this crate, so they read module discovery as stdout JSON
+// The Gradle settings plugin can't link against this crate, so it
+// reads module discovery as stdout JSON
 // from `whisker modules`. The shape below is that wire schema:
 // additive changes only, a rename needs a version bump.
 
