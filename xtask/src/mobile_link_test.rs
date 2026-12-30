@@ -86,6 +86,8 @@ fn android(root: &Path, gen_dir: &Path) -> Result<()> {
     prepend_cli_to_path(root, &mut command)?;
     super::run(&mut command).context("Gradle consumer build")?;
 
+    assert_android_manifest(gen_dir)?;
+
     let apk = gen_dir.join("app/build/outputs/apk/debug/app-debug.apk");
     ensure!(apk.is_file(), "Gradle did not produce {}", apk.display());
     let file = fs::File::open(&apk).with_context(|| format!("open {}", apk.display()))?;
@@ -130,6 +132,72 @@ fn android(root: &Path, gen_dir: &Path) -> Result<()> {
     )
 }
 
+/// What `whisker.rs` adds has to be in the manifest that Gradle merged for the APK.
+fn assert_android_manifest(gen_dir: &Path) -> Result<()> {
+    let merged = gen_dir.join("app/build/intermediates/merged_manifest/debug");
+    let manifest = fs::read_dir(&merged)
+        .with_context(|| format!("read {}", merged.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .map(|task| task.join("AndroidManifest.xml"))
+        .find(|path| path.is_file())
+        .with_context(|| format!("no merged manifest in {}", merged.display()))?;
+    let text = fs::read_to_string(&manifest)?;
+    for expected in [
+        "android:largeHeap=\"true\"",
+        "android:windowSoftInputMode=\"adjustPan\"",
+        "android:scheme=\"linktest\"",
+        "<package android:name=\"com.example.maps\"",
+        "android:name=\"android.hardware.camera\"",
+        "android:value=\"test-value\"",
+        "android:name=\"rs.whisker.mobilelinktest.LinkTestWidget\"",
+        "android:resource=\"@xml/link_test_widget\"",
+        "android.intent.action.MAIN",
+    ] {
+        ensure!(
+            text.contains(expected),
+            "{} has no {expected}",
+            manifest.display()
+        );
+    }
+    let activities = text
+        .matches("rs.whisker.mobilelinktest.MainActivity")
+        .count();
+    ensure!(
+        activities == 1,
+        "{activities} main activities in {}",
+        manifest.display()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn assert_widget(plug_ins: &Path, contents: &str) -> Result<()> {
+    let widget = plug_ins.join("LinkTestWidget.appex").join(contents);
+    let info = super::capture(
+        Command::new("plutil")
+            .arg("-p")
+            .arg(widget.join("Info.plist")),
+    )?;
+    for expected in [
+        "com.apple.widgetkit-extension",
+        "\"rs.whisker.mobilelinktest.widget\"",
+        "\"CFBundleShortVersionString\" => \"0.0.0\"",
+        "\"CFBundleVersion\" => \"1\"",
+    ] {
+        ensure!(
+            info.contains(expected),
+            "the widget has no {expected}:\n{info}"
+        );
+    }
+    let executable = if contents.is_empty() {
+        widget.join("LinkTestWidget")
+    } else {
+        widget.join("MacOS/LinkTestWidget")
+    };
+    ensure!(executable.is_file(), "no {}", executable.display());
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn ios(root: &Path, gen_dir: &Path) -> Result<()> {
     let available = super::simctl_devices(&["list", "devices", "available", "-j"])?;
@@ -170,6 +238,12 @@ fn ios(root: &Path, gen_dir: &Path) -> Result<()> {
         "built app does not embed {}",
         framework.display()
     );
+    let info = super::capture(Command::new("plutil").arg("-p").arg(app.join("Info.plist")))?;
+    ensure!(
+        info.contains("UIBackgroundModes"),
+        "no UIBackgroundModes:\n{info}"
+    );
+    assert_widget(&app.join("PlugIns"), "")?;
     let symbols = super::capture(Command::new("nm").args(["-gU"]).arg(&framework))?;
     assert_symbols(
         &symbols,
@@ -252,6 +326,7 @@ fn macos(root: &Path, gen_dir: &Path) -> Result<()> {
         "built app does not embed {}",
         library.display()
     );
+    assert_widget(&app.join("Contents/PlugIns"), "Contents")?;
     let symbols = super::capture(Command::new("nm").args(["-gU"]).arg(&library))?;
     assert_symbols(
         &symbols,

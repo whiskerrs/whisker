@@ -7,5 +7,16 @@ publish = false
 [lib]
 crate-type = ["rlib"]
 
+[[bin]]
+name = "whisker-config"
+path = "whisker.rs"
+required-features = ["whisker-config"]
+test = false
+bench = false
+
+[features]
+whisker-config = ["whisker-cng/generate"]
+
 [dependencies]
 whisker = { workspace = true }
+whisker-cng = { path = "../../crates/whisker-cng", default-features = false }

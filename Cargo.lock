@@ -3008,6 +3008,7 @@ name = "mobile-link-test"
 version = "0.0.0"
 dependencies = [
  "whisker",
+ "whisker-cng",
 ]
 
 [[package]]

@@ -210,6 +210,12 @@ fn edits_of_the_app_target_reach_its_metadata_and_build_phases() {
         "NSCameraUsageDescription".into(),
         string("Tom & Jerry's <café>"),
     );
+    app.info_plist.insert(
+        "UIBackgroundModes".into(),
+        PropertyListValue::Array(vec![string("audio"), string("fetch")]),
+    );
+    app.entitlements
+        .insert("aps-environment".into(), string("development"));
     app.sources.push(AppleSource {
         path: AppleBuildPath::Project(ProjectPath::new("Sources/Helper.swift").unwrap()),
         compiler_flags: vec![],
@@ -239,6 +245,16 @@ fn edits_of_the_app_target_reach_its_metadata_and_build_phases() {
     assert_eq!(
         info.as_dictionary().unwrap()["NSCameraUsageDescription"].as_string(),
         Some("Tom & Jerry's <café>")
+    );
+    assert_eq!(
+        info.as_dictionary().unwrap()["UIBackgroundModes"].as_array(),
+        Some(&vec!["audio".into(), "fetch".into()])
+    );
+    let entitlements = text(&files, "Metadata/app/App.entitlements");
+    let entitlements = plist::Value::from_reader_xml(entitlements.as_bytes()).unwrap();
+    assert_eq!(
+        entitlements.as_dictionary().unwrap()["aps-environment"].as_string(),
+        Some("development")
     );
     let source = text(&files, "NativeFixture.xcodeproj/project.pbxproj");
     for entry in [
