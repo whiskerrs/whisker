@@ -1,7 +1,8 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use whisker_firebase_core::__private::{android_app, ios_app_target, set_collection_default};
-use whisker_plugin::{PluginConfig, project::*};
+use std::path::Path;
+use whisker_firebase_core::__private::set_collection_default;
+use whisker_plugin::project::*;
 
 const GRADLE_PLUGIN: &str = "com.google.firebase.crashlytics";
 const GRADLE_PLUGIN_VERSION: &str = "3.0.8";
@@ -27,13 +28,10 @@ impl Default for WhiskerFirebaseCrashlyticsConfig {
     }
 }
 
-impl PluginConfig for WhiskerFirebaseCrashlyticsConfig {
-    const NAME: &'static str = "whisker-firebase-crashlytics";
-}
-
 pub struct WhiskerFirebaseCrashlytics;
 
-impl ProjectPlugin for WhiskerFirebaseCrashlytics {
+impl Plugin for WhiskerFirebaseCrashlytics {
+    const NAME: &'static str = "whisker-firebase-crashlytics";
     type Config = WhiskerFirebaseCrashlyticsConfig;
 
     /// The Crashlytics Gradle plugin must be applied after Google Services.
@@ -41,17 +39,16 @@ impl ProjectPlugin for WhiskerFirebaseCrashlytics {
         &["whisker-firebase"]
     }
 
-    fn contribute(&self, context: &ProjectContext, config: &Self::Config) -> Result<ProjectUpdate> {
-        let mut project = context.project.clone();
-        match &mut project {
-            ProjectIr::Android(android) => {
+    fn apply(&self, project: &mut Project, _: &Path, config: &Self::Config) -> Result<()> {
+        match project {
+            Project::Android(android) => {
                 // The SDK throws at startup without the build ID this plugin generates.
                 android
                     .settings
                     .plugin_management
                     .plugins
                     .insert(GRADLE_PLUGIN.into(), GRADLE_PLUGIN_VERSION.into());
-                let plugins = &mut android_app(android)?.build.plugins;
+                let plugins = &mut android.app.build.plugins;
                 if !plugins.iter().any(|plugin| plugin.id == GRADLE_PLUGIN) {
                     plugins.push(GradlePlugin {
                         id: GRADLE_PLUGIN.into(),
@@ -61,25 +58,22 @@ impl ProjectPlugin for WhiskerFirebaseCrashlytics {
                     });
                 }
             }
-            ProjectIr::Ios(ios) => {
+            Project::Ios(ios) => {
                 if config.upload_symbols {
-                    ios_app_target(ios)?.scripts.push(upload_symbols_script());
+                    ios.app.scripts.push(upload_symbols_script());
                 }
             }
-            _ => return Ok(ProjectUpdate::Keep),
+            _ => return Ok(()),
         }
         if let Some(enabled) = config.collection_enabled {
             set_collection_default(
-                &mut project,
+                project,
                 "FirebaseCrashlyticsCollectionEnabled",
                 "firebase_crashlytics_collection_enabled",
                 enabled,
-            )?;
+            );
         }
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(project),
-            reason: "Configure Firebase Crashlytics".into(),
-        })
+        Ok(())
     }
 }
 

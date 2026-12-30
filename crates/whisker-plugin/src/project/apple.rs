@@ -4,45 +4,22 @@ use super::{ProjectFiles, ProjectPath, Resource, RustBuild};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-mod compose;
 #[cfg(test)]
 mod tests;
 mod validate;
 pub(super) use validate::validate_apple;
 
-/// An iOS project declaration, independent of Xcode serialization
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IosProjectIr {
-    /// Application, extension, library, and test targets.
-    pub apple: AppleProjectIr,
-}
-
-/// A macOS project declaration, usable with Cargo-based or Xcode-based builds
+/// The Xcode project of an iOS or macOS app
 ///
-/// Declaring targets does not require an `.xcodeproj`. A backend may build a
-/// Rust executable with Cargo and assemble its bundle directly.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Other declarations refer to the app's target as `"app"`. Bundle identity and version
+/// live in each target's `info_plist`, where build-setting substitutions such as
+/// `$(PRODUCT_BUNDLE_IDENTIFIER)` stay literal. The project holds no signing secrets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MacosProjectIr {
-    /// Application, helper, extension, library, and test targets.
-    pub apple: AppleProjectIr,
-}
-
-/// A graph of Apple build products and their project-wide inputs
-///
-/// Map keys are stable IDs chosen by the assembler or plugin, not PBX object IDs.
-/// Bundle identity and version live in each target's `info_plist`; build-setting
-/// substitutions such as `$(PRODUCT_BUNDLE_IDENTIFIER)` remain literal strings.
-/// A backend resolves them using that target's settings. Signing secrets and
-/// provisioning operations are outside this model.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppleProjectIr {
-    /// ID of the primary application target. Empty is undeclared during composition;
-    /// final validation requires an existing application. Merge fills an empty ID.
-    pub application: String,
-    /// Build products keyed by stable target ID.
+pub struct AppleProject {
+    /// The app itself.
+    pub app: AppleTarget,
+    /// Targets besides the app, such as extensions, by ID.
     #[serde(default)]
     pub targets: BTreeMap<String, AppleTarget>,
     /// Settings inherited by every target before target-local overrides.
@@ -176,7 +153,7 @@ pub enum AppleDependency {
     },
     /// Link one product of a declared Swift package.
     SwiftProduct {
-        /// ID in AppleProjectIr.swift_packages.
+        /// ID in AppleProject.swift_packages.
         package: String,
         /// Product exported by that package.
         product: String,

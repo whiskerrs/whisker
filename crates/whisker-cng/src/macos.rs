@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
 use whisker_plugin::FileEntry;
-use whisker_plugin::project::{MacosProjectIr, ProjectIr};
+use whisker_plugin::project::{AppleProject, Project};
 
 use crate::modules::ResolvedModule;
 use crate::render::render;
@@ -60,7 +60,7 @@ pub struct MacosInputs {
 /// Final declarations and filesystem context for one macOS Xcode project.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MacosProjectInputs {
-    pub project: MacosProjectIr,
+    pub project: AppleProject,
     /// Symbolic links to create beside the files, with the paths they point to.
     pub links: BTreeMap<whisker_plugin::project::ProjectPath, PathBuf>,
     pub project_name: String,
@@ -71,15 +71,10 @@ pub struct MacosProjectInputs {
 
 /// Generates or reuses the complete `gen/macos` project.
 pub fn sync(out_dir: &Path, inputs: &MacosInputs) -> Result<bool> {
-    let result = crate::ProjectEngine::with_macos_application(inputs.clone())
-        .compose(&Config::default(), &ProjectIr::Macos(Default::default()))?;
-    let ProjectIr::Macos(project) = result.project else {
-        unreachable!()
-    };
     sync_project(
         out_dir,
         &MacosProjectInputs {
-            project,
+            project: application::declarations(inputs)?,
             links: crate::ios_modules::module_links(
                 &inputs.modules,
                 crate::modules::ModulePlatform::Macos,
@@ -97,7 +92,7 @@ pub fn render_project(
     inputs: &MacosProjectInputs,
 ) -> Result<BTreeMap<whisker_plugin::project::ProjectPath, FileEntry>> {
     crate::ios::render_apple(
-        &ProjectIr::Macos(inputs.project.clone()),
+        &Project::Macos(Box::new(inputs.project.clone())),
         &inputs.project_name,
         inputs.app_crate_dir.as_deref(),
     )

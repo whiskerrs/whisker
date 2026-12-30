@@ -3,12 +3,12 @@
 use super::*;
 use crate::project_files::{check_destination, insert};
 use anyhow::ensure;
-use whisker_plugin::project::*;
+use whisker_plugin::project::{__private::android_modules, *};
 
 /// A final Android declaration plus generation context outside the native model.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AndroidProjectInputs {
-    pub project: AndroidProjectIr,
+    pub project: AndroidProject,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -51,7 +51,7 @@ pub fn sync_project(out: &Path, inputs: &AndroidProjectInputs) -> Result<bool> {
 /// Render structured settings and stage resources. Reject overlapping ownership
 /// instead of silently allowing a staged file to mask a generated build/manifest.
 pub fn render_project(inputs: &AndroidProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
-    ProjectIr::Android(Box::new(inputs.project.clone())).validate_structure()?;
+    Project::Android(Box::new(inputs.project.clone())).validate_structure()?;
     let p = &inputs.project;
     let mut files = BTreeMap::new();
     put(&mut files, "settings.gradle.kts", settings(p)?)?;
@@ -61,7 +61,7 @@ pub fn render_project(inputs: &AndroidProjectInputs) -> Result<BTreeMap<ProjectP
         properties.push_str(&format!("{}={}\n", property(k), property(v)));
     }
     put(&mut files, "gradle.properties", properties)?;
-    for (id, m) in &p.modules {
+    for (id, m) in &android_modules(p) {
         if !matches!(m.kind, AndroidModuleKind::External { .. }) {
             put(
                 &mut files,
@@ -187,7 +187,7 @@ fn script(s: &GradleBuildScript, generated: &str) -> Result<String> {
         lines(&s.statements)
     ))
 }
-fn settings(p: &AndroidProjectIr) -> Result<String> {
+fn settings(p: &AndroidProject) -> Result<String> {
     let s = &p.settings;
     let m = &s.plugin_management;
     let includes = |paths: &[ProjectPath]| {
@@ -248,7 +248,7 @@ fn settings(p: &AndroidProjectIr) -> Result<String> {
         block("android", &sdk(&s.android_sdk, true)?),
         includes(&s.included_builds)
     );
-    for (id, m) in &p.modules {
+    for (id, m) in &android_modules(p) {
         body += &format!(
             "include({})\nproject({}).projectDir = file({})\n",
             quote(id),

@@ -183,19 +183,7 @@ pub fn sync(out_dir: &Path, inputs: &AndroidInputs) -> Result<bool> {
     sync_project(
         out_dir,
         &AndroidProjectInputs {
-            project: {
-                let result = crate::ProjectEngine::with_initializer(
-                    application::ApplicationPlugin::new(inputs.clone()),
-                )
-                .compose(
-                    &Config::default(),
-                    &whisker_plugin::project::ProjectIr::Android(Box::default()),
-                )?;
-                let whisker_plugin::project::ProjectIr::Android(project) = result.project else {
-                    unreachable!("project engine preserves platform")
-                };
-                *project
-            },
+            project: application::declarations(inputs)?,
             app_crate_dir: None,
             cargo_selection: inputs.cargo_selection.clone(),
             template_version: inputs.template_version,
@@ -793,7 +781,7 @@ mod tests {
         assert!(MAIN_ACTIVITY_KT.contains("setContentView(WhiskerView(this))"));
         assert!(MAIN_ACTIVITY_KT.contains("override fun onNewIntent(intent: Intent)"));
         let project = application::declarations(&sample_inputs()).unwrap();
-        assert!(project.modules[":app"].dependencies.iter().any(|d| matches!(&d.source,
+        assert!(project.app.dependencies.iter().any(|d| matches!(&d.source,
             whisker_plugin::project::GradleDependencySource::Maven(v) if v == "androidx.activity:activity:1.8.2")));
     }
 

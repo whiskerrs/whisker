@@ -4,17 +4,16 @@ use super::*;
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(super) fn project(project: &ProjectIr) -> Result<()> {
+pub(super) fn project(project: &Project) -> Result<()> {
     match project {
-        ProjectIr::Ios(ios) => super::apple::validate_apple(&ios.apple),
-        ProjectIr::Macos(macos) => super::apple::validate_apple(&macos.apple),
-        ProjectIr::Android(android) => {
+        Project::Ios(apple) | Project::Macos(apple) => super::apple::validate_apple(apple),
+        Project::Android(android) => {
             files(&android.files)?;
             super::android::validate_android(android)
         }
-        ProjectIr::Windows(windows) => super::desktop::validate_windows(windows),
-        ProjectIr::Linux(linux) => super::desktop::validate_linux(linux),
-        ProjectIr::Web(web) => super::web::validate_web(web),
+        Project::Windows(windows) => super::desktop::validate_windows(windows),
+        Project::Linux(linux) => super::desktop::validate_linux(linux),
+        Project::Web(web) => super::web::validate_web(web),
     }
 }
 
@@ -28,7 +27,11 @@ pub(super) fn ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reference<T>(items: &BTreeMap<String, T>, id: &str, owner: &str) -> Result<()> {
+pub(super) fn reference<K: Ord + std::borrow::Borrow<str>, T>(
+    items: &BTreeMap<K, T>,
+    id: &str,
+    owner: &str,
+) -> Result<()> {
     ensure!(
         items.contains_key(id),
         "{owner} references unknown ID {id:?}"

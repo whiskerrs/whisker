@@ -3,13 +3,13 @@ use super::*;
 use crate::project_files::{check_destination, insert, stage_declared};
 use crate::project_plist::plist_xml;
 use anyhow::{bail, ensure};
-use whisker_plugin::project::*;
+use whisker_plugin::project::{__private::apple_targets, *};
 mod scheme;
 
 /// Final declarations and filesystem/build context outside the native model.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IosProjectInputs {
-    pub project: IosProjectIr,
+    pub project: AppleProject,
     /// Symbolic links to create beside the files, with the paths they point to.
     pub links: BTreeMap<ProjectPath, PathBuf>,
     pub project_name: String,
@@ -61,29 +61,28 @@ pub(crate) fn sync_files(
 /// Render all native metadata and stage declared source/resource files.
 pub fn render_project(inputs: &IosProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     render_apple(
-        &ProjectIr::Ios(inputs.project.clone()),
+        &Project::Ios(Box::new(inputs.project.clone())),
         &inputs.project_name,
         inputs.app_crate_dir.as_deref(),
     )
 }
 /// Serialize any Apple project declaration to an Xcode project plus staged files.
 pub(crate) fn render_apple(
-    project: &ProjectIr,
+    project: &Project,
     project_name: &str,
     app_crate_dir: Option<&Path>,
 ) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     project.validate_structure()?;
     component(project_name)?;
     let apple = match project {
-        ProjectIr::Ios(ios) => &ios.apple,
-        ProjectIr::Macos(macos) => &macos.apple,
+        Project::Ios(apple) | Project::Macos(apple) => apple,
         _ => bail!("Xcode projects serialize only Apple declarations"),
     };
     let mut files = BTreeMap::new();
     let mut pbx = Pbx::default();
     let mut targets = Vec::new();
     let mut products = Vec::new();
-    for (id, target) in &apple.targets {
+    for (id, target) in apple_targets(apple) {
         component(id)?;
         component(&target.product_name)?;
         if target.kind == AppleTargetKind::Native {
@@ -120,7 +119,7 @@ pub(crate) fn render_apple(
         apple.configurations.keys().cloned().collect()
     };
     let default = apple.default_configuration.as_deref().unwrap_or(&names[0]);
-    for target in apple.targets.values() {
+    for target in apple_targets(apple).values() {
         for name in target.configurations.keys() {
             ensure!(names.contains(name), "unknown target configuration: {name}");
         }
@@ -146,7 +145,7 @@ pub(crate) fn render_apple(
         &apple.build_settings,
         &apple.configurations,
     )?;
-    for (id, target) in &apple.targets {
+    for (id, target) in apple_targets(apple) {
         targets.push(pbx.target(id, target, apple, &names, default, &mut files)?);
     }
     let product_group = pbx.object(
@@ -499,7 +498,7 @@ impl Pbx {
         &mut self,
         id: &str,
         t: &AppleTarget,
-        apple: &AppleProjectIr,
+        apple: &AppleProject,
         names: &[String],
         default: &str,
         files: &mut BTreeMap<ProjectPath, FileEntry>,
@@ -856,7 +855,7 @@ impl Pbx {
         }
         let mut deps = Vec::new();
         for (target, filters) in dependencies {
-            let proxy = self.object(&format!("proxy:{id}:{target}"),&target,format!("isa = PBXContainerItemProxy; containerPortal = {}; proxyType = 1; remoteGlobalIDString = {}; remoteInfo = {};",pbxproj_uuid("project"),pbxproj_uuid(&format!("target:{target}")),q(&apple.targets[&target].product_name)))?;
+            let proxy = self.object(&format!("proxy:{id}:{target}"),&target,format!("isa = PBXContainerItemProxy; containerPortal = {}; proxyType = 1; remoteGlobalIDString = {}; remoteInfo = {};",pbxproj_uuid("project"),pbxproj_uuid(&format!("target:{target}")),q(&apple_targets(apple)[target.as_str()].product_name)))?;
             deps.push(self.object(
                 &format!("dependency:{id}:{target}"),
                 &target,

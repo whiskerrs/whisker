@@ -12,7 +12,7 @@ whisker_cng::run(|app| {
 });
 ```
 
-`dir("assets")` preserves paths beneath that directory: `assets/photos/cover.jpg` becomes `photos/cover.jpg`. `file("branding/logo.png")` uses the basename `logo.png`. Inputs must be relative to the app crate. Missing inputs, symlinks, non-regular files, and duplicate logical paths are errors. Empty directories contribute nothing.
+`dir("assets")` preserves paths beneath that directory: `assets/photos/cover.jpg` becomes `photos/cover.jpg`. `file("branding/logo.png")` uses the basename `logo.png`. Inputs must be relative to the app crate. Missing inputs, symlinks, non-regular files, and duplicate logical paths are errors. Empty directories add nothing.
 
 In application code, `asset!("photos/cover.jpg")` checks for a file beneath the crate's `assets/` directory at compile time and calls `resolve`. Use `resolve("logo.png")` for explicitly bundled files outside that macro root. `asset_bytes!` and `asset_str!` embed file contents directly in Rust and do not require bundling.
 
@@ -25,12 +25,12 @@ In application code, `asset!("photos/cover.jpg")` checks for a file beneath the 
 | Linux | `share/<executable>/whisker_assets/` below the installation prefix | Absolute path derived from `bin/<executable>` |
 | Web | Distribution root, with logical subdirectories preserved | `/photos/cover.jpg`, or `/app/photos/cover.jpg` with `Config.web.base_path("/app/")` |
 
-On Web, the plugin emits `whisker-asset-base` metadata using the current IR's deployment prefix. The resolver reads it independently of the current route and percent-encodes asset path segments, including spaces, Unicode, `#`, and `%`. Without the metadata, `resolve` returns the normalized relative path. Web Workers have no document, so resolve paths on the page and pass them to the worker. Serving the distribution beneath the configured prefix remains the hosting environment's responsibility.
+On Web, the plugin emits `whisker-asset-base` metadata using the project's deployment prefix. The resolver reads it independently of the current route and percent-encodes asset path segments, including spaces, Unicode, `#`, and `%`. Without the metadata, `resolve` returns the normalized relative path. Web Workers have no document, so resolve paths on the page and pass them to the worker. Serving the distribution beneath the configured prefix remains the hosting environment's responsibility.
 
-The plugin uses `protocol = "project"`. Migrate previous `app.plugin::<WhiskerAsset>` calls to `app.project_plugin::<WhiskerAsset>`; the `dir` and `file` options are unchanged. It contributes `AppFile` declarations plus platform resource/source-set metadata through `Merge`. The renderer handles copying, file modes, fingerprints, and output conflicts.
+The plugin uses `protocol = "project"`. Migrate previous `app.plugin::<WhiskerAsset>` calls to `app.project_plugin::<WhiskerAsset>`; the `dir` and `file` options are unchanged. It adds `AppFile` declarations and the platform's resource metadata to the project. An asset replaces a file that an earlier plugin placed at the same path. The renderer handles copying, file modes, and fingerprints.
 
 Web assets cannot claim outputs owned by the host, such as `index.html`, `whisker_app.js`, `whisker_app_bg.wasm`, or `snippets/`. Asset files are public distribution contents; only declare files intended for inclusion in the application.
 
-Windows/Linux use the application executable destination in the final IR. Linux requires the application directly under `bin/`; its assets are isolated by executable filename under `share/`. Both runtime bases are derived from `current_exe`, independent of the working directory. Preserve the generated distribution layout when moving or installing the app. Raw Cargo output without its assets retains the relative fallback.
+Windows/Linux use the application executable destination in the project. Linux requires the application directly under `bin/`; its assets are isolated by executable filename under `share/`. Both runtime bases are derived from `current_exe`, independent of the working directory. Preserve the generated distribution layout when moving or installing the app. Raw Cargo output without its assets retains the relative fallback.
 
 On macOS, the resolver discovers the asset folder beside the executable inside the `.app` once per process. Running the raw Cargo executable outside a bundle retains the relative fallback.

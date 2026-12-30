@@ -4,14 +4,15 @@
 //! This crate contains configuration data; project generation belongs to
 //! `whisker-cng`.
 
+mod plugins;
 pub mod store;
 
+pub use plugins::PluginConfigs;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use whisker_plugin::{Plugin, PluginConfig};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub name: Option<String>,
     pub bundle_id: Option<String>,
@@ -46,19 +47,13 @@ pub struct Config {
     pub android: AndroidConfig,
     #[serde(default)]
     pub web: WebConfig,
-    /// Per-plugin Config serialized as JSON, keyed by the Config
-    /// struct's `PluginConfig::NAME`. `whisker-cng` reads this map
-    /// when composing the selected plugin pipeline. Entries are configured
-    /// with `plugin` for the legacy engine or `project_plugin` for ProjectEngine.
-    ///
-    /// `BTreeMap` over `HashMap` for deterministic iteration order:
-    /// `whisker-cng`'s fingerprint hashes the serialized Config,
-    /// and HashMap's random ordering would break the skip path.
+    /// Options of the plugins named with [`plugin`](Self::plugin) and
+    /// [`project_plugin`](Self::project_plugin).
     #[serde(default)]
-    pub plugins: BTreeMap<String, serde_json::Value>,
+    pub plugins: PluginConfigs,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WebConfig {
     /// URL path under which the Web app is served; defaults to `/`.
     pub base_path: Option<String>,
@@ -145,26 +140,22 @@ impl Config {
         self
     }
 
-    /// Configure a declarative project plugin for the explicit ProjectEngine.
+    /// Set the options of a plugin that implements [`whisker_plugin::project::Plugin`].
     ///
-    /// Like `plugin`, stores options by PluginConfig::NAME; the last call wins.
-    /// This configures rather than registers the implementation. All six platform
-    /// generators discover project binaries via metadata protocol = "project";
-    /// explicit ProjectEngine users register them themselves. Unknown plugin
-    /// configurations are errors.
+    /// The plugins named here run in the order of the calls, after the plugins that
+    /// `whisker.rs` does not name. A second call for the same plugin replaces the first
+    /// and moves the plugin to the end.
     ///
-    /// Panics if the configuration cannot be serialized, as does `plugin`.
-    pub fn project_plugin<P: whisker_plugin::project::ProjectPlugin>(
+    /// Panics if the options cannot be written as JSON.
+    pub fn project_plugin<P: whisker_plugin::project::Plugin>(
         &mut self,
         f: impl FnOnce(&mut P::Config),
     ) -> &mut Self {
-        let mut cfg = P::Config::default();
-        f(&mut cfg);
-        let name = P::Config::NAME;
-        let json = serde_json::to_value(&cfg).unwrap_or_else(|e| {
-            panic!("Config::project_plugin: failed to serialize Config for plugin `{name}`: {e}")
-        });
-        self.plugins.insert(name.to_string(), json);
+        let mut config = P::Config::default();
+        f(&mut config);
+        let json = serde_json::to_value(&config)
+            .unwrap_or_else(|e| panic!("options of plugin `{}`: {e}", P::NAME));
+        self.plugins.insert(P::NAME, json);
         self
     }
 
@@ -211,7 +202,7 @@ impl Config {
         let json = serde_json::to_value(&cfg).unwrap_or_else(|e| {
             panic!("Config::plugin: failed to serialize Config for plugin `{name}`: {e}",)
         });
-        self.plugins.insert(name.to_string(), json);
+        self.plugins.insert(name, json);
         self
     }
 }
@@ -273,7 +264,7 @@ impl Orientation {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct IosConfig {
     /// CFBundleIdentifier of the iOS app. Used by `xcrun simctl
     /// install / terminate / launch` and as the right-hand side of
@@ -334,7 +325,7 @@ pub enum IosDevice {
     Ipad,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AndroidConfig {
     pub package: Option<String>,
     pub min_sdk: Option<u32>,
@@ -583,7 +574,7 @@ mod tests {
             c.google_service_path("ios/GoogleService-Info.plist");
         });
 
-        assert_eq!(app.plugins.len(), 1);
+        assert_eq!(app.plugins.names().count(), 1);
         let v = app
             .plugins
             .get("whisker-firebase")
@@ -613,9 +604,9 @@ mod tests {
             c.google_service_path("new.plist");
         });
 
-        assert_eq!(app.plugins.len(), 1);
+        assert_eq!(app.plugins.names().count(), 1);
         assert_eq!(
-            app.plugins["whisker-firebase"]["google_service_path"],
+            app.plugins.get("whisker-firebase").unwrap()["google_service_path"],
             "new.plist",
         );
     }
@@ -631,12 +622,10 @@ mod tests {
                 .add("android.permission.CAMERA");
         });
 
-        assert_eq!(app.plugins.len(), 2);
-        let keys: Vec<_> = app.plugins.keys().cloned().collect();
-        // BTreeMap → deterministic alphabetical order
-        assert_eq!(keys, vec!["whisker-firebase", "whisker-permissions"]);
+        let names: Vec<_> = app.plugins.names().collect();
+        assert_eq!(names, vec!["whisker-firebase", "whisker-permissions"]);
         assert_eq!(
-            app.plugins["whisker-permissions"]["permissions"][0],
+            app.plugins.get("whisker-permissions").unwrap()["permissions"][0],
             "android.permission.CAMERA",
         );
     }
@@ -652,8 +641,7 @@ mod tests {
         let json = serde_json::to_string(&app).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.name.as_deref(), Some("Demo"));
-        assert_eq!(back.plugins.len(), 1);
-        assert!(back.plugins.contains_key("whisker-firebase"));
+        assert!(back.plugins.get("whisker-firebase").is_some());
     }
 
     #[test]
@@ -674,7 +662,7 @@ mod tests {
         let json = r#"{"name":"OldApp","ios":{},"android":{}}"#;
         let back: Config = serde_json::from_str(json).unwrap();
         assert_eq!(back.name.as_deref(), Some("OldApp"));
-        assert!(back.plugins.is_empty());
+        assert_eq!(back.plugins.names().count(), 0);
     }
 
     #[test]

@@ -272,32 +272,33 @@ mod tests {
                 kind: ResourceKind::File,
             }];
             let project = if windows {
-                ProjectIr::Windows(WindowsProjectIr {
-                    application: "app".into(),
-                    executables: [(
-                        "app".into(),
-                        WindowsExecutable {
-                            executable,
-                            manifest: None,
-                            icon: None,
-                            version_info: None,
-                            resource_scripts: vec![],
-                        },
-                    )]
-                    .into(),
+                Project::Windows(Box::new(WindowsProject {
+                    app: WindowsExecutable {
+                        executable,
+                        manifest: None,
+                        icon: None,
+                        version_info: None,
+                        resource_scripts: vec![],
+                    },
+                    executables: BTreeMap::new(),
                     files,
                     resources,
-                    ..Default::default()
-                })
+                    application_package: None,
+                    packages: BTreeMap::new(),
+                }))
             } else {
-                ProjectIr::Linux(LinuxProjectIr {
+                Project::Linux(Box::new(LinuxProject {
                     app_id: "test.demo".into(),
-                    application: "app".into(),
-                    executables: [("app".into(), executable)].into(),
+                    app: executable,
+                    executables: BTreeMap::new(),
                     files,
                     resources,
-                    ..Default::default()
-                })
+                    desktop_entries: BTreeMap::new(),
+                    mime_packages: BTreeMap::new(),
+                    metainfo: BTreeMap::new(),
+                    dbus_services: BTreeMap::new(),
+                    packages: BTreeMap::new(),
+                }))
             };
             let project_dir = root.0.join(if windows { "windows" } else { "linux" });
             sync_project(
@@ -363,30 +364,33 @@ mod tests {
             (path("main.rs"),ProjectFile::Generated { entry:FileEntry::text("#[cfg(feature=\"broken\")] compile_error!(\"default enabled\"); fn main() { println!(\"built selected binary\"); }") }),
         ].into();
         let project = if windows {
-            ProjectIr::Windows(WindowsProjectIr {
-                application: "app".into(),
-                executables: [(
-                    "app".into(),
-                    WindowsExecutable {
-                        executable,
-                        manifest: None,
-                        icon: None,
-                        version_info: None,
-                        resource_scripts: vec![],
-                    },
-                )]
-                .into(),
+            Project::Windows(Box::new(WindowsProject {
+                app: WindowsExecutable {
+                    executable,
+                    manifest: None,
+                    icon: None,
+                    version_info: None,
+                    resource_scripts: vec![],
+                },
+                executables: BTreeMap::new(),
                 files,
-                ..Default::default()
-            })
+                resources: vec![],
+                application_package: None,
+                packages: BTreeMap::new(),
+            }))
         } else {
-            ProjectIr::Linux(LinuxProjectIr {
+            Project::Linux(Box::new(LinuxProject {
                 app_id: "test.fixture".into(),
-                application: "app".into(),
-                executables: [("app".into(), executable)].into(),
+                app: executable,
+                executables: BTreeMap::new(),
                 files,
-                ..Default::default()
-            })
+                resources: vec![],
+                desktop_entries: BTreeMap::new(),
+                mime_packages: BTreeMap::new(),
+                metainfo: BTreeMap::new(),
+                dbus_services: BTreeMap::new(),
+                packages: BTreeMap::new(),
+            }))
         };
         let host = Command::new("rustc").arg("-vV").output().unwrap();
         let host = String::from_utf8(host.stdout)
@@ -426,7 +430,7 @@ mod tests {
 #[cfg(test)]
 mod cross_tests {
     use super::*;
-    use whisker_cng::{Config, GenerationTarget, ProjectEngine, desktop::*};
+    use whisker_cng::{Config, GenerationTarget, desktop::*};
     use whisker_plugin::project::*;
     /// This intentionally tiny no_std binary needs no Windows SDK libraries.
     /// Run with an MSVC target, llvm-rc, and lld-link configured in the environment.
@@ -448,12 +452,8 @@ mod cross_tests {
         .unwrap();
         inputs.cargo_selection.target = Some("x86_64-pc-windows-msvc".into());
         let selection = inputs.cargo_selection.clone();
-        let empty = inputs.empty_project().unwrap();
-        let mut project = ProjectEngine::with_windows_application(inputs)
-            .compose(&Config::default(), &empty)
-            .unwrap()
-            .project;
-        let ProjectIr::Windows(w) = &mut project else {
+        let mut project = inputs.project().unwrap();
+        let Project::Windows(w) = &mut project else {
             panic!()
         };
         for (path, text) in [

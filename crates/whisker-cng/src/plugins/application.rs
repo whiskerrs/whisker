@@ -3,9 +3,8 @@
 //! This is a mandatory initialization/resolution pass, not an opt-in Plugin.
 //! It preserves user intent as optional fields before mobile plugins run, then
 //! resolves remaining defaults from their final IR. Required native structure
-//! (targets, SDK integration, entry sources) belongs to each platform. Android's
-//! application ProjectPlugin consumes these resolved values and declares its
-//! native structure through the regular composition contract.
+//! (targets, SDK integration, entry sources) belongs to the standard project that
+//! each platform declares from these resolved values.
 
 use crate::compose::EnabledTargets;
 use anyhow::{Result, anyhow};

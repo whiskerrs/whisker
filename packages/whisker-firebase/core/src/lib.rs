@@ -17,9 +17,7 @@ pub use timestamp::Timestamp;
 pub mod __private {
     pub use crate::describe;
     pub use crate::listener::{Callback, listen, signal_from_listener};
-    pub use crate::project::{
-        IOS_CONFIG, android_app, ios_app_target, read_app_file, set_collection_default,
-    };
+    pub use crate::project::{IOS_CONFIG, read_app_file, set_collection_default};
     pub use crate::timestamp::TIMESTAMP_NAME;
 }
 

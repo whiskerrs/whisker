@@ -100,19 +100,10 @@ fn favicon_data_url(config: &Config, app_dir: &Path) -> Result<Option<String>> {
 
 /// Generates or reuses the complete `gen/web` project.
 pub fn sync(out_dir: &Path, inputs: &WebInputs) -> Result<bool> {
-    let composition =
-        crate::ProjectEngine::with_initializer(application::ApplicationPlugin::new(inputs.clone()))
-            .compose(
-                &Config::default(),
-                &whisker_plugin::project::ProjectIr::Web(Box::default()),
-            )?;
-    let whisker_plugin::project::ProjectIr::Web(project) = composition.project else {
-        unreachable!()
-    };
     sync_project(
         out_dir,
         &WebProjectInputs {
-            project: *project,
+            project: application::declarations(inputs)?,
             typescript: module_glue::sources(&inputs.typescript_modules),
             app_crate_dir: Some(inputs.user_crate_path.clone()),
             cargo_selection: inputs.cargo_selection.clone(),

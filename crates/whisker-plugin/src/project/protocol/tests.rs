@@ -4,24 +4,17 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-#[derive(Default, Serialize, Deserialize)]
-struct Config;
-impl PluginConfig for Config {
-    const NAME: &'static str = "counted";
-}
 struct Counted(Arc<AtomicUsize>);
-impl ProjectPlugin for Counted {
-    type Config = Config;
-    fn contribute(&self, _: &ProjectContext, _: &Config) -> Result<ProjectUpdate> {
+impl Plugin for Counted {
+    const NAME: &'static str = "counted";
+    type Config = ();
+    fn apply(&self, _: &mut Project, _: &Path, _: &()) -> Result<()> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(ProjectUpdate::Keep)
+        Ok(())
     }
 }
-fn context() -> ProjectContext {
-    ProjectContext {
-        project: serde_json::from_str(include_str!("../fixtures/web.json")).unwrap(),
-        app_crate_dir: None,
-    }
+fn project() -> Box<Project> {
+    serde_json::from_str(include_str!("../fixtures/web.json")).unwrap()
 }
 
 #[test]
@@ -44,7 +37,7 @@ fn describe_checks_compatibility_without_executing_plugin() {
 fn missing_or_mismatched_versions_are_rejected_before_payload_decoding() {
     for protocol in [
         serde_json::json!({"version": 0, "ir_schema": 1}),
-        serde_json::json!({"version": 1, "ir_schema": 999}),
+        serde_json::json!({"version": 2, "ir_schema": 999}),
     ] {
         let bytes = serde_json::to_vec(
             &serde_json::json!({"protocol":protocol,"payload":"invalid payload"}),
@@ -54,20 +47,21 @@ fn missing_or_mismatched_versions_are_rejected_before_payload_decoding() {
     }
     for bytes in [
         br#"{"payload":{"request":"describe"}}"#.as_slice(),
-        br#"{"protocol":{"version":1},"payload":{"request":"describe"}}"#.as_slice(),
+        br#"{"protocol":{"version":2},"payload":{"request":"describe"}}"#.as_slice(),
     ] {
         assert!(decode::<Request>(bytes).is_err());
     }
 }
 
 #[test]
-fn unknown_envelope_context_and_project_fields_are_rejected() {
-    let request = Request::Contribute {
+fn unknown_envelope_and_project_fields_are_rejected() {
+    let request = Request::Apply {
         descriptor: Descriptor::of(&Counted(Arc::default())),
         config: serde_json::Value::Null,
-        context: Box::new(context()),
+        project: project(),
+        app_dir: "app".into(),
     };
-    for pointer in ["", "/payload/context", "/payload/context/project/project"] {
+    for pointer in ["", "/payload", "/payload/project/project"] {
         let mut value: serde_json::Value =
             serde_json::from_slice(&encode(&request).unwrap()).unwrap();
         value
@@ -87,15 +81,16 @@ fn unknown_envelope_context_and_project_fields_are_rejected() {
 }
 
 #[test]
-fn changed_descriptor_and_unsupported_request_never_execute_contribution() {
+fn changed_descriptor_and_unsupported_request_never_run_the_plugin() {
     let count = Arc::new(AtomicUsize::new(0));
     let plugin = Counted(count.clone());
     let mut descriptor = Descriptor::of(&plugin);
     descriptor.after.push("unexpected".into());
-    let request = Request::Contribute {
+    let request = Request::Apply {
         descriptor,
         config: serde_json::Value::Null,
-        context: Box::new(context()),
+        project: project(),
+        app_dir: "app".into(),
     };
     let mut output = Vec::new();
     assert!(serve(plugin, encode(&request).unwrap().as_slice(), &mut output).is_err());

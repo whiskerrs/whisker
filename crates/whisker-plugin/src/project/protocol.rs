@@ -1,22 +1,19 @@
-//! Versioned subprocess protocol for declarative project plugins.
+//! Versioned subprocess protocol for project plugins.
 //!
 //! Engines first send Describe with no project data. Only after checking the
-//! protocol, IR schema, plugin identity, and ordering do they send Contribute
+//! protocol, project schema, plugin identity, and ordering do they send Apply
 //! in a fresh process. Both directions check versions before decoding payloads.
-//! There is no fallback to the unversioned legacy mobile protocol.
 //!
-//! Bump the IR schema version whenever the context, update, or nested project
-//! wire schema changes, even for fields with serde defaults. Exact agreement
-//! prevents an older plugin from silently omitting declarations in a replacement.
-//! Incompatible composition semantics also require a schema bump, such as the
-//! empty Android/Apple application identity used by initializer contributions.
+//! Bump the schema version whenever a request, a response, or a nested project
+//! type changes, even for fields with serde defaults. Exact agreement prevents an
+//! older plugin from silently omitting declarations in the project it returns.
 //! Bump the protocol version for changes to message/handshake semantics.
 
-use super::{ProjectContext, ProjectPlugin, ProjectUpdate};
-use crate::PluginConfig;
+use super::{Plugin, Project};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 /// Required wire and project schema identities, independent of crate versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,15 +21,15 @@ use std::io::{Read, Write};
 pub struct Protocol {
     /// Envelope and handshake version.
     pub version: u32,
-    /// Exact context, project model, and update schema version.
+    /// Exact project model version.
     pub ir_schema: u32,
 }
 
 impl Protocol {
     /// The only protocol/schema pair supported by this implementation.
     pub const CURRENT: Self = Self {
-        version: 1,
-        ir_schema: 6,
+        version: 2,
+        ir_schema: 7,
     };
 
     /// Reject unsupported versions; never silently downgrade or supply defaults.
@@ -50,7 +47,7 @@ impl Protocol {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Descriptor {
-    /// Stable PluginConfig::NAME.
+    /// [`Plugin::NAME`].
     pub name: String,
     /// Plugins that must run first.
     pub after: Vec<String>,
@@ -60,9 +57,9 @@ pub struct Descriptor {
 
 impl Descriptor {
     /// Obtain the same metadata for in-process and subprocess implementations.
-    pub fn of<P: ProjectPlugin>(plugin: &P) -> Self {
+    pub fn of<P: Plugin>(plugin: &P) -> Self {
         Self {
-            name: P::Config::NAME.into(),
+            name: P::NAME.into(),
             after: plugin.after().iter().map(|s| (*s).into()).collect(),
             before: plugin.before().iter().map(|s| (*s).into()).collect(),
         }
@@ -73,16 +70,18 @@ impl Descriptor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// Query compatibility and execution constraints without supplying an IR.
+    /// Query compatibility and execution constraints without supplying a project.
     Describe,
-    /// Evaluate a contribution against the current project.
-    Contribute {
+    /// Edit the project.
+    Apply {
         /// Descriptor accepted during preflight; must still match this binary.
         descriptor: Descriptor,
         /// Null means the plugin's default configuration.
         config: serde_json::Value,
-        /// Read-only project state and input root.
-        context: Box<ProjectContext>,
+        /// The project with the edits of every earlier plugin.
+        project: Box<Project>,
+        /// Directory of the app crate.
+        app_dir: PathBuf,
     },
 }
 
@@ -95,12 +94,12 @@ pub enum Response {
         /// Plugin identity and ordering constraints.
         descriptor: Descriptor,
     },
-    /// One explicit operation; the engine retains ownership of its context.
-    Contribute {
+    /// The whole edited project.
+    Apply {
         /// Must match the preflight descriptor.
         descriptor: Descriptor,
-        /// Operation checked and applied by the engine.
-        update: ProjectUpdate,
+        /// The project after this plugin.
+        project: Box<Project>,
     },
 }
 
@@ -129,35 +128,29 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_value(envelope.payload).context("decode project plugin payload")
 }
 
-/// Validate configuration and invoke an in-process plugin with wire-equivalent
-/// default handling. Errors include the plugin identity; no update is applied.
-pub fn contribute<P: ProjectPlugin>(
+/// Decode and check `config`, then run `plugin`. A null `config` means the defaults.
+pub fn apply<P: Plugin>(
     plugin: &P,
-    context: &ProjectContext,
+    project: &mut Project,
+    app_dir: &Path,
     config: &serde_json::Value,
-) -> Result<ProjectUpdate> {
+) -> Result<()> {
     let config = if config.is_null() {
         P::Config::default()
     } else {
         serde_json::from_value(config.clone())
-            .with_context(|| format!("decode configuration for `{}`", P::Config::NAME))?
+            .with_context(|| format!("decode configuration for `{}`", P::NAME))?
     };
     plugin
         .validate(&config)
-        .with_context(|| format!("validate `{}`", P::Config::NAME))?;
-    plugin
-        .contribute(context, &config)
-        .with_context(|| format!("contribute `{}`", P::Config::NAME))
+        .with_context(|| format!("validate `{}`", P::NAME))?;
+    plugin.apply(project, app_dir, &config)
 }
 
-/// Serve exactly one Describe or Contribute request over supplied streams.
+/// Serve exactly one Describe or Apply request over supplied streams.
 /// Describe does not validate configuration or execute the plugin. Version and
-/// descriptor mismatches are rejected before contribution code runs.
-pub fn serve<P: ProjectPlugin>(
-    plugin: P,
-    mut input: impl Read,
-    mut output: impl Write,
-) -> Result<()> {
+/// descriptor mismatches are rejected before the plugin runs.
+pub fn serve<P: Plugin>(plugin: P, mut input: impl Read, mut output: impl Write) -> Result<()> {
     let mut bytes = Vec::new();
     input
         .read_to_end(&mut bytes)
@@ -165,17 +158,21 @@ pub fn serve<P: ProjectPlugin>(
     let descriptor = Descriptor::of(&plugin);
     let response = match decode(&bytes)? {
         Request::Describe => Response::Describe { descriptor },
-        Request::Contribute {
+        Request::Apply {
             descriptor: expected,
             config,
-            context,
+            mut project,
+            app_dir,
         } => {
             ensure!(
                 descriptor == expected,
                 "project plugin descriptor changed or identity mismatch"
             );
-            let update = contribute(&plugin, &context, &config)?;
-            Response::Contribute { descriptor, update }
+            apply(&plugin, &mut project, &app_dir, &config)?;
+            Response::Apply {
+                descriptor,
+                project,
+            }
         }
     };
     output
@@ -187,8 +184,8 @@ pub fn serve<P: ProjectPlugin>(
 
 /// Entry point for a project plugin executable. Keep diagnostics on stderr.
 /// Each invocation handles one request and exits; an engine uses separate
-/// invocations for preflight and contribution.
-pub fn run_as_subprocess<P: ProjectPlugin>(plugin: P) -> Result<()> {
+/// invocations for preflight and for the edit.
+pub fn run_as_subprocess<P: Plugin>(plugin: P) -> Result<()> {
     serve(plugin, std::io::stdin().lock(), std::io::stdout().lock())
 }
 

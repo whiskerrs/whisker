@@ -26,7 +26,7 @@ fn subprocess_plugin_pushes_permission_through_a_real_spawn() {
     let mut app = Config::default();
     app.name("Demo");
     app.plugins.insert(
-        "fixture-echo-plugin".into(),
+        "fixture-echo-plugin",
         serde_json::json!({"permission": "android.permission.CAMERA"}),
     );
 

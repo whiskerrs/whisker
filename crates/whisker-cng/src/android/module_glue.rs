@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use whisker_plugin::FileEntry;
-use whisker_plugin::project::{AndroidProjectIr, ProjectFile, ProjectPath};
+use whisker_plugin::project::{AndroidProject, ProjectFile, ProjectPath};
 
 use crate::contract::Contract;
 use crate::modules::{ModulePlatform, ResolvedModule, crate_to_behaviors_class};
@@ -12,7 +12,7 @@ use crate::modules::{ModulePlatform, ResolvedModule, crate_to_behaviors_class};
 /// The root build script adds each folder to the Kotlin sources of the
 /// Gradle project with the same name.
 pub(crate) fn add_module_glue(
-    project: &mut AndroidProjectIr,
+    project: &mut AndroidProject,
     modules: &[ResolvedModule],
 ) -> Result<()> {
     for module in modules {

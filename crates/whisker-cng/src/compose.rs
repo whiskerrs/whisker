@@ -213,10 +213,10 @@ fn check_no_unregistered_plugin_configs(
     plugins: &[Box<dyn DynPlugin>],
 ) -> Result<()> {
     let registered: std::collections::HashSet<&str> = plugins.iter().map(|p| p.name()).collect();
-    let mut unknown: Vec<&String> = app_config
+    let mut unknown: Vec<&str> = app_config
         .plugins
-        .keys()
-        .filter(|k| !registered.contains(k.as_str()))
+        .names()
+        .filter(|name| !registered.contains(name))
         .collect();
     if !unknown.is_empty() {
         unknown.sort();

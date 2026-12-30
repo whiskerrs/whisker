@@ -183,6 +183,11 @@ impl ResolvedManifest {
                     self.display_path(&project.gen_dir)
                 ),
             ));
+            if project.regenerated {
+                for overwrite in &project.overwrites {
+                    ui::info(ui::labeled("plugin", overwrite.to_string()));
+                }
+            }
         }
         let version = self.config.version.as_deref().unwrap_or("0.1.0");
         let build_number = self.config.build_number.unwrap_or(1);

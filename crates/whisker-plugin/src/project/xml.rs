@@ -31,6 +31,30 @@ impl XmlElement {
             children: Vec::new(),
         }
     }
+
+    /// The first child element with this name and these attributes, added at the end if
+    /// there is none
+    pub fn element(&mut self, name: &str, attributes: &[(&str, &str)]) -> &mut XmlElement {
+        let found = self.children.iter().position(|node| {
+            matches!(node, XmlNode::Element(element) if element.name == name
+            && attributes.iter().all(|(key, value)| {
+                element.attributes.get(*key).is_some_and(|current| current == value)
+            }))
+        });
+        let index = found.unwrap_or_else(|| {
+            let mut element = XmlElement::new(name);
+            element.attributes = attributes
+                .iter()
+                .map(|(key, value)| ((*key).into(), (*value).into()))
+                .collect();
+            self.children.push(XmlNode::Element(element));
+            self.children.len() - 1
+        });
+        match &mut self.children[index] {
+            XmlNode::Element(element) => element,
+            XmlNode::Text(_) => unreachable!("the index is of an element"),
+        }
+    }
 }
 
 /// An element or text node within structured XML
@@ -48,5 +72,38 @@ pub enum XmlNode {
     Text(String),
 }
 
-mod edit;
-pub use edit::*;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn element_finds_a_child_by_its_attributes_or_adds_it_last() {
+        let mut manifest = XmlElement::new("manifest");
+        let camera = [("android:name", "android.permission.CAMERA")];
+        manifest.element("uses-permission", &camera);
+        manifest
+            .element("application", &[])
+            .element("activity", &[("android:name", ".MainActivity")]);
+        manifest
+            .element("application", &[])
+            .attributes
+            .insert("android:label".into(), "Notes".into());
+        manifest
+            .element("application", &[])
+            .element("activity", &[("android:name", ".MainActivity")])
+            .attributes
+            .insert("android:exported".into(), "true".into());
+        manifest.element("uses-permission", &camera);
+        manifest.element(
+            "uses-permission",
+            &[("android:name", "android.permission.INTERNET")],
+        );
+
+        let XmlNode::Element(application) = &manifest.children[1] else {
+            panic!()
+        };
+        assert_eq!(manifest.children.len(), 3);
+        assert_eq!(application.attributes["android:label"], "Notes");
+        assert_eq!(application.children.len(), 1);
+    }
+}
