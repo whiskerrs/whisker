@@ -582,7 +582,7 @@ async fn ios_install_and_launch(
             .args(["-destination", "generic/platform=iOS Simulator"])
             .arg("-derivedDataPath")
             .arg(&derived)
-            // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
+            // Plugins and macros of a module's Swift package have separate trust prompts that headless builds cannot answer.
             .arg("-skipPackagePluginValidation")
             .arg("-skipMacroValidation")
             // The dev loop never opens the project in Xcode, so its index store is dead weight on disk.
@@ -593,8 +593,7 @@ async fn ios_install_and_launch(
                 whisker_build::ios::host_simulator_arch()
             ))
             .args(["-quiet", "build"]);
-        // No `WHISKER_IOS_RUNTIME` / `WHISKER_IOS_MACROS` injection:
-        // WhiskerRuntime and the codegen plugin resolve from the remote
+        // No `WHISKER_IOS_RUNTIME` injection: WhiskerRuntime resolves from the remote
         // `whisker` SwiftPM package (`whisker_build::ios::WHISKER_IOS_SPM_URL`).
         // The framework is produced by a Build Phase inside this very
         // xcodebuild run, so the capture envs have to ride along on it:

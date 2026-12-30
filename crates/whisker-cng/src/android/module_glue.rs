@@ -16,18 +16,14 @@ pub(crate) fn add_module_glue(
     modules: &[ResolvedModule],
 ) -> Result<()> {
     for module in modules {
-        let Some(manifest) = module.native_manifest(ModulePlatform::Android) else {
-            continue;
-        };
-        let Some(contract) = module.contract()? else {
+        let Some((manifest, contract)) = module.native_contract(ModulePlatform::Android)? else {
             continue;
         };
         let name = &module.package;
-        let package = manifest.kotlin_package.as_deref().with_context(|| {
-            format!(
-                "module `{name}` needs the Kotlin package of its classes: metadata.whisker.module.platforms.android.package"
-            )
-        })?;
+        let package = manifest
+            .kotlin_package
+            .as_deref()
+            .expect("an Android manifest has a Kotlin package");
         for (path, text) in render(&contract, name, package)? {
             project.files.insert(
                 ProjectPath::new(format!("whisker_modules/{name}/{path}"))?,

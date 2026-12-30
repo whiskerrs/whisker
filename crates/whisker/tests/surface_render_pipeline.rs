@@ -17,8 +17,8 @@ use whisker::runtime::view::{
     try_invoke_element_command, with_installed_renderer,
 };
 use whisker::{
-    ElementModuleDefinition, ElementProviderMetadata, ElementRegistry, ElementTag,
-    RuntimeBindingError, RuntimeFrameError, RuntimeLayoutError, SurfaceRuntime,
+    ElementProviderMetadata, ElementRegistry, ElementTag, RuntimeBindingError, RuntimeFrameError,
+    RuntimeLayoutError, SurfaceRuntime,
 };
 use whisker_engine::RecordingRenderer;
 use whisker_engine::whisker_layout::LayoutSize;
@@ -3784,18 +3784,15 @@ fn view_of_a_module_uses_the_same_retained_frame_path_as_builtins() {
     __reset_for_tests();
     let owner = Owner::new(None);
     let registry = ElementRegistry::standard_builder()
-        .register_module(ElementModuleDefinition::new(
-            "example.maps",
-            [ElementProviderMetadata::named(ElementSchema {
-                name: "example.maps/Map".into(),
-                child_policy: whisker::ChildPolicy::Elements,
-                measurement: ElementMeasurement::None,
-                text_style: false,
-                properties: Vec::new(),
-                events: Vec::new(),
-                commands: Vec::new(),
-            })],
-        ))
+        .register_provider(ElementProviderMetadata::named(ElementSchema {
+            name: "example.maps/Map".into(),
+            child_policy: whisker::ChildPolicy::Elements,
+            measurement: ElementMeasurement::None,
+            text_style: false,
+            properties: Vec::new(),
+            events: Vec::new(),
+            commands: Vec::new(),
+        }))
         .build()
         .expect("valid module element registry");
     let map_type = registry

@@ -6,7 +6,6 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use whisker::runtime::RuntimeWakeHandle;
-use whisker::runtime::module::RustModuleRuntime;
 use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime};
 use whisker_engine::LayoutOptions;
 use whisker_protocol::{
@@ -19,7 +18,7 @@ use whisker_style::StyleEnvironment;
 use crate::node::NodeWidget;
 use crate::scene::{GtkFrameSink, SharedScrollFeedback, max_scroll_offset};
 use crate::text::PangoMeasurementProvider;
-use crate::{LinuxAppConfig, LinuxError, LinuxModuleDefinition};
+use crate::{LinuxAppConfig, LinuxError};
 
 type ViewFrame = Box<dyn FnOnce(f64)>;
 
@@ -144,14 +143,9 @@ fn activate(
         .child(&surface)
         .build();
 
-    let mut host = LinuxApplication::new(
-        surface.clone(),
-        &config.modules,
-        application,
-        application_hash,
-    )?;
-    host.modules
-        .with_host(|| host.runtime.mount(application))
+    let mut host = LinuxApplication::new(surface.clone(), application, application_hash)?;
+    host.runtime
+        .mount(application)
         .map_err(|error| LinuxError(format!("mount Whisker application: {error}")))?;
     APPLICATION.with(|slot| *slot.borrow_mut() = Some(Rc::new(host)));
     SURFACE.with(|slot| *slot.borrow_mut() = Some(surface.clone()));
@@ -175,7 +169,6 @@ struct LinuxApplication {
     runtime: RuntimeInstance,
     hot_reload: RefCell<HotReload>,
     feedback: SharedScrollFeedback,
-    modules: RustModuleRuntime,
     /// Borrowed while a frame runs, during which other GTK callbacks can arrive.
     frame: RefCell<FrameState>,
 }
@@ -191,15 +184,9 @@ struct FrameState {
 impl LinuxApplication {
     fn new(
         surface: NodeWidget,
-        definitions: &[LinuxModuleDefinition],
         application: fn() -> Element,
         application_hash: fn() -> u64,
     ) -> Result<Self, LinuxError> {
-        let modules = RustModuleRuntime::new(
-            definitions.iter().map(|module| module.service.clone()),
-            request_frame,
-        )
-        .map_err(|error| LinuxError(format!("bind GTK modules: {error}")))?;
         let elements = ElementRegistry::standard_with_linked_providers()
             .map_err(|error| LinuxError(format!("build element registry: {error}")))?;
         let capabilities = host_capabilities()
@@ -214,12 +201,7 @@ impl LinuxApplication {
             capabilities.protocol(),
         );
         let wake = RuntimeWakeHandle::new(|| glib::MainContext::default().invoke(request_frame));
-        let views = definitions
-            .iter()
-            .flat_map(|module| module.views.iter().cloned())
-            .collect::<Vec<_>>();
-        let measurements = PangoMeasurementProvider::new(crate::text::new_context())
-            .with_view_measurements(elements.registrations(), &views);
+        let measurements = PangoMeasurementProvider::new(crate::text::new_context());
         let frames = GtkFrameSink::new(
             surface.clone(),
             surface_id,
@@ -227,14 +209,12 @@ impl LinuxApplication {
             capabilities,
             measurements.prepared(),
             measurements.context().clone(),
-            views,
         );
         Ok(Self {
             feedback: frames.feedback(),
             surface,
             runtime: RuntimeInstance::new(runtime_surface, wake.clone()),
             hot_reload: RefCell::new(HotReload::new(wake, application, application_hash)),
-            modules,
             frame: RefCell::new(FrameState {
                 measurements,
                 frames,
@@ -254,10 +234,7 @@ impl LinuxApplication {
         if current.0 <= 0.0 || current.1 <= 0.0 {
             return Ok(false);
         }
-        if let Err(error) = self
-            .modules
-            .with_host(|| self.hot_reload.borrow_mut().apply(&self.runtime))
-        {
+        if let Err(error) = self.hot_reload.borrow_mut().apply(&self.runtime) {
             eprintln!("whisker: hot reload failed: {error}");
         }
         self.dispatch_provider_events(timestamp_ms)?;
@@ -275,24 +252,19 @@ impl LinuxApplication {
             *environment_epoch = environment_epoch.wrapping_add(1).max(1);
         }
         let drive = self
-            .modules
-            .with_host(|| {
-                self.runtime.drive_frame(
-                    timestamp_ms,
-                    StyleEnvironment::new(viewport.0, viewport.1, viewport.2, ROOT_FONT_SIZE),
-                    *environment_epoch,
-                    *viewport_epoch,
-                    measurements,
-                    frames,
-                    LayoutOptions::default(),
-                )
-            })
+            .runtime
+            .drive_frame(
+                timestamp_ms,
+                StyleEnvironment::new(viewport.0, viewport.1, viewport.2, ROOT_FONT_SIZE),
+                *environment_epoch,
+                *viewport_epoch,
+                measurements,
+                frames,
+                LayoutOptions::default(),
+            )
             .map_err(|error| LinuxError(format!("drive GTK frame: {error}")))?;
         drop(frame);
         self.hot_reload.borrow().record_frame(drive.timing);
-        self.modules
-            .dispatch_pending_events(&self.runtime)
-            .map_err(|error| LinuxError(format!("dispatch GTK module event: {error}")))?;
         Ok(drive.needs_frame)
     }
 
@@ -300,21 +272,19 @@ impl LinuxApplication {
         let events = self.feedback.borrow_mut().take_events();
         for event in events {
             let presentation = self.feedback.borrow_mut().take_presentation_updates();
-            self.modules
-                .with_host(|| {
-                    self.runtime.dispatch_input_with_presentation(
-                        &InputEvent {
-                            presentation_revision: None,
-                            surface: self.runtime.surface().surface(),
-                            timestamp_ms,
-                            kind: InputEventKind::Named(event.name),
-                            pointer: None,
-                            target: Some(event.target),
-                            detail: event.detail,
-                        },
-                        &presentation,
-                    )
-                })
+            self.runtime
+                .dispatch_input_with_presentation(
+                    &InputEvent {
+                        presentation_revision: None,
+                        surface: self.runtime.surface().surface(),
+                        timestamp_ms,
+                        kind: InputEventKind::Named(event.name),
+                        pointer: None,
+                        target: Some(event.target),
+                        detail: event.detail,
+                    },
+                    &presentation,
+                )
                 .map_err(|error| LinuxError(format!("dispatch GTK element event: {error}")))?;
         }
         Ok(())
@@ -336,11 +306,8 @@ impl LinuxApplication {
             target: None,
             detail: WhiskerValue::Null,
         };
-        self.modules
-            .with_host(|| {
-                self.runtime
-                    .dispatch_input_with_presentation(&event, &presentation)
-            })
+        self.runtime
+            .dispatch_input_with_presentation(&event, &presentation)
             .map(|_| ())
             .map_err(|error| LinuxError(format!("dispatch GTK pointer input: {error}")))
     }
@@ -384,11 +351,8 @@ impl LinuxApplication {
             target: None,
             detail: WhiskerValue::map(detail),
         };
-        self.modules
-            .with_host(|| {
-                self.runtime
-                    .dispatch_input_with_presentation(&event, &presentation)
-            })
+        self.runtime
+            .dispatch_input_with_presentation(&event, &presentation)
             .map(|dispatch| dispatch.caught)
             .map_err(|error| LinuxError(format!("dispatch GTK wheel input: {error}")))
     }

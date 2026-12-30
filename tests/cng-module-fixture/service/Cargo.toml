@@ -6,5 +6,5 @@ publish = false
 
 [package.metadata.whisker.module.platforms]
 ios = { kind = "common" }
-web = { manifest = "web/Cargo.toml" }
+web = { kind = "common" }
 linux = { kind = "common" }

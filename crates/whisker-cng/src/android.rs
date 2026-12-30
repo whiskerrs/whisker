@@ -1019,7 +1019,6 @@ mod tests {
             2,
             "the published SDK repository must resolve plugins and AARs",
         );
-        assert!(settings.contains("rs.whisker:ksp"));
         assert!(settings.contains("id(\"rs.whisker\") version \"0.1.0\""));
         assert!(settings.contains("includeBuild(localGradlePlugin.path)"));
         assert!(settings.contains("userPackage = \"hello-world\""));

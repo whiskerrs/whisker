@@ -163,19 +163,6 @@ private data class CapturedPointerInput(
     val y: Float,
 )
 
-private class FailingElementView(context: android.content.Context) : View(context)
-
-private class FailingElementModule : Module() {
-    override fun definition(): ModuleDefinition = ModuleDefinition {
-        Name("FailingElement")
-        View("whisker.test/Failing", FailingElementView::class.java) {
-            Prop("checked") { _: FailingElementView, _: WhiskerValue ->
-                error("module property failure")
-            }
-        }
-    }
-}
-
 @RunWith(AndroidJUnit4::class)
 class HostConformanceTest {
     companion object {
@@ -246,35 +233,6 @@ class HostConformanceTest {
                 mounted.view.visibility = View.INVISIBLE
 
                 mounted.prepareForReuse { _, _ -> }
-
-                assertEquals(View.VISIBLE, mounted.view.visibility)
-            }
-    }
-
-    @Test
-    fun throwingModulePropertyDisablesOnlyTheMountedElement() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                WhiskerModuleKernel.install(FailingElementModule())
-                val registration = WhiskerElementRegistration(
-                    elementType = 20,
-                    name = "whisker.test/Failing",
-                    childPolicy = WhiskerChildPolicy.None,
-                    measurement = WhiskerMeasurement.None,
-                    properties = listOf(
-                        WhiskerPropertyBinding(1, "checked", WhiskerValueKind.Bool),
-                    ),
-                )
-                val elements = WhiskerElementRegistry.newBindings()
-                assertTrue(WhiskerElementRegistry.bind(elements, listOf(registration)))
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                val mounted = checkNotNull(
-                    elements.mount(20, context) { _, _ -> },
-                )
-
-                mounted.setProperty(1, WhiskerValue.Bool(true))
-                mounted.setProperty(1, WhiskerValue.Bool(false))
 
                 assertEquals(View.VISIBLE, mounted.view.visibility)
             }

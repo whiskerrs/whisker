@@ -1,9 +1,6 @@
 // `whisker-module` — minimal Android surface for third-party
-// Whisker modules. Carries `WhiskerValue`, `WhiskerUI` /
-// `WhiskerContext` typealiases, `WhiskerApplication`. Separate from
-// `:whisker-runtime` so modules pull in just the types they need
-// (no host-side `WhiskerActivity` / `WhiskerView` /
-// `WhiskerModuleRegistry`).
+// Whisker modules. Separate from `:whisker-runtime` so modules pull in
+// just the types they need (no host-side `WhiskerActivity` / `WhiskerView`).
 //
 // Published independently as `rs.whisker:whisker-module-android` so native
 // modules can depend on the authoring API without pulling in WhiskerView and
@@ -72,11 +69,6 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
-
-    // No annotation re-export needed (Phase M / Issue #59): a
-    // module's `build.gradle.kts` depends on this AAR alone for
-    // runtime types; the `ksp(...)` processor stays separate as a
-    // build-time dep.
 }
 
 publishing {

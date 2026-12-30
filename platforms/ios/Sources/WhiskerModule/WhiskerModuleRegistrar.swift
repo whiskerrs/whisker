@@ -244,42 +244,23 @@ public final class WhiskerMountedElement {
     public let registration: WhiskerElementRegistration
     public let view: WhiskerPlatformView
     private let eventSource: WhiskerEventSource?
-    private let textUpdater: ((WhiskerPlatformView, WhiskerTextContent) throws -> Void)?
-    private let textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) throws -> Void)?
-    private let childrenHostProvider: ((WhiskerPlatformView) throws -> WhiskerPlatformView)?
-    private let properties: [Int: WhiskerPropComponent]
-    private let commands: [Int: WhiskerCommandComponent]
+    private let factory: WhiskerElementFactory
+    private let properties: [Int: WhiskerElementProperty]
+    private let commands: [Int: WhiskerElementCommand]
     private let eventsByName: [String: WhiskerEventBinding]
     private var eventSink: WhiskerElementEventSink
     private var eventMask: UInt64 = 0
-    private let isolatesFailures: Bool
-    private var failed: Bool
 
-    fileprivate init(
-        registration: WhiskerElementRegistration,
-        view: WhiskerPlatformView,
-        textUpdater: ((WhiskerPlatformView, WhiskerTextContent) throws -> Void)?,
-        textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) throws -> Void)?,
-        childrenHost: ((WhiskerPlatformView) throws -> WhiskerPlatformView)?,
-        properties: [Int: WhiskerPropComponent],
-        commands: [Int: WhiskerCommandComponent],
-        eventsByName: [String: WhiskerEventBinding],
-        eventSink: @escaping WhiskerElementEventSink,
-        isolatesFailures: Bool,
-        initiallyFailed: Bool = false
-    ) {
-        self.registration = registration
-        self.view = view
-        self.eventSource = view as? WhiskerEventSource
-        self.textUpdater = textUpdater
-        self.textStyleUpdater = textStyleUpdater
-        self.childrenHostProvider = childrenHost
-        self.properties = properties
-        self.commands = commands
-        self.eventsByName = eventsByName
+    fileprivate init(_ element: WhiskerBoundElement, eventSink: @escaping WhiskerElementEventSink) {
+        registration = element.registration
+        view = element.factory.makeView()
+        eventSource = view as? WhiskerEventSource
+        factory = element.factory
+        properties = element.properties
+        commands = element.commands
+        eventsByName = Dictionary(
+            uniqueKeysWithValues: element.registration.events.map { ($0.name, $0) })
         self.eventSink = eventSink
-        self.isolatesFailures = isolatesFailures
-        self.failed = initiallyFailed
         installEventSink()
     }
 
@@ -291,60 +272,36 @@ public final class WhiskerMountedElement {
         }
     }
 
-    public func setProperty(_ id: Int, value: WhiskerValue) {
-        runElementOperation("set property", member: id) { try properties[id]?.setter(view, value) }
-    }
+    public func setProperty(_ id: Int, value: WhiskerValue) { properties[id]?.set(view, value) }
 
     /// Clear is a distinct protocol operation; it is not converted to `.null`.
-    public func clearProperty(_ id: Int) {
-        runElementOperation("clear property", member: id) { try properties[id]?.clearer(view) }
-    }
+    public func clearProperty(_ id: Int) { properties[id]?.clear(view) }
 
     public func invokeCommand(_ id: Int, parameters: WhiskerValue) {
-        runElementOperation("invoke command", member: id) {
-            try commands[id]?.handler(view, parameters)
-        }
+        commands[id]?.run(view, parameters)
     }
 
     public func setEventMask(_ mask: UInt64) { eventMask = mask }
 
     @discardableResult
     public func setText(_ content: WhiskerTextContent) -> Bool {
-        guard let textUpdater else { return false }
-        runElementOperation("set text") { try textUpdater(view, content) }
+        guard let update = factory.textUpdater else { return false }
+        update(view, content)
         return true
     }
 
     @discardableResult
     public func setTextStyle(_ style: WhiskerTextStyle) -> Bool {
-        guard let textStyleUpdater else { return false }
-        runElementOperation("set text style") { try textStyleUpdater(view, style) }
+        guard let update = factory.textStyleUpdater else { return false }
+        update(view, style)
         return true
     }
 
-    public func childrenHost() -> WhiskerPlatformView? {
-        guard !failed else { return nil }
-        if !isolatesFailures {
-            do { return try childrenHostProvider?(view) } catch {
-                preconditionFailure("Built-in element failed to resolve children host: \(error)")
-            }
-        }
-        do {
-            return try childrenHostProvider?(view)
-        } catch {
-            failed = true
-            NSLog(
-                "[Whisker] Disabled `%@` after it failed to resolve children host; common presentation remains active: %@",
-                registration.name,
-                String(describing: error)
-            )
-            return nil
-        }
-    }
+    public func childrenHost() -> WhiskerPlatformView? { factory.childrenHost?(view) }
 
     /** Resets protocol-owned state before a built-in presentation is reused. */
     public func prepareForReuse(eventSink: @escaping WhiskerElementEventSink) {
-        properties.values.forEach { try? $0.clearer(view) }
+        properties.values.forEach { $0.clear(view) }
         view.isHidden = false
         eventMask = 0
         self.eventSink = eventSink
@@ -352,50 +309,24 @@ public final class WhiskerMountedElement {
     }
 
     public func dispose() { eventSource?.installWhiskerEventSink(nil) }
-
-    private func runElementOperation(
-        _ label: StaticString,
-        member: Int? = nil,
-        _ operation: () throws -> Void
-    ) {
-        guard !failed else { return }
-        if !isolatesFailures {
-            do { try operation() } catch {
-                preconditionFailure("Built-in element failed to \(label): \(error)")
-            }
-            return
-        }
-        do {
-            try operation()
-        } catch {
-            failed = true
-            let operationName = member.map { "\(label) \($0)" } ?? "\(label)"
-            NSLog(
-                "[Whisker] Disabled `%@` after it failed to %@; common presentation remains active: %@",
-                registration.name,
-                operationName,
-                String(describing: error)
-            )
-        }
-    }
 }
 
 /** Host-owned declaration. It contains names and behavior, never Rust IDs. */
-public struct WhiskerElementFactory {
-    public let name: String
-    fileprivate let textUpdater: ((WhiskerPlatformView, WhiskerTextContent) throws -> Void)?
-    fileprivate let textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) throws -> Void)?
-    fileprivate let childrenHost: ((WhiskerPlatformView) throws -> WhiskerPlatformView)?
-    fileprivate let measurer: ((WhiskerMeasureRequest) -> WhiskerMeasuredSize?)?
-    fileprivate let makeView: () throws -> WhiskerPlatformView
+struct WhiskerElementFactory {
+    let name: String
+    let textUpdater: ((WhiskerPlatformView, WhiskerTextContent) -> Void)?
+    let textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) -> Void)?
+    let childrenHost: ((WhiskerPlatformView) -> WhiskerPlatformView)?
+    let measurer: ((WhiskerMeasureRequest) -> WhiskerMeasuredSize?)?
+    let makeView: () -> WhiskerPlatformView
 
-    public init(
+    init(
         name: String,
-        textUpdater: ((WhiskerPlatformView, WhiskerTextContent) throws -> Void)? = nil,
-        textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) throws -> Void)? = nil,
-        childrenHost: ((WhiskerPlatformView) throws -> WhiskerPlatformView)? = nil,
+        textUpdater: ((WhiskerPlatformView, WhiskerTextContent) -> Void)? = nil,
+        textStyleUpdater: ((WhiskerPlatformView, WhiskerTextStyle) -> Void)? = nil,
+        childrenHost: ((WhiskerPlatformView) -> WhiskerPlatformView)? = nil,
         measurer: ((WhiskerMeasureRequest) -> WhiskerMeasuredSize?)? = nil,
-        makeView: @escaping () throws -> WhiskerPlatformView
+        makeView: @escaping () -> WhiskerPlatformView
     ) {
         precondition(!name.isEmpty && !name.contains("@"))
         self.name = name
@@ -405,58 +336,41 @@ public struct WhiskerElementFactory {
         self.measurer = measurer
         self.makeView = makeView
     }
+}
 
-    fileprivate func withTextStyleUpdater(
-        _ updater: ((WhiskerPlatformView, WhiskerTextStyle) throws -> Void)?
-    ) -> WhiskerElementFactory {
-        WhiskerElementFactory(
-            name: name,
-            textUpdater: textUpdater,
-            textStyleUpdater: updater ?? textStyleUpdater,
-            childrenHost: childrenHost,
-            measurer: measurer,
-            makeView: makeView
-        )
+struct WhiskerElementProperty {
+    fileprivate let set: (WhiskerPlatformView, WhiskerValue) -> Void
+    fileprivate let clear: (WhiskerPlatformView) -> Void
+
+    init<V: WhiskerPlatformView>(
+        clear: @escaping (V) -> Void,
+        set: @escaping (V, WhiskerValue) -> Void
+    ) {
+        self.set = { set($0 as! V, $1) }
+        self.clear = { clear($0 as! V) }
     }
+}
 
-    fileprivate func withMeasurer(
-        _ provider: ((WhiskerMeasureRequest) -> WhiskerMeasuredSize?)?
-    ) -> WhiskerElementFactory {
-        WhiskerElementFactory(
-            name: name,
-            textUpdater: textUpdater,
-            textStyleUpdater: textStyleUpdater,
-            childrenHost: childrenHost,
-            measurer: provider ?? measurer,
-            makeView: makeView
-        )
+struct WhiskerElementCommand {
+    fileprivate let run: (WhiskerPlatformView, WhiskerValue) -> Void
+
+    init<V: WhiskerPlatformView>(_ run: @escaping (V, WhiskerValue) -> Void) {
+        self.run = { run($0 as! V, $1) }
     }
 }
 
 private struct WhiskerDeclaredElement {
     let factory: WhiskerElementFactory
-    let properties: [String: WhiskerPropComponent]
+    let properties: [String: WhiskerElementProperty]
     let events: Set<String>
-    let commands: [String: WhiskerCommandComponent]
+    let commands: [String: WhiskerElementCommand]
 }
 
 private struct WhiskerBoundElement {
     let registration: WhiskerElementRegistration
     let factory: WhiskerElementFactory
-    let properties: [Int: WhiskerPropComponent]
-    let commands: [Int: WhiskerCommandComponent]
-}
-
-public enum WhiskerModuleRegistry {
-    private static var modules: [String: Module] = [:]
-
-    fileprivate static func register(_ module: Module) {
-        guard let name = module.qualifiedName else { preconditionFailure("module needs a name") }
-        modules[name] = module
-        WhiskerModuleEventCenter.register(module)
-    }
-
-    public static func module(named name: String) -> Module? { modules[name] }
+    let properties: [Int: WhiskerElementProperty]
+    let commands: [Int: WhiskerElementCommand]
 }
 
 /** Process-wide Host declaration registry and per-surface negotiated table. */
@@ -464,60 +378,15 @@ public enum WhiskerElementRegistry {
     private static var declarations: [String: WhiskerDeclaredElement] = [:]
     private static var boundByType: [Int: WhiskerBoundElement] = [:]
 
-    public static func register(_ factory: WhiskerElementFactory) {
-        register(factory, properties: [:], events: [], commands: [:])
-    }
-
-    fileprivate static func register(_ view: WhiskerViewComponent, fallbackName: String) {
-        let name = view.elementName ?? fallbackName
-        if let factory = view.factory {
-            let props = view.components.compactMap { $0 as? WhiskerPropComponent }
-            let properties = Dictionary(uniqueKeysWithValues: props.map { ($0.name, $0) })
-            let events = Set(view.components.compactMap { $0 as? WhiskerEventsComponent }.flatMap(\.names))
-            let commands = Dictionary(uniqueKeysWithValues: view.components.compactMap { $0 as? WhiskerCommandComponent }.map { ($0.name, $0) })
-            let textStyle = view.components.compactMap { $0 as? WhiskerTextStyleComponent }.first
-            let measurement = view.components.compactMap { $0 as? WhiskerMeasurementComponent }.first
-            register(
-                factory.withTextStyleUpdater(textStyle?.handler).withMeasurer(measurement?.handler),
-                properties: properties,
-                events: events,
-                commands: commands
-            )
-            return
-        }
-        guard let viewClass = view.viewClass else {
-            preconditionFailure("\(name) View declaration needs a class or factory")
-        }
-        guard let elementType = viewClass as? WhiskerNativeElement.Type else {
-            preconditionFailure("\(name) View class must implement WhiskerNativeElement")
-        }
-        let props = view.components.compactMap { $0 as? WhiskerPropComponent }
-        let properties = Dictionary(uniqueKeysWithValues: props.map { ($0.name, $0) })
-        let events = Set(view.components.compactMap { $0 as? WhiskerEventsComponent }.flatMap(\.names))
-        let commands = Dictionary(uniqueKeysWithValues: view.components.compactMap { $0 as? WhiskerCommandComponent }.map { ($0.name, $0) })
-        let textStyle = view.components.compactMap { $0 as? WhiskerTextStyleComponent }.first
-        let measurement = view.components.compactMap { $0 as? WhiskerMeasurementComponent }.first
-        register(
-            WhiskerElementFactory(
-                name: name,
-                textStyleUpdater: textStyle?.handler,
-                measurer: measurement?.handler,
-                makeView: elementType.makeWhiskerView
-            ),
-            properties: properties,
-            events: events,
-            commands: commands
-        )
-    }
-
-    private static func register(
+    static func register(
         _ factory: WhiskerElementFactory,
-        properties: [String: WhiskerPropComponent],
-        events: Set<String>,
-        commands: [String: WhiskerCommandComponent]
+        properties: [String: WhiskerElementProperty] = [:],
+        events: Set<String> = [],
+        commands: [String: WhiskerElementCommand] = [:]
     ) {
         precondition(declarations[factory.name] == nil, "duplicate Host element \(factory.name)")
-        declarations[factory.name] = WhiskerDeclaredElement(factory: factory, properties: properties, events: events, commands: commands)
+        declarations[factory.name] = WhiskerDeclaredElement(
+            factory: factory, properties: properties, events: events, commands: commands)
     }
 
     /** Match Host strings to Rust registrations and compile compact dispatch tables. */
@@ -561,46 +430,7 @@ public enum WhiskerElementRegistry {
         _ elementType: Int,
         eventSink: @escaping WhiskerElementEventSink
     ) -> WhiskerMountedElement? {
-        guard let element = boundByType[elementType] else { return nil }
-        let isolatesFailures: Bool
-        switch element.registration.name {
-        case "whisker.ui/View", "whisker.ui/Text", "whisker.ui/ScrollView":
-            isolatesFailures = false
-        default:
-            isolatesFailures = true
-        }
-        let view: WhiskerPlatformView
-        let factoryFailed: Bool
-        do {
-            view = try element.factory.makeView()
-            factoryFailed = false
-        } catch {
-            guard isolatesFailures else {
-                preconditionFailure(
-                    "Built-in element `\(element.registration.name)` factory failed: \(error)"
-                )
-            }
-            NSLog(
-                "[Whisker] Disabled `%@` after its View factory failed; common presentation remains active: %@",
-                element.registration.name,
-                String(describing: error)
-            )
-            view = WhiskerPlatformView(frame: .zero)
-            factoryFailed = true
-        }
-        return WhiskerMountedElement(
-            registration: element.registration,
-            view: view,
-            textUpdater: element.factory.textUpdater,
-            textStyleUpdater: element.factory.textStyleUpdater,
-            childrenHost: element.factory.childrenHost,
-            properties: element.properties,
-            commands: element.commands,
-            eventsByName: Dictionary(uniqueKeysWithValues: element.registration.events.map { ($0.name, $0) }),
-            eventSink: eventSink,
-            isolatesFailures: isolatesFailures,
-            initiallyFailed: factoryFailed
-        )
+        boundByType[elementType].map { WhiskerMountedElement($0, eventSink: eventSink) }
     }
 
     public static func measure(
@@ -612,28 +442,5 @@ public enum WhiskerElementRegistry {
 
     public static func registration(_ elementType: Int) -> WhiskerElementRegistration? {
         boundByType[elementType]?.registration
-    }
-}
-
-/// Single bootstrap boundary for independently compiled Host modules.
-public enum WhiskerModuleKernel {
-    private static let lock = NSLock()
-    private static var installedNames: Set<String> = []
-
-    /// Validates and installs one complete service + element declaration.
-    public static func install(_ module: Module) {
-        let definition = module.definitionLazy
-        definition.validateElementDeclaration()
-        guard let name = definition.name else {
-            preconditionFailure("ModuleDefinition requires Name")
-        }
-        if module.qualifiedName == nil { module.qualifiedName = name }
-        let qualifiedName = module.qualifiedName!
-        lock.lock()
-        let inserted = installedNames.insert(qualifiedName).inserted
-        lock.unlock()
-        precondition(inserted, "module already installed: \(qualifiedName)")
-        WhiskerModuleRegistry.register(module)
-        definition.views.forEach { WhiskerElementRegistry.register($0, fallbackName: qualifiedName) }
     }
 }

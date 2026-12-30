@@ -27,9 +27,6 @@ import rs.whisker.runtime.input.normalizePointerInput
 import rs.whisker.runtime.measure.HostMeasurementProvider
 import rs.whisker.runtime.measure.HostMeasureBatchAbi
 import rs.whisker.runtime.measure.HostMeasureBatchResponse
-import rs.whisker.runtime.module.HostModuleDispatcher
-import rs.whisker.runtime.module.PendingModuleEvent
-import rs.whisker.runtime.module.PendingModuleEvents
 import rs.whisker.runtime.paint.HostRasterResourceStore
 import rs.whisker.runtime.paint.fitsNestedBackdropBudget
 import rs.whisker.runtime.paint.paintBoundsMissCrop
@@ -120,7 +117,6 @@ class WhiskerView(context: Context) :
     )
     private val resourceChannel = HostResourceChannel(resourceService)
     private var resourceEventObserver: ((HostResourceSnapshot) -> Unit)? = null
-    private val modules = HostModuleDispatcher(::nativeResolveModule)
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
     private val backdropCaptureInlineNodes = HashSet<View>()
@@ -147,26 +143,6 @@ class WhiskerView(context: Context) :
     private var boundsBeforeChange: FloatArray? = null
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
-    private val pendingModuleEvents = PendingModuleEvents()
-    private val moduleEventFlush = Runnable {
-        val pending = pendingModuleEvents.drain(moduleEventSinkEpoch)
-        if (pending.isEmpty()) return@Runnable
-        scene.dispatchOrDefer {
-            val handle = nativeHandle
-            if (handle == 0L) return@dispatchOrDefer
-            var dispatched = false
-            pending.forEach { moduleEvent ->
-                dispatched = nativeDispatchModuleEvent(
-                    handle,
-                    moduleEvent.module,
-                    moduleEvent.event,
-                    moduleEvent.payload,
-                ) || dispatched
-            }
-            if (dispatched) requestFrameFromNative()
-        }
-    }
-    private var moduleEventSinkEpoch = 0L
     private val continuousEventFlush = Runnable {
         val pending = pendingContinuousEvents.drain()
         if (nativeHandle == 0L || pending.isEmpty()) return@Runnable
@@ -431,16 +407,6 @@ class WhiskerView(context: Context) :
             !permanentlyDestroyed && nativeHandle == 0L && !creatingRuntime &&
             isAttachedToWindow && width > 0 && height > 0
         ) {
-            moduleEventSinkEpoch += 1
-            val sinkEpoch = moduleEventSinkEpoch
-            WhiskerModuleEventCenter.installEventSink(this) { module, event, payload ->
-                val shouldPost = pendingModuleEvents.offer(
-                    PendingModuleEvent(sinkEpoch, module, event, payload),
-                )
-                if (shouldPost) {
-                    mainHandler.post(moduleEventFlush)
-                }
-            }
             val density = resources.displayMetrics.density
             creatingRuntime = true
             val created = nativeCreate(
@@ -461,8 +427,6 @@ class WhiskerView(context: Context) :
                 // Module channels this runtime joined after another surface only reach it on the next inset dispatch.
                 mainHandler.post { if (isAttachedToWindow) ViewCompat.requestApplyInsets(this) }
             } else {
-                moduleEventSinkEpoch += 1
-                WhiskerModuleEventCenter.installEventSink(this, null)
                 Log.e("WhiskerView", "Unable to create the Rust runtime; see bootstrap diagnostics above")
             }
         }
@@ -522,8 +486,6 @@ class WhiskerView(context: Context) :
         permanentlyDestroyed = permanentlyDestroyed || permanent
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
         lifecycleOwner = null
-        moduleEventSinkEpoch += 1
-        WhiskerModuleEventCenter.installEventSink(this, null)
         val handle = nativeHandle
         nativeHandle = 0L
         runtimePaused = false
@@ -533,11 +495,9 @@ class WhiskerView(context: Context) :
         choreographer.removeFrameCallback(this)
         cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
-        mainHandler.removeCallbacks(moduleEventFlush)
         scene.clear()
         viewFrames.clear()
         pendingContinuousEvents.clear()
-        pendingModuleEvents.clear()
         WhiskerAppContext.popRuntimeOwner(this)
     }
 
@@ -688,8 +648,6 @@ class WhiskerView(context: Context) :
         }
         runningFrame = true
         runViewFrames(frameTimeNanos)
-        // Queued module events (such as the first safe-area insets) must land before this frame lays out.
-        moduleEventFlush.run()
         val density = resources.displayMetrics.density
         val idle = nativeTick(
             handle,
@@ -997,21 +955,6 @@ class WhiskerView(context: Context) :
         }
     }
 
-    /** Called by the retained Rust runtime through its small JNI callback. */
-    fun invokeModuleFromNative(
-        module: String,
-        method: String,
-        args: Array<WhiskerValue>,
-        isAsync: Boolean,
-        callbackPtr: Long,
-        userDataPtr: Long,
-    ): Boolean = modules.invoke(module, method, args, isAsync, callbackPtr, userDataPtr)
-
-    /** Called by Rust on the first and last listener transition. */
-    fun observeModuleFromNative(module: String, event: String, observing: Boolean) {
-        modules.observe(this, module, event, observing)
-    }
-
     /** Processes one native intrinsic-measurement batch in a single Host call. */
     fun measureBatchFromNative(
         requestLongs: LongArray,
@@ -1082,17 +1025,6 @@ class WhiskerView(context: Context) :
         scroller: Long,
         scrollNodes: LongArray,
         scrollOffsets: FloatArray,
-    ): Boolean
-    private external fun nativeResolveModule(
-        callbackPtr: Long,
-        userDataPtr: Long,
-        payload: WhiskerValue,
-    )
-    private external fun nativeDispatchModuleEvent(
-        handle: Long,
-        module: String,
-        event: String,
-        payload: WhiskerValue,
     ): Boolean
     private external fun nativeDispatchResourceEvent(
         handle: Long,

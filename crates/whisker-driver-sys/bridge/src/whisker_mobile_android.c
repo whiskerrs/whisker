@@ -18,7 +18,7 @@ static JavaVM* g_vm;
 static jclass g_view_class;
 static jmethodID g_request_frame, g_begin_bootstrap, g_register_element, g_finish_bootstrap;
 static jmethodID g_present_frame, g_current_revision, g_measure_batch;
-static jmethodID g_resource_command, g_invoke_module, g_observe_module;
+static jmethodID g_resource_command;
 static jclass g_measure_response_class;
 static jfieldID g_measure_response_longs, g_measure_response_ints, g_measure_response_floats, g_measure_response_paragraphs, g_measure_response_layouts;
 typedef struct { jclass cls; jmethodID init; } ValueCtor;
@@ -1171,19 +1171,17 @@ static bool resource_command(void* data, const WhiskerMobileResourceCommand* com
     (*env)->DeleteLocalRef(env,view);if(attached)(*g_vm)->DetachCurrentThread(g_vm);return accepted;
 }
 
+/* Contract modules do not come through here: whisker_module_android.c connects them. */
 static bool invoke_module(void* data,const uint8_t* module,size_t module_len,const uint8_t* method,size_t method_len,
                           const WhiskerValueRaw* args,size_t arg_count,bool async,
                           WhiskerMobileModuleResultCallback result,void* result_data) {
-    bool attached; JNIEnv* env=whisker_env(&attached); jobject view=env?local_view(env,data):NULL; if(!view)return false;
-    jstring m=new_string(env,(const char*)module,module_len),f=new_string(env,(const char*)method,method_len);
-    jobjectArray array=(*env)->NewObjectArray(env,(jsize)arg_count,g_value_class,NULL);
-    for(size_t i=0;i<arg_count;++i){jobject item=raw_to_value(env,&args[i]);(*env)->SetObjectArrayElement(env,array,(jsize)i,item);(*env)->DeleteLocalRef(env,item);}
-    bool accepted=(*env)->CallBooleanMethod(env,view,g_invoke_module,m,f,array,async?JNI_TRUE:JNI_FALSE,(jlong)(uintptr_t)result,(jlong)(uintptr_t)result_data)==JNI_TRUE&&!clear_exception(env);
-    (*env)->DeleteLocalRef(env,array);(*env)->DeleteLocalRef(env,f);(*env)->DeleteLocalRef(env,m);(*env)->DeleteLocalRef(env,view);if(attached)(*g_vm)->DetachCurrentThread(g_vm);return accepted;
+    (void)data;(void)module;(void)module_len;(void)method;(void)method_len;
+    (void)args;(void)arg_count;(void)async;(void)result;(void)result_data;
+    return false;
 }
 
 static void observe_module(void* data,const uint8_t* module,size_t module_len,const uint8_t* event,size_t event_len,bool observing){
-    bool attached;JNIEnv* env=whisker_env(&attached);jobject view=env?local_view(env,data):NULL;if(!view)return;jstring m=new_string(env,(const char*)module,module_len),e=new_string(env,(const char*)event,event_len);(*env)->CallVoidMethod(env,view,g_observe_module,m,e,observing?JNI_TRUE:JNI_FALSE);clear_exception(env);(*env)->DeleteLocalRef(env,e);(*env)->DeleteLocalRef(env,m);(*env)->DeleteLocalRef(env,view);if(attached)(*g_vm)->DetachCurrentThread(g_vm);
+    (void)data;(void)module;(void)module_len;(void)event;(void)event_len;(void)observing;
 }
 
 static jclass global_class(JNIEnv* env, const char* name) {
@@ -1258,8 +1256,6 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_current_revision,"currentRevisionFromNative","()J")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")
-    METHOD(g_invoke_module,"invokeModuleFromNative","(Ljava/lang/String;Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;ZJJ)Z")
-    METHOD(g_observe_module,"observeModuleFromNative","(Ljava/lang/String;Ljava/lang/String;Z)V")
 #undef METHOD
     jclass measure_response_local = (*env)->FindClass(
         env, "rs/whisker/runtime/measure/HostMeasureBatchResponse");
@@ -1337,17 +1333,6 @@ JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeDispatchWhe
     if(nodes)(*env)->ReleaseLongArrayElements(env,scroll_nodes,nodes,JNI_ABORT);
     if(offsets)(*env)->ReleaseFloatArrayElements(env,scroll_offsets,offsets,JNI_ABORT);
     return caught?JNI_TRUE:JNI_FALSE;
-}
-
-JNIEXPORT void JNICALL Java_rs_whisker_runtime_WhiskerView_nativeResolveModule(JNIEnv* env,jobject self,jlong callback_ptr,jlong data_ptr,jobject payload){
-    (void)self;WhiskerMobileModuleResultCallback callback=(void*)(uintptr_t)callback_ptr;if(!callback)return;WhiskerValueRaw raw=object_to_raw(env,payload);callback((void*)(uintptr_t)data_ptr,&raw);release_raw(&raw);
-}
-
-JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeDispatchModuleEvent(JNIEnv* env,jobject self,jlong handle,jstring module,jstring event,jobject payload){
-    (void)self;WhiskerAndroidView* view=(void*)(uintptr_t)handle;if(!view||!view->runtime||!module||!event)return JNI_FALSE;
-    size_t m_len=0,e_len=0;char* m=copy_utf8(env,module,&m_len);char* e=copy_utf8(env,event,&e_len);WhiskerValueRaw raw=object_to_raw(env,payload);
-    bool consumed=m&&e&&whisker_view_dispatch_module_event(view->runtime,(const uint8_t*)m,m_len,(const uint8_t*)e,e_len,&raw);
-    release_raw(&raw);free(e);free(m);return consumed?JNI_TRUE:JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeDispatchResourceEvent(JNIEnv* env,jobject self,jlong handle,jint status,jint failure_code,jlong resource,jlong generation,jfloat width,jfloat height,jfloat scale,jint dimensions_mask,jstring diagnostic){

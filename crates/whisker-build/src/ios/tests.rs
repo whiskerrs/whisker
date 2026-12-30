@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn generated_entrypoint_registers_the_built_in_element_module() {
+fn generated_entrypoint_registers_the_built_in_elements() {
     let source = render_register_all_swift(&[]);
-    assert!(source.contains("WhiskerModuleKernel.install(builtInModule)"));
+    assert!(source.contains("WhiskerBuiltInElements.install()"));
     assert!(source.contains("@_exported import WhiskerRuntime"));
     assert!(!source.contains("BuiltInElementBindings"));
     assert!(source.contains("AppEventReceivers.start([], beside: WhiskerModuleBehaviors.self)"));
@@ -141,7 +141,6 @@ fn missing_xcodeproj_errors() {
         xcodeproj_name: "X",
         derived_data: &dd,
         whisker_runtime_path: None,
-        whisker_ios_macros_path: None,
     };
     let err = run_xcodebuild_app(&args).unwrap_err();
     assert!(
@@ -166,7 +165,6 @@ fn unknown_sdk_errors() {
         xcodeproj_name: "X",
         derived_data: &dd,
         whisker_runtime_path: None,
-        whisker_ios_macros_path: None,
     };
     let err = run_xcodebuild_app(&args).unwrap_err();
     assert!(err.to_string().contains("unknown SDK"), "got: {err:#}");

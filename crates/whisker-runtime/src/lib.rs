@@ -67,8 +67,8 @@ pub use dmabuf::DmabufPresenter;
 pub use dmabuf::{DmabufFrame, DmabufPlane, DmabufSink};
 pub use element::ElementTag;
 pub use element_registry::{
-    ElementAuthoringBinding, ElementModuleDefinition, ElementProviderMetadata, ElementRegistry,
-    ElementRegistryBuilder, ElementRegistryError,
+    ElementAuthoringBinding, ElementProviderMetadata, ElementRegistry, ElementRegistryBuilder,
+    ElementRegistryError,
 };
 pub use frame_timing::FrameTiming;
 pub use native_surface::{NativeSurface, SurfaceHandle};

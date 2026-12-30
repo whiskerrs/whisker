@@ -17,7 +17,7 @@ subprojects {
         } else {
             // A library module resolves its own compile classpath, so nothing else raises the SDK version it declares to the app's.
             resolutionStrategy.eachDependency {
-                if (requested.group == "rs.whisker" && requested.name in setOf("whisker-module-android", "ksp")) {
+                if (requested.group == "rs.whisker" && requested.name == "whisker-module-android") {
                     useVersion("{{whisker_sdk_version}}")
                 }
             }

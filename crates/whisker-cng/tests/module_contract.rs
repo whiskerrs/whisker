@@ -39,9 +39,6 @@ impl Fixture {
         let root = self.0.join("module");
         ResolvedModule {
             package: "a-notes".into(),
-            ios_swift_sources: Vec::new(),
-            android_kotlin_sources: Vec::new(),
-            android_jni_sources: Vec::new(),
             platforms: ResolvedModulePlatforms {
                 ios: Some(ResolvedPlatformImplementation::NativeManifest(
                     ResolvedNativeManifest {
@@ -129,18 +126,21 @@ fn the_swift_package_links_to_the_author_and_adds_the_glue() {
 }
 
 #[test]
-fn a_module_without_a_contract_stays_in_its_own_folder() {
-    let fixture = Fixture::new("legacy");
+fn host_code_without_a_contract_is_an_error() {
+    let fixture = Fixture::new("no-contract");
     fixture.write("module/src/lib.rs", "pub fn nothing() {}");
+    let mut config = Config::default();
+    config.name("Notes").bundle_id("test.notes");
     let out = fixture.0.join("app/gen/ios");
-    fixture.sync(&out, vec![fixture.module()]);
-    assert!(!out.join("whisker_modules/packages").exists());
-    let manifest = std::fs::read_to_string(out.join("whisker_modules/Package.swift")).unwrap();
-    let own = fixture
-        .module()
-        .native_manifest(ModulePlatform::Ios)
-        .unwrap()
-        .path
-        .clone();
-    assert!(manifest.contains(own.parent().unwrap().to_str().unwrap()));
+    let mut inputs = whisker_cng::ios::inputs_from(
+        &config,
+        out.join("whisker_modules"),
+        fixture.0.clone(),
+        "notes".into(),
+    )
+    .unwrap();
+    inputs.modules = vec![fixture.module()];
+    let error = format!("{:#}", whisker_cng::ios::sync(&out, &inputs).unwrap_err());
+    assert!(error.contains("a-notes"), "{error}");
+    assert!(error.contains("#[whisker::module]"), "{error}");
 }

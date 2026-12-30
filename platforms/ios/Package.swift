@@ -3,7 +3,6 @@
 // Local development mirror of the repository-root Whisker Swift package.
 
 import PackageDescription
-import CompilerPluginSupport
 
 let package = Package(
     name: "Whisker",
@@ -11,32 +10,16 @@ let package = Package(
     products: [
         .library(name: "WhiskerModule", targets: ["WhiskerModule"]),
         .library(name: "WhiskerRuntime", targets: ["WhiskerRuntime"]),
-        .plugin(
-            name: "WhiskerModuleCodegenPlugin",
-            targets: ["WhiskerModuleCodegenPlugin"]
-        ),
-    ],
-    dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax.git", from: "510.0.0"),
     ],
     targets: [
         .systemLibrary(name: "WhiskerCBridge", path: "Sources/WhiskerCBridge/include"),
-        .macro(
-            name: "WhiskerModuleMacros",
-            dependencies: [
-                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
-            ],
-            path: "macros/Sources/WhiskerModuleMacros"
-        ),
         .target(
             name: "WhiskerModuleGuard",
             path: "Sources/WhiskerModuleGuard"
         ),
         .target(
             name: "WhiskerModule",
-            dependencies: ["WhiskerCBridge", "WhiskerModuleGuard", "WhiskerModuleMacros"],
+            dependencies: ["WhiskerCBridge", "WhiskerModuleGuard"],
             path: "Sources/WhiskerModule"
         ),
         .target(
@@ -57,20 +40,6 @@ let package = Package(
                 "WhiskerHostConformanceStubs",
             ],
             path: "Tests/WhiskerHostConformance"
-        ),
-        .executableTarget(
-            name: "WhiskerModuleCodegen",
-            dependencies: [
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
-                .product(name: "SwiftParser", package: "swift-syntax"),
-            ],
-            path: "macros/Sources/WhiskerModuleCodegen"
-        ),
-        .plugin(
-            name: "WhiskerModuleCodegenPlugin",
-            capability: .buildTool(),
-            dependencies: ["WhiskerModuleCodegen"],
-            path: "macros/Plugins/WhiskerModuleCodegenPlugin"
         ),
     ]
 )

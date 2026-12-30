@@ -67,18 +67,13 @@ data class AndroidEntry(
 }
 
 data class IosEntry(
-    val swiftModule: String?,
-    val nativeSources: List<String>,
-    val swiftSources: List<String>,
+    val swiftModule: String,
 ) : Serializable {
     companion object {
         private const val serialVersionUID: Long = 1L
 
-        @Suppress("UNCHECKED_CAST")
         fun fromMap(map: Map<*, *>): IosEntry = IosEntry(
-            swiftModule = map["swift_module"] as String?,
-            nativeSources = (map["native_sources"] as List<String>?).orEmpty(),
-            swiftSources = (map["swift_sources"] as List<String>?).orEmpty(),
+            swiftModule = map["swift_module"] as String,
         )
     }
 }

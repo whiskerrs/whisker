@@ -83,8 +83,8 @@ pub use macos::{MacosInputs, sync as sync_macos};
 #[cfg(feature = "generate")]
 pub use modules::{
     ModulePlatform, NativeManifestKind, ResolvedModule, ResolvedNativeManifest,
-    ResolvedPlatformImplementation, ResolvedRustHostSource, ResolvedRustModuleContribution,
-    build_modules_report, discover as discover_modules, refresh_gradle_module_cache,
+    ResolvedPlatformImplementation, build_modules_report, discover as discover_modules,
+    refresh_gradle_module_cache,
 };
 #[cfg(feature = "generate")]
 pub use project_compose::{ProjectComposition, ProjectEngine, ProjectStep};
@@ -97,78 +97,37 @@ pub use verbatim::without_verbatim_prefix;
 pub use web::{WebInputs, sync as sync_web};
 pub use whisker_config::*;
 
-/// One Cargo module crate and target definition wired into a generated Rust Host.
+/// A module crate whose implementation a generated Rust Host turns on with a Cargo feature.
 #[derive(Clone, Debug, serde::Serialize)]
 #[cfg(feature = "generate")]
-pub struct RustElementModuleInput {
-    /// Cargo package name of the platform-neutral element crate.
+pub struct RustModuleInput {
+    /// Cargo package name of the module crate.
     pub package: String,
-    /// Absolute platform-neutral module crate directory.
+    /// Absolute directory of the module crate.
     pub crate_path: std::path::PathBuf,
-    /// Git source of the element crate, which is otherwise linked by path.
+    /// Git source of the module crate, which is otherwise linked by path.
     pub git: Option<GitSource>,
-    /// Registry version of the element crate, which is otherwise linked by path.
+    /// Registry version of the module crate, which is otherwise linked by path.
     pub registry_version: Option<String>,
-    pub host: RustElementModuleHost,
-}
-
-/// Where the implementation for the target of a [`RustElementModuleInput`] is.
-#[derive(Clone, Debug, serde::Serialize)]
-#[cfg(feature = "generate")]
-pub enum RustElementModuleHost {
-    /// A separate Host library.
-    Package {
-        name: String,
-        dependency: RustHostDependency,
-    },
-    /// The module crate itself, behind this Cargo feature.
-    Feature(String),
-}
-
-/// Cargo dependency source selected for a Rust Host contribution.
-#[derive(Clone, Debug, serde::Serialize)]
-#[cfg(feature = "generate")]
-pub enum RustHostDependency {
-    /// Nested package available in a local path or git checkout.
-    Path(std::path::PathBuf),
-    /// Separately published Host package at the common module's version.
-    Registry { version: String },
-    /// Package in the same git repository as its module crate.
-    Git(GitSource),
+    /// Cargo feature that turns on the implementation.
+    pub feature: String,
 }
 
 #[cfg(feature = "generate")]
-fn rust_element_module_dependencies(modules: &[RustElementModuleInput]) -> String {
+fn rust_module_dependencies(modules: &[RustModuleInput]) -> String {
     modules
         .iter()
         .map(|module| {
-            let (features, host) = match &module.host {
-                RustElementModuleHost::Feature(feature) => {
-                    (format!("features = [{feature:?}], "), String::new())
-                }
-                RustElementModuleHost::Package { name, dependency } => {
-                    let dependency = match dependency {
-                        RustHostDependency::Path(path) => {
-                            format!("path = {:?}", path.display().to_string())
-                        }
-                        RustHostDependency::Registry { version } => {
-                            format!("version = {:?}", format!("={version}"))
-                        }
-                        RustHostDependency::Git(git) => git.dependency_fields(),
-                    };
-                    let host = format!("\n{name} = {{ package = {name:?}, {dependency} }}");
-                    (String::new(), host)
-                }
-            };
-            // A path into the registry cache is a different source than the application's
-            // registry requirement, so the element would be registered twice.
-            let crate_dependency = match (&module.git, &module.registry_version) {
+            let source = match (&module.git, &module.registry_version) {
                 (Some(git), _) => git.dependency_fields(),
                 (None, Some(version)) => format!("version = {:?}", format!("={version}")),
-                (None, None) => format!("path = {:?}", module.crate_path.display().to_string()),
+                (None, None) => {
+                    format!("path = {:?}", module.crate_path.display().to_string())
+                }
             };
             format!(
-                "{name} = {{ package = {name:?}, {crate_dependency}, {features}default-features = false }}{host}",
+                "{name} = {{ package = {name:?}, {source}, features = [{:?}], default-features = false }}",
+                module.feature,
                 name = module.package,
             )
         })
@@ -176,83 +135,28 @@ fn rust_element_module_dependencies(modules: &[RustElementModuleInput]) -> Strin
         .join("\n")
 }
 
-#[cfg(feature = "generate")]
-fn rust_element_module_config(modules: &[RustElementModuleInput]) -> String {
-    modules
-        .iter()
-        .filter_map(|module| {
-            let RustElementModuleHost::Package { name, .. } = &module.host else {
-                return None;
-            };
-            Some(format!(
-                "\n            .with_module(\n                {}::__whisker_element_module_definition(),\n                {}::__whisker_module_definition(),\n            )",
-                rust_crate_name(&module.package),
-                rust_crate_name(name),
-            ))
-        })
-        .collect()
-}
-
-#[cfg(feature = "generate")]
-fn rust_crate_name(package: &str) -> String {
-    package
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 #[cfg(all(test, feature = "generate"))]
-mod rust_host_dependency_tests {
+mod rust_module_tests {
     use super::*;
 
     #[test]
-    fn registry_host_dependency_is_pinned_to_the_common_module_version() {
-        let dependencies = rust_element_module_dependencies(&[RustElementModuleInput {
-            package: "whisker-example".into(),
-            crate_path: "/cargo/registry/whisker-example-1.2.3".into(),
-            git: None,
-            registry_version: Some("1.2.3".into()),
-            host: RustElementModuleHost::Package {
-                name: "whisker-example-web".into(),
-                dependency: RustHostDependency::Registry {
-                    version: "1.2.3".into(),
-                },
-            },
-        }]);
-
-        assert!(dependencies.contains(
-            "whisker-example-web = { package = \"whisker-example-web\", version = \"=1.2.3\" }"
-        ));
-        assert!(
-            !dependencies
-                .contains("whisker-example-web = { package = \"whisker-example-web\", path =")
-        );
-        assert!(dependencies.contains(
-            "whisker-example = { package = \"whisker-example\", version = \"=1.2.3\", default-features = false }"
-        ));
-        assert!(!dependencies.contains("/cargo/registry"));
-    }
-
-    #[test]
     fn a_feature_turns_on_the_implementation_inside_the_module_crate() {
-        let modules = [RustElementModuleInput {
+        let mut module = RustModuleInput {
             package: "whisker-example".into(),
             crate_path: "/packages/whisker-example".into(),
             git: None,
             registry_version: None,
-            host: RustElementModuleHost::Feature("gtk".into()),
-        }];
+            feature: "gtk".into(),
+        };
         assert_eq!(
-            rust_element_module_dependencies(&modules),
+            rust_module_dependencies(std::slice::from_ref(&module)),
             "whisker-example = { package = \"whisker-example\", path = \"/packages/whisker-example\", features = [\"gtk\"], default-features = false }"
         );
-        assert_eq!(rust_element_module_config(&modules), "");
+        module.registry_version = Some("1.2.3".into());
+        assert_eq!(
+            rust_module_dependencies(&[module]),
+            "whisker-example = { package = \"whisker-example\", version = \"=1.2.3\", features = [\"gtk\"], default-features = false }"
+        );
     }
 }
 

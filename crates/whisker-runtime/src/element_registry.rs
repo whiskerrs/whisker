@@ -50,32 +50,6 @@ pub struct ElementProviderMetadata {
     pub base_style: SpecifiedStyle,
 }
 
-/// Generated Rust-side definition for one element-provider module.
-///
-/// A module owns its element schemas and authoring bindings as one bootstrap
-/// unit. Host packages bind target-specific factories to the resulting
-/// element names before the first frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ElementModuleDefinition {
-    /// Stable package/module identity used in bootstrap diagnostics.
-    pub module_name: String,
-    /// Visual elements exported by this module.
-    pub elements: Vec<ElementProviderMetadata>,
-}
-
-impl ElementModuleDefinition {
-    /// Creates an element-provider module definition.
-    pub fn new(
-        module_name: impl Into<String>,
-        elements: impl IntoIterator<Item = ElementProviderMetadata>,
-    ) -> Self {
-        Self {
-            module_name: module_name.into(),
-            elements: elements.into_iter().collect(),
-        }
-    }
-}
-
 impl ElementProviderMetadata {
     /// Describes one standard element implemented through the provider path.
     pub fn builtin(tag: ElementTag, schema: ElementSchema) -> Self {
@@ -130,7 +104,7 @@ impl ElementRegistry {
     /// Callers can append module schemas and authoring-name bindings before
     /// building the immutable surface registry.
     pub fn standard_builder() -> ElementRegistryBuilder {
-        Self::builder().register_module(crate::standard_ui::standard_ui_module_definition())
+        Self::builder().register_providers(crate::standard_ui::standard_element_providers())
     }
 
     /// Returns the standard Whisker element registry.
@@ -193,22 +167,6 @@ pub struct ElementRegistryBuilder {
 }
 
 impl ElementRegistryBuilder {
-    /// Adds every generated element exported by one module definition.
-    pub fn register_module(self, definition: ElementModuleDefinition) -> Self {
-        self.register_providers(definition.elements)
-    }
-
-    /// Adds a sequence of generated element-provider modules.
-    pub fn register_modules(
-        mut self,
-        definitions: impl IntoIterator<Item = ElementModuleDefinition>,
-    ) -> Self {
-        for definition in definitions {
-            self = self.register_module(definition);
-        }
-        self
-    }
-
     /// Adds generated metadata for one UI-providing module.
     pub fn register_provider(mut self, provider: ElementProviderMetadata) -> Self {
         let name = provider.schema.name.clone();
@@ -399,12 +357,9 @@ mod tests {
     #[test]
     fn standard_and_module_schemas_share_one_id_allocator() {
         let registry = ElementRegistry::standard_builder()
-            .register_module(ElementModuleDefinition::new(
-                "example.maps",
-                [ElementProviderMetadata::named(custom_schema(
-                    "example.maps/Map",
-                ))],
-            ))
+            .register_provider(ElementProviderMetadata::named(custom_schema(
+                "example.maps/Map",
+            )))
             .build()
             .unwrap();
 

@@ -86,7 +86,7 @@ opt-level = 0
         i.user_crate_path.to_str().context("non-UTF-8 app path")?,
         i.cargo_selection.dependency_options(),
         i.host_dependency,
-        crate::rust_element_module_dependencies(&i.element_modules),
+        crate::rust_module_dependencies(&i.rust_modules),
         if i.windows_sources.is_empty() {
             String::new()
         } else {
@@ -105,7 +105,7 @@ opt-level = 0
 fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
     whisker_{platform}::run_with_application_hash(
         whisker_{platform}::{type_prefix}AppConfig::new({:?})
-            .with_background_rgb({r}, {g}, {b}){},
+            .with_background_rgb({r}, {g}, {b}),
         whisker_app::__whisker_application,
         whisker_app::__whisker_application_hash,
     )
@@ -117,7 +117,6 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
             "\n    whisker_windows_modules::link();"
         },
         i.app_name,
-        crate::rust_element_module_config(&i.element_modules)
     );
     if !i.windows_sources.is_empty() {
         for (path, text) in windows_modules_crate(i)? {

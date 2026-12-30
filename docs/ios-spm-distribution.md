@@ -64,7 +64,7 @@ that revision already contains `platforms/`, and CNG builds the Hosts from it:
   linked from `gen/.whisker-host-sdk/whisker`. The local package then replaces
   the remote `whisker` package pinned by module manifests.
 - Android includes `platforms/android` as the `:whisker-runtime` and
-  `:whisker-module` projects and includes its Gradle plugin and KSP builds.
+  `:whisker-module` projects and includes its Gradle plugin build.
 
 The Host therefore always matches the Rust revision in `Cargo.lock`, including
 for forks and working copies patched in through `[patch]`. The framework

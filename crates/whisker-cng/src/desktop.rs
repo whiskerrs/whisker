@@ -25,7 +25,7 @@ pub struct DesktopInputs {
     pub user_package: String,
     pub user_crate_path: PathBuf,
     pub host_dependency: String,
-    pub element_modules: Vec<crate::RustElementModuleInput>,
+    pub rust_modules: Vec<crate::RustModuleInput>,
     /// Directories of Windows C++ module sources compiled into the application.
     pub windows_sources: Vec<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
@@ -80,7 +80,7 @@ pub fn inputs_from(
         user_package: package,
         user_crate_path: root,
         host_dependency,
-        element_modules: vec![],
+        rust_modules: vec![],
         windows_sources: vec![],
         cargo_selection: crate::CargoSelection::default().for_platform(platform),
         app_icon_png,

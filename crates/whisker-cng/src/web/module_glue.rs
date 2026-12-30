@@ -140,9 +140,6 @@ mod tests {
         let module = ResolvedModule {
             package: "a-door".into(),
             manifest_dir: root.clone(),
-            ios_swift_sources: Vec::new(),
-            android_kotlin_sources: Vec::new(),
-            android_jni_sources: Vec::new(),
             platforms: ResolvedModulePlatforms {
                 web: Some(ResolvedPlatformImplementation::TypeScript(root.join("web"))),
                 ..Default::default()
