@@ -322,9 +322,9 @@ fn ensure_macro_reads(
 // ----- JSON report for build-system plugins ---------------------------------
 //
 // The Gradle settings plugin can't link against this crate, so it
-// reads module discovery as stdout JSON
-// from `whisker modules`. The shape below is that wire schema:
-// additive changes only, a rename needs a version bump.
+// reads module discovery as stdout JSON from `whisker modules`. The
+// shape below is that wire schema: never rename a field, and remove one
+// only when the released plugins treat it as optional.
 
 /// Per-Whisker-module JSON record returned by
 /// [`build_modules_report`]. Per-platform fields are `Option` so
