@@ -2330,6 +2330,8 @@ impl BindingState {
             if entry.kind.is_raw_text()
                 || entry.kind.is_rich_text()
                 || entry.kind.receives_text_style()
+                // The first values must go out even when no style changes.
+                || !entry.view_styles.is_empty()
                 || entry.text.is_some()
                 || has_active_transition(entry)
                 || !entry.animations.is_empty()

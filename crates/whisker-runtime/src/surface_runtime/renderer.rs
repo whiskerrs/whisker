@@ -464,11 +464,7 @@ impl DynRenderer for SurfaceRuntime {
         let mut state = self.state.borrow_mut();
         let result = state
             .element_mut(handle)
-            .map(|entry| {
-                entry.view_styles = styles;
-                // An unchanged style is not sent, and this one never was.
-                entry.resolved = None;
-            })
+            .map(|entry| entry.view_styles = styles)
             .and_then(|()| state.apply_subtree(handle));
         state.record(result);
     }
