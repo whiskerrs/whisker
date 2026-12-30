@@ -19,7 +19,7 @@ pub use selection::CargoSelection;
 #[cfg(feature = "generate")]
 mod generator;
 #[cfg(feature = "generate")]
-pub use generator::sync_for_target;
+pub use generator::{WHISKER_SDK_VERSION, sync_for_target};
 #[cfg(feature = "generate")]
 mod project;
 #[cfg(feature = "generate")]

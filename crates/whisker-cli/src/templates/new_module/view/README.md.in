@@ -1,0 +1,11 @@
+```rust
+use whisker::prelude::*;
+use {{ident}}::{{name}};
+
+#[whisker::main]
+fn app() -> Element {
+    render! {
+        {{name}}(highlighted: true, style: css!(width: px(100), height: px(100)))
+    }
+}
+```

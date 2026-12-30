@@ -1,0 +1,13 @@
+import { {{name}}Spec, type ModuleContext } from "./whisker.js";
+
+export class {{name}} extends {{name}}Spec {
+  constructor(_context: ModuleContext) {
+    super();
+  }
+
+  greet(name: string) {
+    return `Hello, ${name}`;
+  }
+
+  close() {}
+}

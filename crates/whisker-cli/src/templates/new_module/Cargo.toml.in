@@ -1,0 +1,29 @@
+[package]
+name = "{{crate}}"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Whisker module: a short line for crates.io."
+
+include = [
+    "Cargo.toml",
+    "README.md",
+    "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "apple/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
+{{windows_include}}]
+
+[lib]
+crate-type = ["rlib"]
+
+# A platform that is left out is not supported. `kind = "common"` is for one that needs no
+# platform code.
+[package.metadata.whisker.module.platforms]
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.{{ident}}" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+{{desktop}}

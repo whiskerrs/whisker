@@ -1,0 +1,8 @@
+linux = { module = "desktop" }
+windows = { module = "desktop" }
+
+[dependencies]
+whisker = "{{whisker}}"
+
+[dev-dependencies]
+whisker = { version = "{{whisker}}", features = ["test-util"] }

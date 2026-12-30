@@ -1,0 +1,11 @@
+/target
+Cargo.lock
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Gradle
+build/
+.gradle/

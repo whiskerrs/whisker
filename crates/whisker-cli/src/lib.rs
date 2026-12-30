@@ -87,10 +87,8 @@ enum Command {
     /// Build, install, and dev-loop a Whisker app — file watch + rebuild
     /// + subsecond hot patches over WebSocket.
     Run(run::Args),
-    /// Scaffold a new Whisker module crate — Cargo.toml (with the
-    /// `[package.metadata.whisker.module.platforms]` support map), Package.swift,
-    /// build.gradle.kts, and skeleton Rust / Swift / Kotlin sources.
-    /// See `docs/module-api-design.md`.
+    /// Create the crate of a Whisker module: a contract in Rust and a class for
+    /// every platform.
     NewModule(new_module::NewModuleArgs),
     /// Scaffold a new Whisker app — single-crate workspace with
     /// `Cargo.toml`, a `#[whisker::main]` `src/lib.rs`, the

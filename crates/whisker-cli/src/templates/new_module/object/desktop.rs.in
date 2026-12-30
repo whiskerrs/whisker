@@ -1,0 +1,17 @@
+//! Linux and Windows.
+
+use whisker::{ModuleContext, ModuleError};
+
+use super::{{name}}Spec;
+
+pub struct {{name}};
+
+impl {{name}}Spec for {{name}} {
+    fn new(_: ModuleContext<super::{{name}}>) -> Result<Self, ModuleError> {
+        Ok(Self)
+    }
+
+    fn greet(&self, name: &str) -> Result<String, ModuleError> {
+        Ok(format!("Hello, {name}"))
+    }
+}

@@ -1,0 +1,9 @@
+package rs.whisker.modules.{{ident}}
+
+import rs.whisker.module.ModuleContext
+
+class {{name}}(context: ModuleContext) : {{name}}Spec() {
+    override fun greet(name: String) = "Hello, $name"
+
+    override fun close() {}
+}

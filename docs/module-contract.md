@@ -26,6 +26,9 @@ on.
 | [2. Situations](#part-2-situations) | Opt-in features built from the same four blocks | You need that feature |
 | [3. Mechanism](#part-3-mechanism) | Generation, runtime rules, rendering | You work on Whisker itself |
 
+`whisker new-module <name>` creates the crate of a View, with a class for every
+platform. `--shape object` creates one of an object.
+
 **A new requirement is first tried with the four building blocks.** An addition
 must name the block it extends. A fifth block is a last resort.
 

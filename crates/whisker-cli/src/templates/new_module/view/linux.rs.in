@@ -1,0 +1,42 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use whisker::ViewContext;
+use whisker_linux::LinuxView;
+use whisker_linux::gtk4::{self as gtk, prelude::*};
+
+use crate::{{name}}Spec;
+
+pub struct {{name}} {
+    area: gtk::DrawingArea,
+    highlighted: Rc<Cell<bool>>,
+}
+
+impl LinuxView for {{name}} {
+    fn widget(&self) -> gtk::Widget {
+        self.area.clone().upcast()
+    }
+}
+
+impl {{name}}Spec for {{name}} {
+    fn new(_: ViewContext<super::{{name}}>) -> Self {
+        let area = gtk::DrawingArea::new();
+        let highlighted = Rc::new(Cell::new(false));
+        let drawn = Rc::clone(&highlighted);
+        area.set_draw_func(move |_, context, _, _| {
+            let (red, green, blue) = if drawn.get() {
+                (1.0, 0.5, 0.0)
+            } else {
+                (0.8, 0.8, 0.8)
+            };
+            context.set_source_rgb(red, green, blue);
+            let _ = context.paint();
+        });
+        Self { area, highlighted }
+    }
+
+    fn set_highlighted(&self, highlighted: bool) {
+        self.highlighted.set(highlighted);
+        self.area.queue_draw();
+    }
+}
