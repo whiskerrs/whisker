@@ -203,7 +203,7 @@ pub use whisker_runtime::{
 pub use control_flow::{
     ErrorBoundary, ErrorBoundaryProps, ErrorFallback, ForEach, ForEachProps, Reset, Show, ShowProps,
 };
-pub use whisker_runtime::view::{Children, ChildrenBuilder, TextChildren};
+pub use whisker_runtime::view::{Children, ChildrenBuilder};
 pub use whisker_runtime::view::{
     EachFn, Fallback, ItemFn, KeyFn, ListHandle, ListHandleError, ListRef, ListScrollTarget,
     ListSnapshot, ScrollAlignment, ScrollAxis, ScrollBehavior, WhenFn,
