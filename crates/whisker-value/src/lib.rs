@@ -1,15 +1,9 @@
 //! `WhiskerValue` — the universal tagged-union value model shared by
 //! the whole framework.
 //!
-//! It is the wire representation for everything that crosses the
-//! Rust ⇄ native boundary as data rather than a handle:
-//!
-//!   - **module function args / returns** (`PlatformModule::invoke`) and
-//!     **element command parameters** (`ElementRef::command`) — raw values, with no typed-arg
-//!     deserialization at the boundary, and
-//!   - **event payloads** — the body a Host hands a tap / touch /
-//!     animation handler, delivered to the Rust closure as a
-//!     recursive `WhiskerValue` tree.
+//! It carries what Whisker's own elements exchange with a Host as data:
+//! properties, command arguments, and event payloads. A module declares
+//! typed methods and handlers instead.
 //!
 //! Lives in its own dependency-neutral crate so the protocol, runtime,
 //! Linux Host, Web Host, and FFI driver all use the exact same Rust type.
