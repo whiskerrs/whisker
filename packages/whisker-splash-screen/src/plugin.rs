@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 /// How the splash image is scaled, matching `expo-splash-screen`'s
 /// `resizeMode`. (Android 12's animated-icon slot always centers +

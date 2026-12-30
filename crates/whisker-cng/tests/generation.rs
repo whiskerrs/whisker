@@ -223,7 +223,7 @@ fn main() {
         r#"fn main() {
     whisker_cng::run(|app| {
         app.name("GenerationTest").bundle_id("test.generation");
-        app.project_plugin::<whisker_asset::WhiskerAsset>(|assets| { assets.dir("assets"); });
+        app.plugin::<whisker_asset::WhiskerAsset>(|assets| { assets.dir("assets"); });
     });
 }"#,
     );
@@ -272,7 +272,7 @@ fn main() {
         r#"fn main() {
     whisker_cng::run(|app| {
         app.name("GenerationTest").bundle_id("test.generation");
-        app.project_plugin::<whisker_asset::WhiskerAsset>(|assets| { assets.dir("missing-assets"); });
+        app.plugin::<whisker_asset::WhiskerAsset>(|assets| { assets.dir("missing-assets"); });
     });
 }"#,
     );
@@ -316,13 +316,12 @@ whisker-plugin = {{ path = {:?} }}
 anyhow = "1"
 [package.metadata.whisker.plugins.fixture-project]
 bin = "fixture-project-plugin"
-protocol = "project"
 "#,
             plugin_path
         ),
     );
     app.write("fixture-project-plugin/src/lib.rs", r#"
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 pub struct Fixture;
 impl Plugin for Fixture {
     const NAME: &'static str = "fixture-project";
@@ -360,7 +359,7 @@ impl Plugin for Fixture {
 }
 "#);
     // Keep the executable independent of whisker-cng and the runtime application.
-    app.write("fixture-project-plugin/src/main.rs", "fn main() -> anyhow::Result<()> { whisker_plugin::project::protocol::run_as_subprocess(fixture_project_plugin::Fixture) }");
+    app.write("fixture-project-plugin/src/main.rs", "fn main() -> anyhow::Result<()> { whisker_plugin::run_as_subprocess(fixture_project_plugin::Fixture) }");
     let mut manifest: toml::Value = toml::from_str(&original_manifest).unwrap();
     manifest["dependencies"].as_table_mut().unwrap().insert(
         "fixture-project-plugin".into(),
@@ -413,7 +412,7 @@ impl Plugin for Fixture {
         "whisker.rs",
         &original_config.replace(
             "    });\n}",
-            "        app.project_plugin::<fixture_project_plugin::Fixture>(|_| {});\n    });\n}",
+            "        app.plugin::<fixture_project_plugin::Fixture>(|_| {});\n    });\n}",
         ),
     );
     whisker_cng::generate_with_selection(&app.manifest(), &Target::ALL, &selection).unwrap();
@@ -451,7 +450,7 @@ impl Plugin for Fixture {
                 .any(|p| p.as_str().ends_with("whisker_assets/message.txt"))
         );
     }
-    // Removing a discovered project plugin removes its declarations too.
+    // Removing a plugin crate removes its declarations too.
     manifest["dependencies"]
         .as_table_mut()
         .unwrap()

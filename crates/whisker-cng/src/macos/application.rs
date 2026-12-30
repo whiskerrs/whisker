@@ -38,7 +38,7 @@ pub(super) fn declarations(inputs: &MacosInputs) -> Result<AppleProject> {
     let driver = AppleBuildPath::Expression {
         expression: format!("$(BUILT_PRODUCTS_DIR)/{DRIVER_LIBRARY}"),
     };
-    let mut target = AppleTarget {
+    let target = AppleTarget {
         product_name: inputs.app_name.clone(),
         product_type: Some("com.apple.product-type.application".into()),
         info_plist: info,
@@ -98,23 +98,6 @@ pub(super) fn declarations(inputs: &MacosInputs) -> Result<AppleProject> {
         ..Default::default()
     };
     let mut files = ProjectFiles::new();
-    if let Some(png) = &inputs.app_icon_png {
-        for (name, png) in icon::render(png)? {
-            files.insert(
-                ProjectPath::new(format!("Resources/AppIcon.iconset/{name}"))?,
-                ProjectFile::Generated {
-                    entry: FileEntry::binary(&png),
-                },
-            );
-        }
-        target.resources.push(AppleResource::Process {
-            path: ProjectPath::new("Resources/AppIcon.iconset")?,
-        });
-        target.info_plist.insert(
-            "CFBundleIconFile".into(),
-            PropertyListValue::String("AppIcon".into()),
-        );
-    }
     for (path, template) in [
         ("Sources/AppDelegate.swift", APP_DELEGATE_SWIFT),
         (

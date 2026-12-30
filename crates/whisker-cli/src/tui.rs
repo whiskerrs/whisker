@@ -106,8 +106,8 @@ const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦
 /// the live-region header label + spinner color.
 #[derive(Debug, Clone)]
 pub enum AppPhase {
-    /// Pre-dev-server cli work: `sync_for_target` (gen tree + plugin
-    /// build). Driven by explicit `TuiHandle::set_phase` calls.
+    /// Pre-dev-server cli work: generation of the platform
+    /// projects. Driven by explicit `TuiHandle::set_phase` calls.
     Setup,
     /// dev-server's setup (WS bind, watcher, capture shim resolve).
     /// Brief; usually flips to `Building` within ~100ms once

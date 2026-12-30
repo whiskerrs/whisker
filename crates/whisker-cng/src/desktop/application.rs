@@ -132,7 +132,7 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
         ]
         .into();
         manifest.children.push(XmlNode::Element(identity));
-        let mut exe = WindowsExecutable {
+        let exe = WindowsExecutable {
             executable,
             manifest: Some(manifest),
             icon: None,
@@ -158,22 +158,6 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
                 file_subtype: None,
             }),
         };
-        if let Some(png) = &i.app_icon_png {
-            // A PNG-compressed 256px ICO entry is supported by modern Windows.
-            let png = icon_png(png, 256)?;
-            let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
-            ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
-            ico.extend_from_slice(&22u32.to_le_bytes());
-            ico.extend(png);
-            let path = ProjectPath::new("AppIcon.ico")?;
-            files.insert(
-                path.clone(),
-                ProjectFile::Generated {
-                    entry: FileEntry::binary(&ico),
-                },
-            );
-            exe.icon = Some(path);
-        }
         Ok(Project::Windows(Box::new(WindowsProject {
             app: exe,
             executables: BTreeMap::new(),
@@ -183,7 +167,7 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
             files,
         })))
     } else {
-        let mut entry = DesktopEntry {
+        let entry = DesktopEntry {
             entries: BTreeMap::from([
                 (
                     "Type".into(),
@@ -198,27 +182,6 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
             ]),
             actions: BTreeMap::new(),
         };
-        let mut resources = vec![];
-        if let Some(png) = &i.app_icon_png {
-            let path = ProjectPath::new("AppIcon.png")?;
-            files.insert(
-                path.clone(),
-                ProjectFile::Generated {
-                    entry: FileEntry::binary(&icon_png(png, 256)?),
-                },
-            );
-            resources.push(Resource {
-                source: path,
-                destination: ProjectPath::new(format!(
-                    "share/icons/hicolor/256x256/apps/{}.png",
-                    i.app_id
-                ))?,
-                kind: ResourceKind::File,
-            });
-            entry
-                .entries
-                .insert("Icon".into(), DesktopEntryValue::String(i.app_id.clone()));
-        }
         Ok(Project::Linux(Box::new(LinuxProject {
             app_id: i.app_id.clone(),
             app: executable,
@@ -228,7 +191,7 @@ fn main() -> Result<(), whisker_{platform}::{type_prefix}Error> {{{}
                 entry,
             )]
             .into(),
-            resources,
+            resources: vec![],
             files,
             mime_packages: BTreeMap::new(),
             metainfo: BTreeMap::new(),
@@ -344,15 +307,4 @@ fn windows_version(version: &str, build: u32) -> Result<[u16; 4]> {
             .try_into()
             .context("Windows build number must fit u16")?,
     ])
-}
-fn icon_png(bytes: &[u8], size: u32) -> Result<Vec<u8>> {
-    let icon = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?;
-    ensure!(
-        icon.width() == icon.height() && icon.width() >= size,
-        "desktop icon must be square and at least {size}px"
-    );
-    let mut out = std::io::Cursor::new(vec![]);
-    icon.resize_exact(size, size, image::imageops::FilterType::Lanczos3)
-        .write_to(&mut out, image::ImageFormat::Png)?;
-    Ok(out.into_inner())
 }

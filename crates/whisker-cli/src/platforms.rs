@@ -1,8 +1,5 @@
-//! Compatibility adapter from development targets to CNG generation.
+//! Generated platforms of the development targets.
 
-use anyhow::Result;
-use std::path::Path;
-use whisker_config::Config;
 use whisker_dev_server::Target;
 
 pub use whisker_cng::PlatformSync;
@@ -16,22 +13,6 @@ pub fn generation_target(target: Target) -> whisker_cng::GenerationTarget {
         Target::Windows => whisker_cng::GenerationTarget::Windows,
         Target::Web => whisker_cng::GenerationTarget::Web,
     }
-}
-
-pub fn sync_for_target(
-    target: Target,
-    config: &Config,
-    crate_dir: &Path,
-    workspace_root: &Path,
-    package: &str,
-) -> Result<PlatformSync> {
-    whisker_cng::sync_for_target(
-        generation_target(target),
-        config,
-        crate_dir,
-        workspace_root,
-        package,
-    )
 }
 
 /// Platform name shown in the live region header and the `Setup` section.

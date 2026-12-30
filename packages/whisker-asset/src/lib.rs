@@ -19,7 +19,7 @@ pub use whisker_asset_macros::{asset, asset_bytes, asset_str};
 /// Whisker build plugin — bundles the app's declared assets into the
 /// generated projects (Android, iOS, macOS, Windows, Linux, and Web) so the
 /// runtime resolver above finds them. Wired up by the consuming app via
-/// `app.project_plugin::<WhiskerAsset>(|c| c.dir("assets"))` in `whisker.rs`.
+/// `app.plugin::<WhiskerAsset>(|c| c.dir("assets"))` in `whisker.rs`.
 /// See [`plugin`] for the full surface.
 mod plugin;
 pub use plugin::{WhiskerAsset, WhiskerAssetConfig};

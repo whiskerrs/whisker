@@ -316,6 +316,7 @@ edits it: plugins that `whisker.rs` does not name run in name order, those it na
 run after them in the order it is written, and a later plugin wins. A plugin that
 reads the result of another one names it in `after`, which takes precedence over
 that order. Generation prints each value of one plugin that a later one changed.
+`app.project` in `whisker.rs` edits the project in the same way, without a crate.
 
 Each execution performs generation and its fingerprint checks. After all requested
 projects succeed, CNG atomically publishes `target/.whisker/generation.json`
@@ -415,7 +416,7 @@ The generated main manifest denies cleartext traffic by default. A debug-only
 manifest overlay enables development connections; release variants do not include
 that overlay. Applications that require production HTTP must set
 `android:usesCleartextTraffic` or `android:networkSecurityConfig` on the main
-manifest's `application` element themselves, for example from a project plugin;
+manifest's `application` element themselves, for example with `app.project`;
 `whisker.rs` has no setting for it. Verify the final merged manifest when using
 plugins that supply network security configuration or application-attribute
 overrides.

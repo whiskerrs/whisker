@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The plugin moves to `app.project_plugin::<WhiskerSplashScreen>`. On Android, `installSplashScreen()` runs in a module of this crate instead of in code added to `MainActivity`.
+- On Android, `installSplashScreen()` runs in a module of this crate instead of in code added to `MainActivity`.
 
 ### Fixed
 

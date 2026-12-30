@@ -1,11 +1,11 @@
 //! Platform generation, plugin preparation, and Host version selection.
 
 use crate::runner::{GenerationReport, GenerationTarget as Target, PlatformSync};
-use crate::{DiscoveredPlugin, Engine, ProjectDependencyGraph, SubprocessPlugin};
+use crate::{DiscoveredPlugin, ProjectComposition, ProjectDependencyGraph, ProjectEngine};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use whisker_config::Config;
+use whisker_config::{Config, Project};
 
 pub(crate) fn generate_config(
     manifest: &Path,
@@ -23,7 +23,7 @@ pub(crate) fn generate_config(
         .no_deps()
         .exec()
         .context("resolve application workspace")?;
-    let package = crate::project::package_at(&metadata, &manifest)
+    let package = crate::generate::package_at(&metadata, &manifest)
         .context("--manifest-path must identify an application package, not a virtual workspace")?;
     let crate_dir = manifest.parent().context("manifest has no parent")?;
     let workspace_root = &crate::without_verbatim_prefix(metadata.workspace_root.as_std_path());
@@ -65,32 +65,29 @@ pub(crate) fn generate_config(
     })
 }
 
-/// Run the platform-appropriate sync for `target`. Returns the gen
-/// directory the caller should hand to gradle / xcodebuild — useful
-/// even for the fast-path (`regenerated == false`) case.
-pub fn sync_for_target(
-    target: Target,
+/// Run the plugins of the app on its standard project.
+fn compose(
     app_config: &Config,
     crate_dir: &Path,
     workspace_root: &Path,
     package: &str,
-) -> Result<PlatformSync> {
-    let selection = crate::CargoSelection::load(workspace_root, package, target)?;
-    let graph = ProjectDependencyGraph::resolve_with_selection(
-        &workspace_root.join("Cargo.toml"),
-        package,
-        &selection,
-    )
-    .with_context(|| format!("resolve Whisker dependencies for `{package}`"))?;
-    sync_with_graph(
-        target,
-        app_config,
-        crate_dir,
+    graph: &ProjectDependencyGraph,
+    selection: &crate::CargoSelection,
+    project: Project,
+) -> Result<ProjectComposition> {
+    let plugins = &graph.cng_plugins;
+    let mut engine = ProjectEngine::new(crate_dir);
+    for (plugin, binary) in plugins.iter().zip(build_discovered_plugins(
         workspace_root,
         package,
-        &graph,
-        &selection,
-    )
+        selection,
+        plugins,
+    )?) {
+        engine.register_subprocess(&plugin.name, binary);
+    }
+    engine
+        .compose(app_config, project)
+        .context("compose the project")
 }
 
 fn sync_with_graph(
@@ -197,58 +194,8 @@ fn sync_android(
     // path — the template embeds it verbatim, and absolute keeps the
     // generated tree independent of where `gen/android` sits on disk.
     let workspace_path = workspace_root.to_path_buf();
-    let discovered = &graph.cng_plugins;
-    let builtins = Engine::with_builtins();
-    anyhow::ensure!(
-        discovered
-            .iter()
-            .all(|p| !builtins.contains_plugin(&p.name)),
-        "discovered Android plugins must not reuse a built-in plugin name"
-    );
-
-    let binaries = build_discovered_plugins(workspace_root, package, selection, discovered)?;
-    let has_legacy = discovered
-        .iter()
-        .any(|p| p.protocol == crate::discovery::PluginProtocol::Legacy);
-    let mut legacy = if has_legacy {
-        Engine::with_builtins()
-    } else {
-        Engine::new()
-    }
-    .with_app_crate_dir(crate_dir);
-    let mut project_binaries = Vec::new();
-    for (plugin, binary) in discovered.iter().zip(binaries) {
-        match plugin.protocol {
-            crate::discovery::PluginProtocol::Legacy => {
-                legacy.register_subprocess(
-                    SubprocessPlugin::new(&plugin.name, binary)
-                        .after(plugin.after.clone())
-                        .before(plugin.before.clone()),
-                );
-            }
-            crate::discovery::PluginProtocol::Project => {
-                project_binaries.push((&plugin.name, binary));
-            }
-        }
-    }
-    // A legacy binary sees only the legacy context, before application declarations.
-    // Never send the declarative IR through a context-replacement mobile binary.
-    let project_names: std::collections::BTreeSet<_> = discovered
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Project)
-        .map(|p| p.name.as_str())
-        .collect();
-    let mut legacy_config: Config = app_config.clone();
-    legacy_config
-        .plugins
-        .retain(|name| has_legacy && !project_names.contains(name));
-    let mut project_config: Config = app_config.clone();
-    project_config
-        .plugins
-        .retain(|name| !has_legacy || project_names.contains(name));
-    let mut inputs = crate::android::inputs_from_with_engine(
-        &legacy,
-        &legacy_config,
+    let mut inputs = crate::android::inputs_from(
+        app_config,
         package.replace('-', "_"),
         workspace_path,
         package.to_string(),
@@ -258,20 +205,16 @@ fn sync_android(
     )?;
     inputs.whisker_host_sdk_path = graph.host_sdk.clone();
     let template_version = inputs.template_version;
-    let project = inputs.project()?;
-    let mut projects = if has_legacy {
-        // `inputs` already holds the edits of the built-in plugins.
-        crate::ProjectEngine::new(crate_dir)
-    } else {
-        crate::ProjectEngine::with_builtins(crate_dir)
-    };
-    for (name, binary) in project_binaries {
-        projects.register_subprocess(name, binary);
-    }
-    let result = projects
-        .compose(&project_config, project)
-        .context("compose Android project plugins")?;
-    let whisker_plugin::project::Project::Android(project) = result.project else {
+    let result = compose(
+        app_config,
+        crate_dir,
+        workspace_root,
+        package,
+        graph,
+        selection,
+        inputs.project()?,
+    )?;
+    let Project::Android(project) = result.project else {
         unreachable!("project engine preserves platform")
     };
     let mut project = *project;
@@ -315,57 +258,8 @@ fn sync_ios(
     selection: &crate::CargoSelection,
 ) -> Result<PlatformSync> {
     let gen_dir = crate_dir.join("gen/ios");
-    let discovered = &graph.cng_plugins;
-    let builtin = Engine::with_builtins();
-    anyhow::ensure!(
-        discovered.iter().all(|p| !builtin.contains_plugin(&p.name)),
-        "discovered iOS plugins must not reuse a built-in plugin name"
-    );
-    let has_legacy = discovered
-        .iter()
-        .any(|p| p.protocol == crate::discovery::PluginProtocol::Legacy);
-    let mut legacy = if has_legacy {
-        Engine::with_builtins()
-    } else {
-        Engine::new()
-    }
-    .with_app_crate_dir(crate_dir);
-    let mut project_binaries = Vec::new();
-    for (plugin, binary) in discovered.iter().zip(build_discovered_plugins(
-        workspace_root,
-        package,
-        selection,
-        discovered,
-    )?) {
-        match plugin.protocol {
-            crate::discovery::PluginProtocol::Legacy => {
-                legacy.register_subprocess(
-                    SubprocessPlugin::new(&plugin.name, binary)
-                        .after(plugin.after.clone())
-                        .before(plugin.before.clone()),
-                );
-            }
-            crate::discovery::PluginProtocol::Project => {
-                project_binaries.push((&plugin.name, binary));
-            }
-        }
-    }
-    let project_names: std::collections::BTreeSet<_> = discovered
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Project)
-        .map(|p| p.name.as_str())
-        .collect();
-    let mut legacy_config: Config = app_config.clone();
-    legacy_config
-        .plugins
-        .retain(|name| has_legacy && !project_names.contains(name));
-    let mut project_config: Config = app_config.clone();
-    project_config
-        .plugins
-        .retain(|name| !has_legacy || project_names.contains(name));
-    let mut inputs = crate::ios::inputs_from_with_engine(
-        &legacy,
-        &legacy_config,
+    let mut inputs = crate::ios::inputs_from(
+        app_config,
         gen_dir.join("whisker_modules"),
         workspace_root.to_path_buf(),
         package.to_string(),
@@ -375,19 +269,16 @@ fn sync_ios(
     inputs.host_sdk = swift_host_sdk(crate_dir, graph)?;
     let project_name = inputs.scheme.clone();
     let template_version = inputs.template_version;
-    let project = inputs.project()?;
-    let mut projects = if has_legacy {
-        crate::ProjectEngine::new(crate_dir)
-    } else {
-        crate::ProjectEngine::with_builtins(crate_dir)
-    };
-    for (name, binary) in project_binaries {
-        projects.register_subprocess(name, binary);
-    }
-    let result = projects
-        .compose(&project_config, project)
-        .context("compose iOS project plugins")?;
-    let whisker_plugin::project::Project::Ios(project) = result.project else {
+    let result = compose(
+        app_config,
+        crate_dir,
+        workspace_root,
+        package,
+        graph,
+        selection,
+        inputs.project()?,
+    )?;
+    let Project::Ios(project) = result.project else {
         unreachable!()
     };
     anyhow::ensure!(
@@ -450,39 +341,16 @@ fn sync_macos(
     inputs.host_sdk = swift_host_sdk(crate_dir, graph)?;
     let template_version = inputs.template_version;
     let project_name = inputs.app_name.clone();
-    let discovered: Vec<_> = graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Project)
-        .cloned()
-        .collect();
-    let builtin = Engine::with_builtins();
-    anyhow::ensure!(
-        discovered.iter().all(|p| !builtin.contains_plugin(&p.name)),
-        "discovered macOS plugins must not reuse a built-in plugin name"
-    );
-    let mut project_config: Config = app_config.clone();
-    for plugin in graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Legacy)
-    {
-        project_config.plugins.retain(|name| name != plugin.name);
-    }
-    let project = inputs.project()?;
-    let mut engine = crate::ProjectEngine::with_builtins(crate_dir);
-    for (plugin, binary) in discovered.iter().zip(build_discovered_plugins(
+    let result = compose(
+        app_config,
+        crate_dir,
         workspace_root,
         package,
+        graph,
         selection,
-        &discovered,
-    )?) {
-        engine.register_subprocess(&plugin.name, binary);
-    }
-    let result = engine
-        .compose(&project_config, project)
-        .context("compose macOS project plugins")?;
-    let whisker_plugin::project::Project::Macos(project) = result.project else {
+        inputs.project()?,
+    )?;
+    let Project::Macos(project) = result.project else {
         unreachable!()
     };
     anyhow::ensure!(
@@ -591,38 +459,15 @@ fn sync_desktop(
             .filter_map(|module| module.windows_sources().map(Path::to_path_buf))
             .collect();
     }
-    let discovered: Vec<_> = graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Project)
-        .cloned()
-        .collect();
-    let builtin = Engine::with_builtins();
-    anyhow::ensure!(
-        discovered.iter().all(|p| !builtin.contains_plugin(&p.name)),
-        "discovered desktop plugins must not reuse a built-in plugin name"
-    );
-    let mut project_config: Config = app_config.clone();
-    for plugin in graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Legacy)
-    {
-        project_config.plugins.retain(|name| name != plugin.name);
-    }
-    let project = inputs.project()?;
-    let mut engine = crate::ProjectEngine::with_builtins(crate_dir);
-    for (plugin, binary) in discovered.iter().zip(build_discovered_plugins(
+    let result = compose(
+        app_config,
+        crate_dir,
         workspace_root,
         package,
+        graph,
         selection,
-        &discovered,
-    )?) {
-        engine.register_subprocess(&plugin.name, binary);
-    }
-    let result = engine
-        .compose(&project_config, project)
-        .context("compose desktop project plugins")?;
+        inputs.project()?,
+    )?;
     let regenerated = crate::desktop::sync_project(
         &gen_dir,
         &crate::desktop::DesktopProjectInputs {
@@ -665,41 +510,16 @@ fn sync_web(
     let template_version = inputs.template_version;
     let base_path = inputs.base_path.clone();
     let generated_package = inputs.generated_package.clone();
-    // Legacy mobile plugins have no Web context. Preserve their previous no-op
-    // behavior without starting their executables; new project plugins run here.
-    let discovered: Vec<_> = graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Project)
-        .cloned()
-        .collect();
-    let builtin = Engine::with_builtins();
-    anyhow::ensure!(
-        discovered.iter().all(|p| !builtin.contains_plugin(&p.name)),
-        "discovered Web plugins must not reuse a built-in plugin name"
-    );
-    let mut project_config: Config = app_config.clone();
-    for plugin in graph
-        .cng_plugins
-        .iter()
-        .filter(|p| p.protocol == crate::discovery::PluginProtocol::Legacy)
-    {
-        project_config.plugins.retain(|name| name != plugin.name);
-    }
-    let project = inputs.project()?;
-    let mut engine = crate::ProjectEngine::with_builtins(crate_dir);
-    for (plugin, binary) in discovered.iter().zip(build_discovered_plugins(
+    let result = compose(
+        app_config,
+        crate_dir,
         workspace_root,
         package,
+        graph,
         selection,
-        &discovered,
-    )?) {
-        engine.register_subprocess(&plugin.name, binary);
-    }
-    let result = engine
-        .compose(&project_config, project)
-        .context("compose Web project plugins")?;
-    let whisker_plugin::project::Project::Web(project) = result.project else {
+        inputs.project()?,
+    )?;
+    let Project::Web(project) = result.project else {
         unreachable!()
     };
     anyhow::ensure!(
@@ -881,6 +701,31 @@ mod tests {
         ));
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn sync_for_target(
+        target: Target,
+        app_config: &Config,
+        crate_dir: &Path,
+        workspace_root: &Path,
+        package: &str,
+    ) -> Result<PlatformSync> {
+        let selection = crate::CargoSelection::load(workspace_root, package, target)?;
+        let graph = ProjectDependencyGraph::resolve_with_selection(
+            &workspace_root.join("Cargo.toml"),
+            package,
+            &selection,
+        )
+        .with_context(|| format!("resolve Whisker dependencies for `{package}`"))?;
+        sync_with_graph(
+            target,
+            app_config,
+            crate_dir,
+            workspace_root,
+            package,
+            &graph,
+            &selection,
+        )
     }
 
     #[test]
@@ -1117,9 +962,6 @@ mod tests {
             source_crate: "plug".into(),
             source_manifest_dir: PathBuf::from("/plug"),
             bin_target_name: "plug-cng".into(),
-            protocol: crate::discovery::PluginProtocol::Project,
-            after: Vec::new(),
-            before: Vec::new(),
         };
         let selection = crate::CargoSelection {
             features: vec!["voice,runtime/dev".into(), "extra".into()],

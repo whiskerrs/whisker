@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use whisker_firebase_core::__private::set_collection_default;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 const GRADLE_PLUGIN: &str = "com.google.firebase.crashlytics";
 const GRADLE_PLUGIN_VERSION: &str = "3.0.8";

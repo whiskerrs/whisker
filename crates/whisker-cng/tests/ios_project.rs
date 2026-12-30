@@ -3,16 +3,15 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-use whisker_cng::{Config, Engine, ProjectEngine, ios::*};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_cng::{Config, ProjectEngine, ios::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 fn inputs() -> IosInputs {
     let mut config = Config::default();
     config
         .name("NativeFixture")
         .bundle_id("test.whisker.fixture");
-    inputs_from_with_engine(
-        &Engine::new(),
+    inputs_from(
         &config,
         "whisker_modules".into(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
@@ -149,7 +148,7 @@ impl Plugin for Share {
     }
 }
 fn with_share() -> IosProjectInputs {
-    let mut engine = ProjectEngine::with_builtins(".");
+    let mut engine = ProjectEngine::new(".");
     engine.register(Share);
     let result = engine
         .compose(&Config::default(), inputs().project().unwrap())
@@ -205,31 +204,64 @@ fn extension_is_a_separate_product_with_sources_metadata_dependency_and_embed() 
     assert_eq!(files, render_project(&input).unwrap());
 }
 #[test]
-fn ios_helpers_edit_application_ir_and_preserve_other_targets() {
-    use whisker_cng::plugins::{info_plist_extra::InfoPlistExtra, ios_pbxproj_ops::IosPbxprojOps};
-    let mut engine = ProjectEngine::with_builtins(".");
-    engine.register(Share);
-    let mut config = Config::default();
-    config.plugin::<InfoPlistExtra>(|c| {
-        c.add("CFBundleDisplayName", "Edited & App");
-    });
-    config.plugin::<IosPbxprojOps>(|c| {
-        c.set_build_setting("SWIFT_VERSION", "6.0");
-    });
-    let result = engine
-        .compose(&config, inputs().project().unwrap())
-        .unwrap();
-    let Project::Ios(project) = result.project else {
-        panic!()
-    };
-    assert_eq!(
-        project.app.info_plist["CFBundleDisplayName"],
-        string("Edited & App")
+fn edits_of_the_app_target_reach_its_metadata_and_build_phases() {
+    let mut input = base();
+    let app = &mut input.project.app;
+    app.info_plist.insert(
+        "NSCameraUsageDescription".into(),
+        string("Tom & Jerry's <café>"),
     );
+    app.sources.push(AppleSource {
+        path: AppleBuildPath::Project(ProjectPath::new("Sources/Helper.swift").unwrap()),
+        compiler_flags: vec![],
+        platform_filters: vec![],
+    });
+    app.resources.push(AppleResource::Process {
+        path: ProjectPath::new("GoogleService-Info.plist").unwrap(),
+    });
+    app.dependencies.push(AppleDependency::SystemFramework {
+        name: "AVFoundation.framework".into(),
+        weak: false,
+        platform_filters: vec![],
+    });
+    let flags = "say \"hi\"";
+    app.build_settings.insert("FLAGS".into(), setting(flags));
+    for path in ["Sources/Helper.swift", "GoogleService-Info.plist"] {
+        input.project.files.insert(
+            ProjectPath::new(path).unwrap(),
+            ProjectFile::Generated {
+                entry: FileEntry::text(""),
+            },
+        );
+    }
+
+    let files = render_project(&input).unwrap();
+    let info = plist::Value::from_reader_xml(text(&files, "Info.plist").as_bytes()).unwrap();
     assert_eq!(
-        project.targets["share"].build_settings["SWIFT_VERSION"],
-        setting("5.9")
+        info.as_dictionary().unwrap()["NSCameraUsageDescription"].as_string(),
+        Some("Tom & Jerry's <café>")
     );
+    let source = text(&files, "NativeFixture.xcodeproj/project.pbxproj");
+    for entry in [
+        "Helper.swift in Sources",
+        "GoogleService-Info.plist in Resources",
+        "AVFoundation.framework in Frameworks",
+    ] {
+        assert!(source.contains(entry), "{entry}:\n{source}");
+    }
+    let pbx = plist::Value::from_reader_ascii(source.as_bytes()).unwrap();
+    let configurations = pbx.as_dictionary().unwrap()["objects"]
+        .as_dictionary()
+        .unwrap()
+        .values()
+        .filter_map(|object| {
+            object
+                .as_dictionary()?
+                .get("buildSettings")?
+                .as_dictionary()
+        })
+        .filter(|settings| settings.get("FLAGS").and_then(|v| v.as_string()) == Some(flags));
+    assert_eq!(configurations.count(), 2, "Debug and Release");
 }
 #[test]
 fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_project() {
@@ -310,8 +342,7 @@ fn iphone_only_app_targets_the_iphone_device_family() {
         .ios(|ios| {
             ios.devices([whisker_cng::IosDevice::Iphone]);
         });
-    let inputs = inputs_from_with_engine(
-        &Engine::new(),
+    let inputs = inputs_from(
         &config,
         "whisker_modules".into(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),

@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use whisker_firebase_core::__private::set_collection_default;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 /// Analytics project settings. Adding the crate enables it with the defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

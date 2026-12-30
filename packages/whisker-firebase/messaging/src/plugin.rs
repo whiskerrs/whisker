@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 /// Push notification setup for the main iOS app. Android needs no project changes:
 /// the messaging module's library manifest declares its service and permission.

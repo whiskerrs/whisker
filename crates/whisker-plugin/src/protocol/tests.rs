@@ -14,7 +14,7 @@ impl Plugin for Counted {
     }
 }
 fn project() -> Box<Project> {
-    serde_json::from_str(include_str!("../fixtures/web.json")).unwrap()
+    serde_json::from_str(include_str!("../project/fixtures/web.json")).unwrap()
 }
 
 #[test]

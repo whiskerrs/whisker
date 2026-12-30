@@ -15,7 +15,6 @@ use crate::modules::ResolvedModule;
 use crate::render::render;
 
 pub mod application;
-pub(crate) mod icon;
 
 const APP_DELEGATE_SWIFT: &str = include_str!("templates/macos/Sources/AppDelegate.swift");
 
@@ -49,8 +48,6 @@ pub struct MacosInputs {
     pub host_sdk: Option<PathBuf>,
     /// `MACOSX_DEPLOYMENT_TARGET` of the application target.
     pub minimum_system_version: String,
-    /// Source PNG configured through the shared AppIcon plugin.
-    pub app_icon_png: Option<Vec<u8>>,
     /// Bumped whenever the generated project shape changes.
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
@@ -116,15 +113,14 @@ pub fn inputs_from(
     user_crate_path: PathBuf,
     workspace_root: PathBuf,
 ) -> Result<MacosInputs> {
-    let crate::plugins::application::MacosApplication {
+    let crate::application::MacosApplication {
         app_name,
         bundle_id,
         version,
         build_number,
         minimum_system_version,
-    } = crate::plugins::application::macos(app_config)?;
+    } = crate::application::macos(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
-    let app_icon_png = icon::source(app_config, &user_crate_path)?;
     Ok(MacosInputs {
         app_name,
         background: background.hex().to_string(),
@@ -137,7 +133,6 @@ pub fn inputs_from(
         modules: Vec::new(),
         host_sdk: None,
         minimum_system_version,
-        app_icon_png,
         template_version: 15,
         cargo_selection: crate::CargoSelection::default(),
     })

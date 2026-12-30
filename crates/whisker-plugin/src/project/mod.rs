@@ -6,7 +6,7 @@
 //! without a platform SDK. [`Project::validate_structure`] checks references
 //! before a backend interprets platform-specific settings.
 //!
-//! A [`Plugin`] edits these models. Whisker declares the standard project, runs
+//! A [`Plugin`](crate::Plugin) edits these models. Whisker declares the standard project, runs
 //! every plugin on it, and writes the result to disk.
 //!
 //! Maps use stable, caller-chosen IDs; ordered lists preserve build or document
@@ -14,7 +14,7 @@
 //! files must be staged through [`ProjectFile`]. No implicit target, file, or
 //! dependency is inserted by these types. Platform assemblers supply defaults.
 //! Unknown fields fail deserialization rather than silently losing declarations.
-//! The separate [`protocol`] requires exact wire/schema agreement before any
+//! The separate [`protocol`](crate::protocol) requires exact wire/schema agreement before any
 //! project data is sent to a subprocess.
 
 #![warn(missing_docs)]
@@ -24,8 +24,6 @@ mod apple;
 mod desktop;
 mod entries;
 mod files;
-mod plugin;
-pub mod protocol;
 mod validate;
 mod web;
 mod xml;
@@ -34,7 +32,6 @@ pub use android::*;
 pub use apple::*;
 pub use desktop::*;
 pub use files::*;
-pub use plugin::*;
 pub use web::*;
 pub use xml::*;
 

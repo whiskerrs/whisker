@@ -1,10 +1,5 @@
 package rs.whisker.runtime
 
-import android.content.Context
-
-/** Context supplied when a module element is mounted by `WhiskerView`. */
-public typealias WhiskerContext = Context
-
 /** Event source shared by the built-in controls. */
 public interface WhiskerEventSource {
     public fun installWhiskerEventSink(sink: ((String, WhiskerValue) -> Unit)?)

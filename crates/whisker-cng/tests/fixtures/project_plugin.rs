@@ -1,12 +1,12 @@
 mod project_support;
-use whisker_plugin::project::protocol::{self, Descriptor, Request, Response};
+use whisker_plugin::protocol::{self, Descriptor, Request, Response};
 
 fn main() -> anyhow::Result<()> {
     let value: serde_json::Value = serde_json::from_reader(std::io::stdin())?;
     let bytes = serde_json::to_vec(&value)?;
     let request: Request = protocol::decode(&bytes)?;
     // Fault injection only for wire validation tests; normal calls use the
-    // same author-side runner as a real project plugin binary.
+    // same author-side runner as a real plugin binary.
     if let Request::Apply {
         config, project, ..
     } = &request

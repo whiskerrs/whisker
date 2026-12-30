@@ -1,6 +1,6 @@
 //! Plugins that edit a platform project.
 
-use super::Project;
+use crate::project::Project;
 use anyhow::Result;
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
@@ -13,7 +13,7 @@ use std::path::Path;
 ///
 /// ```
 /// use std::path::Path;
-/// use whisker_plugin::project::{Plugin, Project};
+/// use whisker_plugin::{Plugin, project::Project};
 ///
 /// struct Notes;
 /// impl Plugin for Notes {

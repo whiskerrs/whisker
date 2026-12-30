@@ -1,41 +1,93 @@
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::rc::Rc;
+use whisker_plugin::project::Project;
 
-/// Options of the plugins that `whisker.rs` names, in the order it names them.
+/// The plugins that `whisker.rs` names and its own edits, in the order it is written.
 ///
-/// Plugins run in this order, so naming one again moves it to the end.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct PluginConfigs(Vec<(String, Value)>);
+/// Plugins run in this order, so naming one again moves it to the end. The JSON form has
+/// only the plugins, because an edit is a function.
+#[derive(Debug, Default, Clone)]
+pub struct PluginConfigs(Vec<(String, Step)>);
+
+#[derive(Debug, Clone)]
+enum Step {
+    Plugin(Value),
+    Edit(ProjectEdit),
+}
+
+/// A function that `whisker.rs` passed to [`Config::project`](crate::Config::project).
+#[derive(Clone)]
+pub struct ProjectEdit(Rc<Edit>);
+
+type Edit = dyn Fn(&mut Project) -> anyhow::Result<()>;
+
+impl ProjectEdit {
+    pub(crate) fn new(edit: impl Fn(&mut Project) -> anyhow::Result<()> + 'static) -> Self {
+        Self(Rc::new(edit))
+    }
+
+    /// Runs the function.
+    pub fn apply(&self, project: &mut Project) -> anyhow::Result<()> {
+        (self.0)(project)
+    }
+}
+
+impl std::fmt::Debug for ProjectEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProjectEdit")
+    }
+}
 
 impl PluginConfigs {
     /// Sets the options of a plugin and makes it the last one.
     pub fn insert(&mut self, name: impl Into<String>, config: Value) {
         let name = name.into();
-        self.retain(|other| other != name);
-        self.0.push((name, config));
+        self.0.retain(|(other, _)| *other != name);
+        self.0.push((name, Step::Plugin(config)));
+    }
+
+    pub(crate) fn push_edit(&mut self, edit: ProjectEdit) {
+        let name = match self.edits().count() {
+            0 => "app.project".into(),
+            earlier => format!("app.project ({})", earlier + 1),
+        };
+        self.0.push((name, Step::Edit(edit)));
     }
 
     /// The options of a plugin.
     pub fn get(&self, name: &str) -> Option<&Value> {
-        let entry = self.0.iter().find(|(other, _)| other == name)?;
-        Some(&entry.1)
+        self.plugins()
+            .find(|(other, _)| *other == name)
+            .map(|(_, config)| config)
     }
 
-    /// The plugin names in order.
+    /// The plugins and their options.
+    pub fn plugins(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().filter_map(|(name, step)| match step {
+            Step::Plugin(config) => Some((name.as_str(), config)),
+            Step::Edit(_) => None,
+        })
+    }
+
+    /// The edits of `whisker.rs`, with the names that messages use for them.
+    pub fn edits(&self) -> impl Iterator<Item = (&str, &ProjectEdit)> {
+        self.0.iter().filter_map(|(name, step)| match step {
+            Step::Edit(edit) => Some((name.as_str(), edit)),
+            Step::Plugin(_) => None,
+        })
+    }
+
+    /// The names of the plugins and edits together, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|(name, _)| name.as_str())
-    }
-
-    /// Keeps the plugins whose name `keep` accepts.
-    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.0.retain(|(name, _)| keep(name));
     }
 }
 
 impl Serialize for PluginConfigs {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(name, config)| (name, config)))
+        serializer.collect_map(self.plugins())
     }
 }
 
@@ -83,9 +135,20 @@ mod tests {
             plugins.insert(name, Value::Null);
         }
         let json = serde_json::to_string(&plugins).unwrap();
+        let read: PluginConfigs = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.names().collect::<Vec<_>>(), ["z", "a", "m"]);
+    }
+
+    #[test]
+    fn edits_keep_their_place_between_plugins() {
+        let mut plugins = PluginConfigs::default();
+        plugins.push_edit(ProjectEdit::new(|_| Ok(())));
+        plugins.insert("a", Value::Null);
+        plugins.push_edit(ProjectEdit::new(|_| Ok(())));
         assert_eq!(
-            serde_json::from_str::<PluginConfigs>(&json).unwrap(),
-            plugins
+            plugins.names().collect::<Vec<_>>(),
+            ["app.project", "a", "app.project (2)"]
         );
+        assert_eq!(serde_json::to_string(&plugins).unwrap(), r#"{"a":null}"#);
     }
 }

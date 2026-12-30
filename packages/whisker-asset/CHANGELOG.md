@@ -10,7 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - An asset replaces a file that an earlier plugin placed at the same path. This was an error.
-- Migrate asset generation to ProjectPlugin and `project_plugin::<WhiskerAsset>`; keep Android/iOS runtime locations unchanged.
 - Declare app-relative file sources so renderers preserve file modes and fingerprint asset contents; reject escaping paths, symlinks, and duplicate logical paths.
 
 ### Added

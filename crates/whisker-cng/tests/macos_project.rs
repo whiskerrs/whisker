@@ -1,7 +1,7 @@
 #![cfg(feature = "generate")]
 use std::path::{Path, PathBuf};
 use whisker_cng::{Config, ProjectEngine, macos::*};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 struct Root(PathBuf);
 impl Root {
     fn new() -> Self {

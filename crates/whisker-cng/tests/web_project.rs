@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use whisker_cng::{Config, ProjectEngine, web::*};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 fn root() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
@@ -73,7 +73,7 @@ impl Plugin for Feature {
 }
 #[test]
 fn application_and_feature_plugins_determine_the_final_document_and_distribution() {
-    let mut engine = ProjectEngine::with_builtins(".");
+    let mut engine = ProjectEngine::new(".");
     engine.register(Feature);
     let result = engine
         .compose(&Config::default(), inputs().project().unwrap())

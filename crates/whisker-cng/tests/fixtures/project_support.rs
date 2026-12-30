@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use whisker_plugin::project::{Plugin, Project};
+use whisker_plugin::{Plugin, project::Project};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -17,9 +17,5 @@ iOS uses `UIImpact/Selection/NotificationFeedbackGenerator`, Android uses
 `Vibrator` / `VibratorManager`, and the Web uses the Vibration API. Desktop
 platforms and browsers without it do nothing.
 
-Android needs `android.permission.VIBRATE`. Add this crate's plugin in
-`whisker.rs` to get it:
-
-```rust
-app.plugin::<WhiskerHaptics>(|_| {});
-```
+Android needs `android.permission.VIBRATE`, which the plugin of this crate adds to the
+manifest. It needs no setting in `whisker.rs`.

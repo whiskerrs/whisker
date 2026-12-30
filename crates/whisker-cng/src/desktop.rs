@@ -29,7 +29,6 @@ pub struct DesktopInputs {
     /// Directories of Windows C++ module sources compiled into the application.
     pub windows_sources: Vec<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
-    pub app_icon_png: Option<Vec<u8>>,
 }
 pub fn inputs_from(
     config: &Config,
@@ -57,7 +56,6 @@ pub fn inputs_from(
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')),
         "invalid desktop application ID"
     );
-    let app_icon_png = crate::macos::icon::source(config, &root)?;
     Ok(DesktopInputs {
         platform,
         app_name,
@@ -74,7 +72,6 @@ pub fn inputs_from(
         rust_modules: vec![],
         windows_sources: vec![],
         cargo_selection: crate::CargoSelection::default().for_platform(platform),
-        app_icon_png,
     })
 }
 
