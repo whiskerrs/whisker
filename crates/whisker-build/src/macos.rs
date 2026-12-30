@@ -62,7 +62,7 @@ pub fn build_app(inputs: &MacosBuild<'_>) -> Result<PathBuf> {
         .arg(format!("platform=macOS,arch={}", xcode_arch()))
         .arg("-derivedDataPath")
         .arg(inputs.derived_data)
-        // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
+        // Plugins and macros of a module's Swift package have separate trust prompts that headless builds cannot answer.
         .arg("-skipPackagePluginValidation")
         .arg("-skipMacroValidation");
     if inputs.profile == Profile::Debug {

@@ -1,109 +1,13 @@
-use super::*;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::rc::Rc;
 
-/// Rust/Web counterpart of the Swift/Kotlin `ModuleDefinition` DSL.
-#[derive(Clone, Debug, Default)]
-pub struct WebModuleDefinition {
-    service: RustModuleDefinition,
-    factories: Vec<WebElementFactory>,
-}
+use whisker_protocol::{
+    CommandId, ElementRegistration, MeasuredSize, ModuleMeasureRequest, PropertyId,
+};
 
-/// Web Host module declaration, named consistently with native Hosts.
-pub type ModuleDefinition = WebModuleDefinition;
-
-impl WebModuleDefinition {
-    /// Starts an empty Web module declaration.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Declares the package-qualified service module name.
-    pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.service = self.service.name(name);
-        self
-    }
-
-    /// Declares one synchronous service function.
-    pub fn function(
-        mut self,
-        name: impl Into<String>,
-        handler: impl Fn(&[WhiskerValue], &ModuleEventEmitter) -> WhiskerValue + 'static,
-    ) -> Self {
-        self.service = self.service.function(name, handler);
-        self
-    }
-
-    /// Declares one deferred service function.
-    pub fn async_function(
-        mut self,
-        name: impl Into<String>,
-        handler: impl Fn(&[WhiskerValue], ModulePromise, &ModuleEventEmitter) + 'static,
-    ) -> Self {
-        self.service = self.service.async_function(name, handler);
-        self
-    }
-
-    /// Declares one service-scoped event.
-    pub fn event(mut self, name: impl Into<String>) -> Self {
-        self.service = self.service.event(name);
-        self
-    }
-
-    /// Declares the first-subscriber hook for one service event.
-    pub fn on_start_observing(
-        mut self,
-        event: impl Into<String>,
-        hook: impl Fn(&ModuleEventEmitter) + 'static,
-    ) -> Self {
-        self.service = self.service.on_start_observing(event, hook);
-        self
-    }
-
-    /// Declares the last-subscriber hook for one service event.
-    pub fn on_stop_observing(
-        mut self,
-        event: impl Into<String>,
-        hook: impl Fn(&ModuleEventEmitter) + 'static,
-    ) -> Self {
-        self.service = self.service.on_stop_observing(event, hook);
-        self
-    }
-
-    /// Adds an independently declared Host View matched by stable name.
-    pub fn view<I>(mut self, implementation: I) -> Self
-    where
-        I: WebViewImplementation,
-    {
-        self.factories.push(implementation.into_web_factory());
-        self
-    }
-
-    /// Returns every DOM factory contributed by this declaration.
-    pub fn factories(&self) -> &[WebElementFactory] {
-        &self.factories
-    }
-
-    /// Consumes the declaration and returns its DOM factories.
-    pub fn into_factories(self) -> Vec<WebElementFactory> {
-        self.factories
-    }
-
-    /// Returns the portable service declaration bound by the browser runtime.
-    pub fn service_definition(&self) -> &RustModuleDefinition {
-        &self.service
-    }
-}
-
-/// Converts one Web `View` declaration into its Host factory.
-pub trait WebViewImplementation {
-    /// Erases this declaration into a factory bound by name at bootstrap.
-    fn into_web_factory(self) -> WebElementFactory;
-}
-
-impl WebViewImplementation for WebElementFactory {
-    fn into_web_factory(self) -> WebElementFactory {
-        self
-    }
-}
+use crate::WhiskerValue;
+use crate::elements::{WebElementFactory, WebEventEmitter, WebNativeConstructor, WebNativeElement};
 
 type WebViewConstructor<T> =
     Rc<dyn Fn(&web_sys::Document, WebEventEmitter) -> Result<T, wasm_bindgen::JsValue>>;
@@ -111,10 +15,7 @@ type WebElementGetter<T> = Rc<dyn Fn(&T) -> web_sys::Element>;
 type WebPropSetter<T> = Rc<dyn Fn(&mut T, &WhiskerValue) -> Result<(), wasm_bindgen::JsValue>>;
 type WebPropClearer<T> = Rc<dyn Fn(&mut T) -> Result<(), wasm_bindgen::JsValue>>;
 type WebCommandHandler<T> = Rc<dyn Fn(&mut T, &WhiskerValue) -> Result<(), wasm_bindgen::JsValue>>;
-type WebTextStyleUpdater<T> =
-    Rc<dyn Fn(&mut T, &WhiskerTextStyle) -> Result<(), wasm_bindgen::JsValue>>;
-pub(crate) type WebMeasurementHandler =
-    Rc<dyn Fn(&WhiskerMeasureRequest) -> Option<WhiskerMeasuredSize>>;
+pub(crate) type WebMeasurementHandler = Rc<dyn Fn(&ModuleMeasureRequest) -> Option<MeasuredSize>>;
 
 struct WebPropBinding<T> {
     set: WebPropSetter<T>,
@@ -130,16 +31,15 @@ impl<T> Clone for WebPropBinding<T> {
     }
 }
 
-/// The `View { Prop / Events / Command }` portion of a Web declaration.
-pub struct WebViewDefinition<T> {
+/// Declares the properties, events and commands of one built-in element.
+pub(crate) struct WebViewDefinition<T> {
     name: String,
     create: WebViewConstructor<T>,
     element: WebElementGetter<T>,
     properties: HashMap<String, WebPropBinding<T>>,
     events: HashSet<String>,
     commands: HashMap<String, WebCommandHandler<T>>,
-    text_style: Option<WebTextStyleUpdater<T>>,
-    pub(super) measurement: Option<WebMeasurementHandler>,
+    pub(crate) measurement: Option<WebMeasurementHandler>,
     plain_text: bool,
     scroll_content: bool,
 }
@@ -150,7 +50,7 @@ where
 {
     /// Declares how DOM-backed state is created and which DOM element is
     /// mounted as its content object.
-    pub fn new(
+    pub(crate) fn new(
         name: impl Into<String>,
         create: impl Fn(&web_sys::Document, WebEventEmitter) -> Result<T, wasm_bindgen::JsValue>
         + 'static,
@@ -163,7 +63,6 @@ where
             properties: HashMap::new(),
             events: HashSet::new(),
             commands: HashMap::new(),
-            text_style: None,
             measurement: None,
             plain_text: false,
             scroll_content: false,
@@ -171,19 +70,19 @@ where
     }
 
     /// Declares that this DOM implementation consumes normalized plain text.
-    pub fn plain_text(mut self) -> Self {
+    pub(crate) fn plain_text(mut self) -> Self {
         self.plain_text = true;
         self
     }
 
     /// Declares the Host-local scroll presentation used by this element.
-    pub fn scroll_container(mut self) -> Self {
+    pub(crate) fn scroll_container(mut self) -> Self {
         self.scroll_content = true;
         self
     }
 
     /// Declares one property by its stable Host name.
-    pub fn prop(
+    pub(crate) fn prop(
         mut self,
         property: impl Into<String>,
         set: impl Fn(&mut T, &WhiskerValue) -> Result<(), wasm_bindgen::JsValue> + 'static,
@@ -207,7 +106,7 @@ where
     }
 
     /// Declares one event by its stable Host name.
-    pub fn event(mut self, event: impl Into<String>) -> Self {
+    pub(crate) fn event(mut self, event: impl Into<String>) -> Self {
         let event = event.into();
         assert!(!event.trim().is_empty(), "Web event name is empty");
         assert!(
@@ -218,7 +117,7 @@ where
     }
 
     /// Declares one command by its stable Host name.
-    pub fn command(
+    pub(crate) fn command(
         mut self,
         command: impl Into<String>,
         handler: impl Fn(&mut T, &WhiskerValue) -> Result<(), wasm_bindgen::JsValue> + 'static,
@@ -234,25 +133,11 @@ where
         self
     }
 
-    /// Declares that this DOM content object consumes resolved inherited text
-    /// style independently from plain-text children.
-    pub fn text_style(
-        mut self,
-        update: impl Fn(&mut T, &WhiskerTextStyle) -> Result<(), wasm_bindgen::JsValue> + 'static,
-    ) -> Self {
-        assert!(
-            self.text_style.replace(Rc::new(update)).is_none(),
-            "duplicate Web TextStyle binding for {}",
-            self.name
-        );
-        self
-    }
-
     /// Supplies synchronous Host intrinsic measurement for Custom or
     /// ReplacedContent schemas. `None` means unsupported for this request.
-    pub fn measurement(
+    pub(crate) fn measurement(
         mut self,
-        measure: impl Fn(&WhiskerMeasureRequest) -> Option<WhiskerMeasuredSize> + 'static,
+        measure: impl Fn(&ModuleMeasureRequest) -> Option<MeasuredSize> + 'static,
     ) -> Self {
         assert!(
             self.measurement.replace(Rc::new(measure)).is_none(),
@@ -262,7 +147,7 @@ where
         self
     }
 
-    pub(super) fn bind(
+    pub(crate) fn bind(
         &self,
         registration: &ElementRegistration,
     ) -> Result<WebNativeConstructor, String> {
@@ -272,12 +157,8 @@ where
                 self.plain_text, registration.child_policy
             ));
         }
-        if registration.text_style != self.text_style.is_some() {
-            return Err(format!(
-                "text-style capability differs: Host={}, Rust={}",
-                self.text_style.is_some(),
-                registration.text_style
-            ));
+        if registration.text_style {
+            return Err("inherited text style is not supported".into());
         }
         let needs_host_measurement = matches!(
             registration.measurement,
@@ -339,7 +220,6 @@ where
             element: Rc::clone(&self.element),
             properties,
             commands,
-            text_style: self.text_style.clone(),
         });
         Ok(Rc::new(move |document, emitter| {
             Ok(Box::new(DeclaredWebElement {
@@ -350,11 +230,11 @@ where
     }
 }
 
-impl<T> WebViewImplementation for WebViewDefinition<T>
+impl<T> WebViewDefinition<T>
 where
     T: 'static,
 {
-    fn into_web_factory(self) -> WebElementFactory {
+    pub(crate) fn into_web_factory(self) -> WebElementFactory {
         let name = self.name.clone();
         let plain_text = self.plain_text;
         let scroll_content = self.scroll_content;
@@ -367,7 +247,6 @@ struct BoundWebViewDefinition<T> {
     element: WebElementGetter<T>,
     properties: HashMap<PropertyId, WebPropBinding<T>>,
     commands: HashMap<CommandId, WebCommandHandler<T>>,
-    text_style: Option<WebTextStyleUpdater<T>>,
 }
 
 struct DeclaredWebElement<T> {
@@ -422,12 +301,5 @@ where
             .get(&command)
             .expect("Web Host validates command IDs");
         handler(&mut self.state, arguments)
-    }
-
-    fn set_text_style(&mut self, style: &WhiskerTextStyle) -> Result<(), wasm_bindgen::JsValue> {
-        match &self.definition.text_style {
-            Some(update) => update(&mut self.state, style),
-            None => Ok(()),
-        }
     }
 }

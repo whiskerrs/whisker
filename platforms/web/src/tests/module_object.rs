@@ -2,8 +2,9 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::*;
+use crate::WebResourceStore;
+use crate::elements::built_in_elements;
 use crate::scene::frame_sink::DomFrameSink;
-use crate::{WebResourceStore, built_in_element_factories};
 use whisker::__module as module_object;
 use whisker::ElementRegistry;
 use whisker_engine::FrameSink;
@@ -407,13 +408,13 @@ async fn a_view_is_measured_with_the_layout_the_runtime_packs() {
     bytes.push(1);
     bytes.extend(1.5_f64.to_le_bytes());
     let measured = |width, known| {
-        let request = WhiskerMeasureRequest {
+        let request = ModuleMeasureRequest {
             known_dimensions: [known, None],
             available_space: [width, AvailableSpace::MaxContent],
             payload_version: 1,
             payload: WhiskerValue::Bytes(bytes.clone()),
         };
-        assert_eq!(measure(&request), Some(WhiskerMeasuredSize::new(12.5, 3.0)));
+        assert_eq!(measure(&request), Some(MeasuredSize::new(12.5, 3.0)));
         events()
     };
     let values = "é #ff010280 700 1.5";
@@ -459,7 +460,7 @@ async fn views_receive_every_prop_before_the_operations() {
         root.clone(),
         surface,
         &registrations,
-        &built_in_element_factories(),
+        &built_in_elements(),
         WebResourceStore::new(),
         crate::capabilities::detect_host_capabilities(),
     )

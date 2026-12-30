@@ -559,42 +559,21 @@ fn rust_host_dependency(
     }
 }
 
-/// Element modules with a Rust Host for `platform`, each named from the
-/// source its package resolved from.
-fn rust_element_modules(
+/// Module crates with an implementation for `platform` behind a Cargo feature.
+fn rust_modules(
     graph: &ProjectDependencyGraph,
     platform: crate::modules::ModulePlatform,
-) -> Vec<crate::RustElementModuleInput> {
+) -> Vec<crate::RustModuleInput> {
     graph
         .modules
         .iter()
         .filter_map(|module| {
-            let host = if let Some(feature) = module.host_feature(platform) {
-                crate::RustElementModuleHost::Feature(feature.to_owned())
-            } else {
-                let contribution = module.rust_host(platform)?.clone();
-                let dependency = match (contribution.source, &module.git) {
-                    (crate::modules::ResolvedRustHostSource::Path(_), Some(git)) => {
-                        crate::RustHostDependency::Git(git.clone())
-                    }
-                    (crate::modules::ResolvedRustHostSource::Path(path), None) => {
-                        crate::RustHostDependency::Path(path)
-                    }
-                    (crate::modules::ResolvedRustHostSource::Registry { version }, _) => {
-                        crate::RustHostDependency::Registry { version }
-                    }
-                };
-                crate::RustElementModuleHost::Package {
-                    name: contribution.package,
-                    dependency,
-                }
-            };
-            Some(crate::RustElementModuleInput {
+            Some(crate::RustModuleInput {
                 package: module.package.clone(),
                 crate_path: module.manifest_dir.clone(),
                 git: module.git.clone(),
                 registry_version: module.registry_version.clone(),
-                host,
+                feature: module.host_feature(platform)?.to_owned(),
             })
         })
         .collect()
@@ -624,7 +603,7 @@ fn sync_desktop(
     } else {
         crate::modules::ModulePlatform::Linux
     };
-    inputs.element_modules = rust_element_modules(graph, module_platform);
+    inputs.rust_modules = rust_modules(graph, module_platform);
     if target == Target::Windows {
         inputs.windows_sources = graph
             .modules
@@ -708,7 +687,6 @@ fn sync_web(
         dependency,
     )?;
     inputs.cargo_selection = selection.clone();
-    inputs.element_modules = rust_element_modules(graph, crate::modules::ModulePlatform::Web);
     inputs.typescript_modules = crate::web::typescript_modules(&graph.modules)?;
     let typescript = inputs
         .typescript_modules
@@ -980,10 +958,23 @@ mod tests {
             "cng-module-fixture",
         )
         .unwrap();
-        let web_source = std::fs::read_to_string(web.gen_dir.join("src/lib.rs")).unwrap();
-        assert!(web_source.contains("cng_test_widget::__whisker_element_module_definition()"));
-        assert!(web_source.contains("cng_test_widget_web::__whisker_module_definition()"));
-        assert!(web_source.contains("cng_test_service_web::__whisker_module_definition()"));
+        assert!(
+            web.gen_dir
+                .join("whisker_modules/cng-test-widget/glue.js")
+                .is_file()
+        );
+
+        let linux = sync_for_target(
+            Target::Linux,
+            &config,
+            &crate_dir,
+            &workspace,
+            "cng-module-fixture",
+        )
+        .unwrap();
+        let linux = std::fs::read_to_string(linux.gen_dir.join("Cargo.toml")).unwrap();
+        assert!(linux.contains("cng-test-widget = "));
+        assert!(!linux.contains("cng-test-service"));
 
         let ios = sync_for_target(
             Target::Ios,
@@ -1027,24 +1018,17 @@ mod tests {
     }
 
     #[test]
-    fn git_modules_link_their_crate_and_host_from_git() {
+    fn git_modules_link_their_crate_from_git() {
         let module = crate::ResolvedModule {
             package: "whisker-example".into(),
             manifest_dir: PathBuf::from(
                 "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-example",
             ),
-            ios_swift_sources: Vec::new(),
-            android_kotlin_sources: Vec::new(),
-            android_jni_sources: Vec::new(),
             platforms: crate::modules::ResolvedModulePlatforms {
-                web: Some(crate::ResolvedPlatformImplementation::RustHost(
-                    crate::ResolvedRustModuleContribution {
-                        package: "whisker-example-web".into(),
-                        source: crate::ResolvedRustHostSource::Path(PathBuf::from(
-                            "/cargo/git/checkouts/whisker-1/1dc9ebc/packages/whisker-example/web",
-                        )),
-                    },
-                )),
+                linux: Some(crate::ResolvedPlatformImplementation::RustModule {
+                    module: "linux".into(),
+                    feature: Some("gtk".into()),
+                }),
                 ..Default::default()
             },
             git: crate::GitSource::parse(
@@ -1053,16 +1037,13 @@ mod tests {
             registry_version: None,
             lib_source: None,
         };
-        let dependencies = crate::rust_element_module_dependencies(&rust_element_modules(
+        let dependencies = crate::rust_module_dependencies(&rust_modules(
             &git_graph(vec![module]),
-            crate::modules::ModulePlatform::Web,
+            crate::modules::ModulePlatform::Linux,
         ));
         let git = r#"git = "https://github.com/whiskerrs/whisker", branch = "next""#;
         assert!(dependencies.contains(&format!(
-            r#"whisker-example = {{ package = "whisker-example", {git}, default-features = false }}"#
-        )));
-        assert!(dependencies.contains(&format!(
-            r#"whisker-example-web = {{ package = "whisker-example-web", {git} }}"#
+            r#"whisker-example = {{ package = "whisker-example", {git}, features = ["gtk"], default-features = false }}"#
         )));
         assert!(!dependencies.contains("/cargo/git/checkouts"));
     }

@@ -6,9 +6,8 @@
 //! writes a throwaway Gradle build that includes the local SDK module and
 //! every package with an `android/src/test/kotlin` directory, adds the
 //! generated Kotlin of module contracts, then runs `testDebugUnitTest`
-//! across them. Packages resolve `whisker-module-android`
-//! and the KSP processor to the local sources, as a generated application
-//! with a local Host SDK does.
+//! across them. Packages resolve `whisker-module-android` to the local
+//! sources, as a generated application with a local Host SDK does.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,14 +125,8 @@ dependencyResolutionManagement {{
 rootProject.name = "whisker-android-unit-test"
 include(":whisker-module")
 project(":whisker-module").projectDir = file({module})
-includeBuild(file({ksp})) {{
-    dependencySubstitution {{
-        substitute(module("rs.whisker:ksp")).using(project(":ksp"))
-    }}
-}}
 "#,
         module = path("platforms/android/module"),
-        ksp = path("platforms/android/ksp"),
     );
     for package in packages {
         settings.push_str(&format!(

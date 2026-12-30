@@ -6,7 +6,7 @@ publish = false
 
 [workspace]
 resolver = "2"
-members = ["widget", "widget/linux", "widget/web", "service", "service/web"]
+members = ["widget", "service"]
 
 [dependencies]
 cng-test-widget = { path = "widget" }

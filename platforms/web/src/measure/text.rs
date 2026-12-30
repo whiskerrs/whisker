@@ -7,7 +7,8 @@ use whisker_protocol::{
     PreparedContentId, SurfaceId, UnsupportedMeasurementReason,
 };
 
-use crate::module_api::{WebElementFactory, WebMeasurementHandler};
+use crate::elements::WebElementFactory;
+use crate::view_definition::WebMeasurementHandler;
 use crate::{WebError, js_error, paint, px, set_style};
 
 pub(crate) struct DomMeasurementProvider {

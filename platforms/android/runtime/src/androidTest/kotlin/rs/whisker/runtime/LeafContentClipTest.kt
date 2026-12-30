@@ -27,13 +27,6 @@ private class SolidContentView(context: Context) : View(context) {
     }
 }
 
-private class SolidContentModule : Module() {
-    override fun definition(): ModuleDefinition = ModuleDefinition {
-        Name("SolidContent")
-        View(SOLID_ELEMENT, SolidContentView::class.java) {}
-    }
-}
-
 private const val SOLID_ELEMENT = "whisker.test/SolidContent"
 
 @RunWith(AndroidJUnit4::class)
@@ -41,8 +34,8 @@ class LeafContentClipTest {
     companion object {
         @JvmStatic
         @BeforeClass
-        fun registerModules() {
-            WhiskerModuleKernel.install(SolidContentModule())
+        fun registerElement() {
+            WhiskerElementRegistry.register(WhiskerElementFactory(SOLID_ELEMENT, makeView = ::SolidContentView))
         }
     }
 

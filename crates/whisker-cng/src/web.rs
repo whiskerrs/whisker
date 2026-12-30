@@ -38,8 +38,6 @@ pub struct WebInputs {
     pub user_crate_path: PathBuf,
     /// Complete Cargo dependency declaration for `whisker-web`.
     pub whisker_web_dependency: String,
-    /// Discovered external element definitions for Web.
-    pub element_modules: Vec<crate::RustElementModuleInput>,
     /// Modules whose Web implementation is TypeScript.
     pub typescript_modules: Vec<TypeScriptModule>,
     /// Bumped whenever the generated project shape changes.
@@ -70,9 +68,8 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         whisker_web_dependency,
-        element_modules: Vec::new(),
         typescript_modules: Vec::new(),
-        template_version: 18,
+        template_version: 19,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -162,14 +159,6 @@ fn template_vars(inputs: &WebInputs) -> std::collections::HashMap<&'static str, 
         "whisker_web_dependency",
         inputs.whisker_web_dependency.clone(),
     );
-    vars.insert(
-        "element_module_dependencies",
-        crate::rust_element_module_dependencies(&inputs.element_modules),
-    );
-    vars.insert(
-        "element_module_config",
-        crate::rust_element_module_config(&inputs.element_modules),
-    );
     vars
 }
 
@@ -238,9 +227,8 @@ mod tests {
             user_package: "hello".into(),
             user_crate_path: PathBuf::from("/tmp/hello"),
             whisker_web_dependency: "{ path = \"/tmp/whisker/platforms/web\" }".into(),
-            element_modules: Vec::new(),
             typescript_modules: Vec::new(),
-            template_version: 18,
+            template_version: 19,
             cargo_selection: crate::CargoSelection::default(),
         }
     }
@@ -392,34 +380,6 @@ mod tests {
         assert!(sync(&out, &inputs()).unwrap());
         std::fs::remove_file(icon).unwrap();
         assert!(inputs_from(&config, "icon".into(), root.clone(), "\"0.12\"".into()).is_err());
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn generated_host_wires_discovered_web_module_definitions() {
-        let root = tempdir();
-        let out = root.join("gen/web");
-        let mut inputs = sample();
-        inputs.element_modules.push(crate::RustElementModuleInput {
-            package: "whisker-example".into(),
-            crate_path: PathBuf::from("/modules/whisker-example"),
-            git: None,
-            registry_version: None,
-            host: crate::RustElementModuleHost::Package {
-                name: "whisker-example-web".into(),
-                dependency: crate::RustHostDependency::Path(PathBuf::from(
-                    "/modules/whisker-example/web",
-                )),
-            },
-        });
-        sync(&out, &inputs).unwrap();
-        let manifest = std::fs::read_to_string(out.join("Cargo.toml")).unwrap();
-        assert!(manifest.contains("whisker-example = { package = \"whisker-example\""));
-        let source = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
-        assert!(manifest.contains("whisker-example-web ="));
-        assert!(!source.contains("#[path ="));
-        assert!(source.contains(".with_module("));
-        assert!(source.contains("whisker_example_web::__whisker_module_definition()"));
         std::fs::remove_dir_all(root).ok();
     }
 }

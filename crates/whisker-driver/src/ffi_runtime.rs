@@ -27,9 +27,7 @@ use whisker_engine::whisker_protocol::{
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{FrameSink, LayoutOptions, MeasurementProvider};
-use whisker_runtime::module::{
-    ModuleHost, RustModuleRuntime, linked_rust_modules, with_module_host,
-};
+use whisker_runtime::module::{ModuleHost, with_module_host};
 use whisker_runtime::view::Element;
 use whisker_runtime::{
     ElementRegistry, RuntimeInstance, RuntimeLifecycle, RuntimeWakeHandle, SurfaceRuntime,
@@ -85,7 +83,6 @@ struct MobileRuntime {
     runtime: RuntimeInstance,
     hot_reload: RefCell<MobileHotReload>,
     modules: Rc<ModuleHost>,
-    rust_modules: RustModuleRuntime,
     resources: MobileResourceHost,
     host: HostConnection,
     frame: RefCell<MobileFrameState>,
@@ -286,23 +283,7 @@ pub unsafe fn create(
         capabilities.protocol(),
     );
     let mut runtime = RuntimeInstance::new(surface, wake.clone());
-    let rust_modules = match RustModuleRuntime::with_fallback(
-        linked_rust_modules(),
-        {
-            let wake = wake.clone();
-            move || wake.wake()
-        },
-        module_host(module_data, invoke_module, observe_module),
-    ) {
-        Ok(modules) => modules,
-        Err(error) => {
-            mobile_error(format_args!(
-                "Whisker mobile module bootstrap failed: {error}"
-            ));
-            return std::ptr::null_mut();
-        }
-    };
-    let modules = Rc::clone(rust_modules.host());
+    let modules = module_host(module_data, invoke_module, observe_module);
     if let Err(error) = with_module_host(&modules, || runtime.mount(application)) {
         mobile_error(format_args!("Whisker mobile mount failed: {error}"));
         return std::ptr::null_mut();
@@ -317,7 +298,6 @@ pub unsafe fn create(
         runtime,
         hot_reload: RefCell::new(MobileHotReload::new(wake, application, application_hash)),
         modules,
-        rust_modules,
         resources: MobileResourceHost {
             callback: resource_command,
             data: resource_data,
@@ -767,8 +747,7 @@ impl MobileRuntime {
         }) {
             mobile_error(format_args!("Whisker mobile hot reload failed: {error}"));
         }
-        self.dispatch_rust_module_events();
-        // Either step can end with a pause or a destroy that waited for it.
+        // Hot reload can end with a pause or a destroy that waited for it.
         if self.runtime.lifecycle() != RuntimeLifecycle::Running {
             return true;
         }
@@ -817,22 +796,12 @@ impl MobileRuntime {
     }
 
     fn drive_background(&self) {
-        self.dispatch_rust_module_events();
-        if self.runtime.lifecycle() != RuntimeLifecycle::Running {
-            return;
-        }
         if let Err(error) = with_module_host(&self.modules, || self.runtime.drive_background()) {
             mobile_error(format_args!(
                 "Whisker mobile background work failed: {error}"
             ));
         }
         self.drain_resource_commands();
-    }
-
-    fn dispatch_rust_module_events(&self) {
-        if let Err(error) = self.rust_modules.dispatch_pending_events(&self.runtime) {
-            mobile_error(format_args!("Whisker mobile module event failed: {error}"));
-        }
     }
 
     fn pause(&self) -> bool {

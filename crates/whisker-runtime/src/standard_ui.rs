@@ -1,7 +1,7 @@
 //! Host-independent definitions of Whisker's built-in primitive elements.
 
+use crate::ElementProviderMetadata;
 use crate::element::ElementTag;
-use crate::{ElementModuleDefinition, ElementProviderMetadata};
 use whisker_engine::whisker_protocol::{
     ChildPolicy, CommandId, ElementCommandSchema, ElementEventSchema, ElementMeasurement,
     ElementPropertySchema, ElementSchema, ElementValueKind, EventId, PropertyId,
@@ -216,89 +216,53 @@ fn scroll_view_base_style() -> SpecifiedStyle {
         )
 }
 
-/// Returns the Rust-side module definition for `whisker.ui`.
-pub(crate) fn standard_ui_module_definition() -> ElementModuleDefinition {
-    ElementModuleDefinition::new("whisker.ui", standard_element_providers())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ElementAuthoringBinding;
 
     #[test]
-    fn standard_ui_is_an_ordinary_element_provider_module() {
-        let definition = standard_ui_module_definition();
-        assert_eq!(definition.module_name, "whisker.ui");
-        assert_eq!(definition.elements.len(), 4);
-        assert_eq!(definition.elements[0].schema.name, VIEW_ELEMENT_NAME);
-        assert_eq!(definition.elements[1].schema.name, TEXT_ELEMENT_NAME);
-        assert_eq!(definition.elements[2].schema.name, SCROLL_VIEW_ELEMENT_NAME);
-        assert_eq!(definition.elements[3].schema.name, MODULE_VIEW_ELEMENT_NAME);
+    fn standard_ui_declares_its_elements_like_a_module() {
+        let elements = standard_element_providers();
+        assert_eq!(elements.len(), 4);
+        assert_eq!(elements[0].schema.name, VIEW_ELEMENT_NAME);
+        assert_eq!(elements[1].schema.name, TEXT_ELEMENT_NAME);
+        assert_eq!(elements[2].schema.name, SCROLL_VIEW_ELEMENT_NAME);
+        assert_eq!(elements[3].schema.name, MODULE_VIEW_ELEMENT_NAME);
+        assert_eq!(elements[0].schema.child_policy, ChildPolicy::Elements);
+        assert_eq!(elements[1].schema.child_policy, ChildPolicy::RichText);
+        assert_eq!(elements[2].schema.child_policy, ChildPolicy::Elements);
+        assert_eq!(elements[1].schema.measurement, ElementMeasurement::Text);
+        assert_eq!(elements[0].schema, view_element_binding());
+        assert_eq!(elements[1].schema, text_element_binding());
+        assert_eq!(elements[2].schema, scroll_view_element_binding());
+        assert_eq!(elements[2].schema.properties.len(), 7);
+        assert!(elements[0].schema.properties.is_empty());
+        assert!(elements[0].schema.events.is_empty());
+        assert!(elements[0].schema.commands.is_empty());
+        assert_eq!(elements[1].schema.properties.len(), 1);
+        assert_eq!(elements[1].schema.events.len(), 3);
+        assert_eq!(elements[1].schema.commands.len(), 3);
+        assert_eq!(elements[2].schema.properties[0].name, "scroll-orientation");
+        assert_eq!(elements[2].schema.properties[1].name, "item-snap");
+        assert_eq!(elements[2].schema.properties[2].name, "scroll-snap-stop");
+        assert_eq!(elements[2].schema.properties[3].name, "enable-scroll");
         assert_eq!(
-            definition.elements[0].schema.child_policy,
-            ChildPolicy::Elements
-        );
-        assert_eq!(
-            definition.elements[1].schema.child_policy,
-            ChildPolicy::RichText
-        );
-        assert_eq!(
-            definition.elements[2].schema.child_policy,
-            ChildPolicy::Elements
-        );
-        assert_eq!(
-            definition.elements[1].schema.measurement,
-            ElementMeasurement::Text
-        );
-        assert_eq!(definition.elements[0].schema, view_element_binding());
-        assert_eq!(definition.elements[1].schema, text_element_binding());
-        assert_eq!(definition.elements[2].schema, scroll_view_element_binding());
-        assert_eq!(definition.elements[2].schema.properties.len(), 7);
-        assert!(definition.elements[0].schema.properties.is_empty());
-        assert!(definition.elements[0].schema.events.is_empty());
-        assert!(definition.elements[0].schema.commands.is_empty());
-        assert_eq!(definition.elements[1].schema.properties.len(), 1);
-        assert_eq!(definition.elements[1].schema.events.len(), 3);
-        assert_eq!(definition.elements[1].schema.commands.len(), 3);
-        assert_eq!(
-            definition.elements[2].schema.properties[0].name,
-            "scroll-orientation"
-        );
-        assert_eq!(
-            definition.elements[2].schema.properties[1].name,
-            "item-snap"
-        );
-        assert_eq!(
-            definition.elements[2].schema.properties[2].name,
-            "scroll-snap-stop"
-        );
-        assert_eq!(
-            definition.elements[2].schema.properties[3].name,
-            "enable-scroll"
-        );
-        assert_eq!(
-            definition.elements[2].schema.properties[4].name,
+            elements[2].schema.properties[4].name,
             "show-scroll-indicator"
         );
         assert_eq!(
-            definition.elements[2].schema.properties[5].property,
+            elements[2].schema.properties[5].property,
             REFRESH_ENABLED_PROPERTY
         );
+        assert_eq!(elements[2].schema.properties[5].name, "enable-refresh");
         assert_eq!(
-            definition.elements[2].schema.properties[5].name,
-            "enable-refresh"
-        );
-        assert_eq!(
-            definition.elements[2].schema.properties[6].property,
+            elements[2].schema.properties[6].property,
             REFRESHING_PROPERTY
         );
+        assert_eq!(elements[2].schema.properties[6].name, "refreshing");
         assert_eq!(
-            definition.elements[2].schema.properties[6].name,
-            "refreshing"
-        );
-        assert_eq!(
-            definition.elements[2]
+            elements[2]
                 .schema
                 .events
                 .iter()
@@ -307,7 +271,7 @@ mod tests {
             ["scroll", "refresh"]
         );
         assert_eq!(
-            definition.elements[2]
+            elements[2]
                 .schema
                 .commands
                 .iter()
@@ -315,9 +279,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["scrollTo", "scrollBy"]
         );
-        assert!(!definition.elements[2].base_style.is_empty());
+        assert!(!elements[2].base_style.is_empty());
         assert_eq!(
-            definition.elements[0].authoring,
+            elements[0].authoring,
             ElementAuthoringBinding::Builtin(ElementTag::View)
         );
     }

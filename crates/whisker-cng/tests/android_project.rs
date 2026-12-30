@@ -85,7 +85,7 @@ fn main_activity_survives_rotation_and_honours_orientations() {
 fn published_sdk_coordinates_follow_the_app_sdk_version_in_every_module() {
     let root = text(&render_project(&base()).unwrap(), "build.gradle.kts");
     assert!(root.contains(
-        r#"requested.name in setOf("whisker-module-android", "ksp")) {
+        r#"requested.name == "whisker-module-android") {
                     useVersion("0.1.25")"#
     ));
     assert!(!root.contains("{{"));

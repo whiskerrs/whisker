@@ -1,4 +1,4 @@
-//! A module method whose DOM call dispatches events before it returns.
+//! A DOM call that dispatches events before it returns.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -7,8 +7,7 @@ use std::cell::RefCell;
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::wasm_bindgen_test;
 use whisker::prelude::*;
-use whisker::runtime::module::PlatformModule;
-use whisker_web::{WebAppConfig, WebModuleDefinition, WhiskerValue, run};
+use whisker_web::{WebAppConfig, run};
 
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
@@ -48,6 +47,13 @@ fn wheel() -> bool {
     !root().dispatch_event(&event).unwrap()
 }
 
+fn dispatch() {
+    log("dispatch starts");
+    tap();
+    log(format!("wheel caught {}", wheel()));
+    log("dispatch ends");
+}
+
 /// Lets the browser draw until `last` was logged.
 async fn frames_until(last: &str) {
     while LOG.with_borrow(|log| log.last().is_none_or(|line| line != last)) {
@@ -64,7 +70,7 @@ fn nested_app() -> Element {
     whisker::task::spawn_local(async {
         // The rest runs as a part of a frame that follows the first one.
         whisker::time::sleep(std::time::Duration::from_millis(50)).await;
-        PlatformModule::named("test:Dom").invoke("dispatch", vec![WhiskerValue::Bool(false)]);
+        dispatch();
     });
     render! {
         View(
@@ -74,8 +80,7 @@ fn nested_app() -> Element {
                 log("tap");
                 taps.set(taps.get_untracked() + 1);
                 if taps.get_untracked() == 2 {
-                    PlatformModule::named("test:Dom")
-                        .invoke("dispatch", vec![WhiskerValue::Bool(true)]);
+                    dispatch();
                     log("handler ends");
                 }
             },
@@ -84,31 +89,23 @@ fn nested_app() -> Element {
 }
 
 #[wasm_bindgen_test]
-async fn events_dispatched_by_a_method_wait_until_it_returns() {
+async fn events_dispatched_by_a_dom_call_wait_until_it_returns() {
     let document = window().document().unwrap();
     let element = document.create_element("div").unwrap();
     element.set_id("nested-events");
     document.body().unwrap().append_child(&element).unwrap();
     let mut config = WebAppConfig::new("nested events");
     config.root_id = "nested-events".into();
-    let dom = WebModuleDefinition::new()
-        .name("test:Dom")
-        .function("dispatch", |_, _| {
-            log("method starts");
-            tap();
-            log(format!("wheel caught {}", wheel()));
-            log("method ends");
-            WhiskerValue::Null
-        });
-    config = config.with_module(
-        whisker::ElementModuleDefinition::new("test:Dom", Vec::new()),
-        dom,
-    );
     run(config, || render! { NestedApp() }).unwrap();
     frames_until("tap").await;
     assert_eq!(
         LOG.take(),
-        ["method starts", "wheel caught false", "method ends", "tap"]
+        [
+            "dispatch starts",
+            "wheel caught false",
+            "dispatch ends",
+            "tap"
+        ]
     );
 
     tap();
@@ -116,9 +113,9 @@ async fn events_dispatched_by_a_method_wait_until_it_returns() {
         LOG.take(),
         [
             "tap",
-            "method starts",
+            "dispatch starts",
             "wheel caught false",
-            "method ends",
+            "dispatch ends",
             "handler ends",
             "tap"
         ]

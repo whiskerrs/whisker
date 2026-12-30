@@ -5,7 +5,6 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::spawn_local;
 use whisker::runtime::RuntimeWakeHandle;
-use whisker::runtime::module::RustModuleRuntime;
 use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime};
 use whisker_engine::LayoutOptions;
 use whisker_protocol::{
@@ -14,6 +13,7 @@ use whisker_protocol::{
 };
 use whisker_style::StyleEnvironment;
 
+use crate::elements::built_in_elements;
 use crate::input::{
     WebPointerEvent, WebPointerPhase, WebWheelEvent, dispatch_pointer, dispatch_wheel,
     pointer_kind, stable_pointer_id, wheel_scroller,
@@ -22,9 +22,7 @@ use crate::measure::text::DomMeasurementProvider;
 use crate::scene::frame_sink::DomFrameSink;
 use crate::scene::resource_service::WebResourceService;
 use crate::scene::resource_store::WebResourceStore;
-use crate::{
-    BuiltInElementModule, WebAppConfig, WebError, WebModuleDefinition, js_error, set_style,
-};
+use crate::{WebAppConfig, WebError, js_error, set_style};
 
 type ViewFrame = Box<dyn FnOnce(f64)>;
 
@@ -78,8 +76,8 @@ pub fn run_with_application_hash(
         return Err(WebError("a Web application is already mounted".into()));
     }
     let mut host = WebApplication::new(config)?;
-    host.modules
-        .with_host(|| host.runtime.mount(application))
+    host.runtime
+        .mount(application)
         .map_err(|error| WebError(format!("mount Whisker application: {error}")))?;
     install_pointer_listeners(&host.root)?;
     install_wheel_listener(&host.root)?;
@@ -150,24 +148,21 @@ fn reflect_hot_patch(
     application_hash: fn() -> u64,
 ) -> Result<(), WebError> {
     let host = mounted()?;
-    host.modules.with_host(|| {
-        let current_hash = application_hash();
-        let mut remount_root = MOUNTED_APPLICATION_HASH.get() != current_hash;
-        if !remount_root {
-            let stats = host
-                .runtime
-                .remount_changed_components()
-                .map_err(|error| WebError(error.to_string()))?;
-            remount_root = stats.remounted == 0 || stats.layout_changed > 0;
-        }
-        if remount_root {
-            host.runtime
-                .remount_root(application)
-                .map_err(|error| WebError(error.to_string()))?;
-        }
-        MOUNTED_APPLICATION_HASH.set(current_hash);
-        Ok(())
-    })?;
+    let current_hash = application_hash();
+    let mut remount_root = MOUNTED_APPLICATION_HASH.get() != current_hash;
+    if !remount_root {
+        let stats = host
+            .runtime
+            .remount_changed_components()
+            .map_err(|error| WebError(error.to_string()))?;
+        remount_root = stats.remounted == 0 || stats.layout_changed > 0;
+    }
+    if remount_root {
+        host.runtime
+            .remount_root(application)
+            .map_err(|error| WebError(error.to_string()))?;
+    }
+    MOUNTED_APPLICATION_HASH.set(current_hash);
     request_frame();
     Ok(())
 }
@@ -236,7 +231,6 @@ struct WebApplication {
     runtime: RuntimeInstance,
     resource_store: WebResourceStore,
     resources: WebResourceService,
-    modules: RustModuleRuntime,
     /// Borrowed while a frame runs, during which a DOM call can dispatch events.
     frame: RefCell<FrameState>,
 }
@@ -250,23 +244,9 @@ struct FrameState {
 }
 
 impl WebApplication {
-    fn new(mut config: WebAppConfig) -> Result<Self, WebError> {
-        let built_ins = BuiltInElementModule::definition();
-        let mut module_definitions = vec![built_ins];
-        module_definitions.extend(config.modules.iter().map(|module| module.host.clone()));
-        let module_services = module_definitions
-            .iter()
-            .map(|definition| definition.service_definition().clone());
-        let modules = RustModuleRuntime::new(module_services, request_frame)
-            .map_err(|error| WebError(format!("bind Web modules: {error}")))?;
-        let element_factories = module_definitions
-            .into_iter()
-            .flat_map(WebModuleDefinition::into_factories)
-            .collect::<Vec<_>>();
-        let elements = ElementRegistry::standard_builder()
-            .register_modules(config.modules.drain(..).map(|module| module.elements))
-            .build()
-            .map_err(|error| WebError(format!("build element registry: {error}")))?;
+    fn new(config: WebAppConfig) -> Result<Self, WebError> {
+        let element_factories = built_in_elements();
+        let elements = ElementRegistry::standard();
         let window = browser_window()?;
         let document = window
             .document()
@@ -315,7 +295,6 @@ impl WebApplication {
             runtime: RuntimeInstance::new(surface, wake),
             resource_store,
             resources,
-            modules,
             frame: RefCell::new(FrameState {
                 measurements,
                 frames,
@@ -334,22 +313,17 @@ impl WebApplication {
             return Ok(());
         }
         self.start_resource_commands();
-        self.modules
-            .dispatch_pending_events(&self.runtime)
-            .map_err(|error| WebError(format!("dispatch Web module event: {error}")))?;
         let events = self.frame.borrow().frames.take_events();
         for event in events {
-            self.modules
-                .with_host(|| {
-                    self.runtime.dispatch_input(&InputEvent {
-                        presentation_revision: None,
-                        surface: self.runtime.surface().surface(),
-                        timestamp_ms,
-                        kind: InputEventKind::Named(event.name),
-                        pointer: None,
-                        target: Some(event.target),
-                        detail: event.detail,
-                    })
+            self.runtime
+                .dispatch_input(&InputEvent {
+                    presentation_revision: None,
+                    surface: self.runtime.surface().surface(),
+                    timestamp_ms,
+                    kind: InputEventKind::Named(event.name),
+                    pointer: None,
+                    target: Some(event.target),
+                    detail: event.detail,
                 })
                 .map_err(|error| WebError(format!("dispatch Web provider event: {error}")))?;
         }
@@ -368,23 +342,18 @@ impl WebApplication {
             *environment_epoch = environment_epoch.wrapping_add(1).max(1);
         }
         let drive = self
-            .modules
-            .with_host(|| {
-                self.runtime.drive_frame(
-                    timestamp_ms,
-                    StyleEnvironment::new(viewport.0, viewport.1, viewport.2, 16.0),
-                    *environment_epoch,
-                    *viewport_epoch,
-                    measurements,
-                    frames,
-                    LayoutOptions::default(),
-                )
-            })
+            .runtime
+            .drive_frame(
+                timestamp_ms,
+                StyleEnvironment::new(viewport.0, viewport.1, viewport.2, 16.0),
+                *environment_epoch,
+                *viewport_epoch,
+                measurements,
+                frames,
+                LayoutOptions::default(),
+            )
             .map_err(|error| WebError(format!("drive Web frame: {error}")))?;
         drop(frame);
-        self.modules
-            .dispatch_pending_events(&self.runtime)
-            .map_err(|error| WebError(format!("dispatch Web module event: {error}")))?;
         self.start_resource_commands();
         if drive.needs_frame {
             request_frame();
@@ -410,8 +379,8 @@ impl WebApplication {
                     let application = mounted()?;
                     for event in events {
                         application
-                            .modules
-                            .with_host(|| application.runtime.dispatch_resource_event(&event))
+                            .runtime
+                            .dispatch_resource_event(&event)
                             .map_err(|error| {
                                 WebError(format!("dispatch Web resource event: {error}"))
                             })?;
@@ -451,21 +420,17 @@ fn install_pointer_listeners(root: &web_sys::Element) -> Result<(), WebError> {
                     changed_button: event.button(),
                 };
                 let result = mounted().and_then(|application| {
-                    application
-                        .modules
-                        .with_host(|| {
-                            let presentation = application.take_presentation_updates();
-                            dispatch_pointer(
-                                &application.runtime,
-                                InputPoint {
-                                    x: bounds.left() as f32,
-                                    y: bounds.top() as f32,
-                                },
-                                input,
-                                &presentation,
-                            )
-                        })
-                        .map(|_| ())
+                    let presentation = application.take_presentation_updates();
+                    dispatch_pointer(
+                        &application.runtime,
+                        InputPoint {
+                            x: bounds.left() as f32,
+                            y: bounds.top() as f32,
+                        },
+                        input,
+                        &presentation,
+                    )
+                    .map(|_| ())
                 });
                 if let Err(error) = result {
                     web_sys::console::error_1(&error.to_string().into());
@@ -514,7 +479,7 @@ fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
                         frame.frames.node_presenting(&element)
                     }),
                 };
-                application.modules.with_host(|| {
+                {
                     let presentation = application.take_presentation_updates();
                     dispatch_wheel(
                         &application.runtime,
@@ -525,7 +490,7 @@ fn install_wheel_listener(root: &web_sys::Element) -> Result<(), WebError> {
                         input,
                         &presentation,
                     )
-                })
+                }
             });
             match result {
                 Ok(dispatch) if dispatch.caught => event.prevent_default(),

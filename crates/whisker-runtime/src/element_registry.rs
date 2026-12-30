@@ -25,21 +25,16 @@ pub type LinkedElementProvider = fn() -> ElementProviderMetadata;
 #[doc(hidden)]
 pub static LINKED_ELEMENT_PROVIDERS: [LinkedElementProvider];
 
-/// Authoring syntax generated for one element provider.
+/// What an element is called where an app writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ElementAuthoringBinding {
     /// A standard `render!` tag implemented through the provider path.
     Builtin(ElementTag),
-    /// A generated module component resolved by its schema name.
+    /// An element found by the name in its schema.
     Named,
 }
 
-/// Generated bootstrap metadata for one UI-providing module definition.
-///
-/// Service-only modules do not emit this value and continue through the
-/// existing function, event, and observer registration path. This is an owned
-/// description rather than a public factory trait so build-generated metadata
-/// can be normalized before a target Host binds its implementation.
+/// One element that a Host can make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ElementProviderMetadata {
     /// Host-independent element contract.
@@ -48,32 +43,6 @@ pub struct ElementProviderMetadata {
     pub authoring: ElementAuthoringBinding,
     /// Host-independent declarations applied before the caller's style.
     pub base_style: SpecifiedStyle,
-}
-
-/// Generated Rust-side definition for one element-provider module.
-///
-/// A module owns its element schemas and authoring bindings as one bootstrap
-/// unit. Host packages bind target-specific factories to the resulting
-/// element names before the first frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ElementModuleDefinition {
-    /// Stable package/module identity used in bootstrap diagnostics.
-    pub module_name: String,
-    /// Visual elements exported by this module.
-    pub elements: Vec<ElementProviderMetadata>,
-}
-
-impl ElementModuleDefinition {
-    /// Creates an element-provider module definition.
-    pub fn new(
-        module_name: impl Into<String>,
-        elements: impl IntoIterator<Item = ElementProviderMetadata>,
-    ) -> Self {
-        Self {
-            module_name: module_name.into(),
-            elements: elements.into_iter().collect(),
-        }
-    }
 }
 
 impl ElementProviderMetadata {
@@ -130,7 +99,7 @@ impl ElementRegistry {
     /// Callers can append module schemas and authoring-name bindings before
     /// building the immutable surface registry.
     pub fn standard_builder() -> ElementRegistryBuilder {
-        Self::builder().register_module(crate::standard_ui::standard_ui_module_definition())
+        Self::builder().register_providers(crate::standard_ui::standard_element_providers())
     }
 
     /// Returns the standard Whisker element registry.
@@ -193,22 +162,6 @@ pub struct ElementRegistryBuilder {
 }
 
 impl ElementRegistryBuilder {
-    /// Adds every generated element exported by one module definition.
-    pub fn register_module(self, definition: ElementModuleDefinition) -> Self {
-        self.register_providers(definition.elements)
-    }
-
-    /// Adds a sequence of generated element-provider modules.
-    pub fn register_modules(
-        mut self,
-        definitions: impl IntoIterator<Item = ElementModuleDefinition>,
-    ) -> Self {
-        for definition in definitions {
-            self = self.register_module(definition);
-        }
-        self
-    }
-
     /// Adds generated metadata for one UI-providing module.
     pub fn register_provider(mut self, provider: ElementProviderMetadata) -> Self {
         let name = provider.schema.name.clone();
@@ -399,12 +352,9 @@ mod tests {
     #[test]
     fn standard_and_module_schemas_share_one_id_allocator() {
         let registry = ElementRegistry::standard_builder()
-            .register_module(ElementModuleDefinition::new(
-                "example.maps",
-                [ElementProviderMetadata::named(custom_schema(
-                    "example.maps/Map",
-                ))],
-            ))
+            .register_provider(ElementProviderMetadata::named(custom_schema(
+                "example.maps/Map",
+            )))
             .build()
             .unwrap();
 

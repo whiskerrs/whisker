@@ -230,7 +230,7 @@ class ViewBuilder {
   ViewDefinition& definition_;
 };
 
-// The Windows counterpart of the Swift and Kotlin `ModuleDefinition` DSL.
+// The functions, events, and Views that one module declares.
 class ModuleDefinition {
  public:
   using SyncFunction = std::function<Value(const Arguments&)>;

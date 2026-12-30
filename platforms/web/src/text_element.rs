@@ -1,7 +1,8 @@
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use whisker_protocol::WhiskerValue;
 
-use crate::module_api::{WebEventEmitter, WebNativeEvent, WebViewDefinition};
+use crate::elements::{WebEventEmitter, WebNativeEvent};
+use crate::view_definition::WebViewDefinition;
 
 mod ranges;
 

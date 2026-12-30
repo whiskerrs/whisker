@@ -1,9 +1,8 @@
-//! A module method that runs the GTK main loop before it returns, as a modal dialog does.
+//! A handler that runs the GTK main loop before it returns, as a modal dialog does.
 
 use std::time::{Duration, Instant};
 
 use whisker::prelude::*;
-use whisker::runtime::module::PlatformModule;
 
 use super::*;
 
@@ -41,7 +40,7 @@ fn blocking_app() -> Element {
                 log("tap");
                 taps.set(taps.get_untracked() + 1);
                 if taps.get_untracked() == 1 {
-                    PlatformModule::named("test:Dialog").invoke("run", Vec::new());
+                    run_dialog();
                 }
             },
         )
@@ -66,16 +65,9 @@ fn run_dialog() {
 }
 
 #[test]
-fn frames_and_input_wait_until_a_method_with_its_own_loop_returns() {
+fn frames_and_input_wait_until_a_handler_with_its_own_loop_returns() {
     gtk::test_synced(|| {
-        let dialog = LinuxModuleDefinition::new()
-            .name("test:Dialog")
-            .function("run", |_, _| {
-                run_dialog();
-                WhiskerValue::Null
-            });
-        let mut config = LinuxAppConfig::new("nested loop");
-        config.modules.push(dialog);
+        let config = LinuxAppConfig::new("nested loop");
         glib::timeout_add_local(Duration::from_millis(50), || {
             tap();
             if LOG.with_borrow(Vec::is_empty) {

@@ -53,10 +53,6 @@ jobs:
         if: steps.check.outputs.published != 'true'
         working-directory: platforms/android
         run: ./gradle-plugin/gradlew --no-daemon publishAllPublicationsToGhPagesRepository -PpublishUrl="file://${{ github.workspace }}/maven-out"
-      - name: Stage KSP
-        if: steps.check.outputs.published != 'true'
-        working-directory: platforms/android/ksp
-        run: ../gradle-plugin/gradlew --no-daemon publishAllPublicationsToGhPagesRepository -PpublishUrl="file://${{ github.workspace }}/maven-out"
       - uses: actions/upload-artifact@v4
         if: '!inputs.publish'
         with:

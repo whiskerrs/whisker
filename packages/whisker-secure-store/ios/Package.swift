@@ -11,8 +11,7 @@ import PackageDescription
 
 let package = Package(
     name: "whisker-secure-store",
-    // The Swift macros of the Whisker package need macOS 13 at build time.
-    platforms: [.iOS(.v13), .macOS(.v13)],
+    platforms: [.iOS(.v13)],
     products: [
         .library(name: "WhiskerSecureStore", targets: ["WhiskerSecureStore"]),
     ],

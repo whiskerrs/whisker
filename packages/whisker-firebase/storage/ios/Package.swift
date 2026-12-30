@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "whisker-firebase-storage",
-    platforms: [.iOS(.v15), .macOS(.v13)],
+    platforms: [.iOS(.v15)],
     products: [.library(name: "WhiskerFirebaseStorage", targets: ["WhiskerFirebaseStorage"])],
     dependencies: [
         .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.26"),

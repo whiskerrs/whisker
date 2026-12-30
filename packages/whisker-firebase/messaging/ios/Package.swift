@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "whisker-firebase-messaging",
-    platforms: [.iOS(.v15), .macOS(.v13)],
+    platforms: [.iOS(.v15)],
     products: [.library(name: "WhiskerFirebaseMessaging", targets: ["WhiskerFirebaseMessaging"])],
     dependencies: [
         .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.26"),

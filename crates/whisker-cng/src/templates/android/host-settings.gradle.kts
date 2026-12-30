@@ -22,11 +22,3 @@ if (localAndroidSdk.isDirectory) {
     include(":whisker-runtime")
     project(":whisker-runtime").projectDir = localAndroidSdk.resolve("runtime")
 }
-val localKsp = whiskerHostSdk.resolve("platforms/android/ksp")
-if (localKsp.isDirectory) {
-    includeBuild(localKsp) {
-        dependencySubstitution {
-            substitute(module("rs.whisker:ksp")).using(project(":ksp"))
-        }
-    }
-}

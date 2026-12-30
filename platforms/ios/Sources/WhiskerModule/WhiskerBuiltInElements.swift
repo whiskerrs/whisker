@@ -5,7 +5,7 @@ import UIKit
 import AppKit
 #endif
 
-/** Hand-written native implementations matched to Rust registrations by name. */
+/// The elements that Whisker itself makes, matched to their Rust registrations by name.
 public enum WhiskerBuiltInElements {
     public static let viewName = "whisker.ui/View"
     public static let textName = "whisker.ui/Text"
@@ -13,20 +13,20 @@ public enum WhiskerBuiltInElements {
 
     public static let moduleViewName = "whisker.ui/ModuleView"
 
-    public static func view() -> WhiskerElementFactory {
+    static func view() -> WhiskerElementFactory {
         WhiskerElementFactory(name: viewName) {
             WhiskerContainerView(frame: .zero)
         }
     }
 
     /// The scene places the View of a module instead of what this makes.
-    public static func moduleView() -> WhiskerElementFactory {
+    static func moduleView() -> WhiskerElementFactory {
         WhiskerElementFactory(name: moduleViewName, measurer: ModuleGlue.measure) {
             WhiskerPlatformView(frame: .zero)
         }
     }
 
-    public static func text() -> WhiskerElementFactory {
+    static func text() -> WhiskerElementFactory {
         WhiskerElementFactory(
             name: textName,
             textUpdater: { view, content in
@@ -146,7 +146,7 @@ public enum WhiskerBuiltInElements {
         }
     }
 
-    public static func scrollView() -> WhiskerElementFactory {
+    static func scrollView() -> WhiskerElementFactory {
         WhiskerElementFactory(
             name: scrollViewName,
             childrenHost: { view in
@@ -293,36 +293,44 @@ private func isCJK(_ scalar: UnicodeScalar) -> Bool {
         || (0xAC00...0xD7AF).contains(scalar.value)
 }
 
-/** Built-ins use exactly the same checked-in ModuleDefinition path as libraries. */
-@WhiskerModule
-public final class BuiltInElementModule: Module {
-    public override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("whisker.ui")
-            View(WhiskerBuiltInElements.view())
-            View(WhiskerBuiltInElements.moduleView())
-            View(WhiskerBuiltInElements.text()) {
-                Prop("selectable", clear: { (view: WhiskerTextLabel) in view.setSelectable(false) }) { (view: WhiskerTextLabel, value: WhiskerValue) in
+extension WhiskerBuiltInElements {
+    /// Must run once, before the first `WhiskerView` is on screen.
+    public static func install() {
+        WhiskerElementRegistry.register(view())
+        WhiskerElementRegistry.register(moduleView())
+        WhiskerElementRegistry.register(
+            text(),
+            properties: [
+                "selectable": WhiskerElementProperty(
+                    clear: { (view: WhiskerTextLabel) in view.setSelectable(false) }
+                ) { view, value in
                     view.setSelectable(value.asBool ?? false)
                 }
-                Command("setSelection") { (view: WhiskerTextLabel, value: WhiskerValue) in view.setTextSelection(value) }
-                Command("clearSelection") { (view: WhiskerTextLabel, value: WhiskerValue) in view.clearTextSelection(value) }
-                Command("textQuery") { (view: WhiskerTextLabel, value: WhiskerValue) in view.queryText(value) }
-                Events("selectionchange", "textqueryresult", "textactivate")
-            }
-            View(WhiskerBuiltInElements.scrollView()) {
-                Prop(
-                    "scroll-orientation",
-                    clear: { (view: WhiskerScrollContainerView) in
-                        view.setScrollOrientation("vertical")
-                    }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+            ],
+            events: ["selectionchange", "textqueryresult", "textactivate"],
+            commands: [
+                "setSelection": WhiskerElementCommand { (view: WhiskerTextLabel, value) in
+                    view.setTextSelection(value)
+                },
+                "clearSelection": WhiskerElementCommand { (view: WhiskerTextLabel, value) in
+                    view.clearTextSelection(value)
+                },
+                "textQuery": WhiskerElementCommand { (view: WhiskerTextLabel, value) in
+                    view.queryText(value)
+                },
+            ]
+        )
+        WhiskerElementRegistry.register(
+            scrollView(),
+            properties: [
+                "scroll-orientation": WhiskerElementProperty(
+                    clear: { (view: WhiskerScrollContainerView) in view.setScrollOrientation("vertical") }
+                ) { view, value in
                     view.setScrollOrientation(value.asString ?? "vertical")
-                }
-                Prop(
-                    "item-snap",
+                },
+                "item-snap": WhiskerElementProperty(
                     clear: { (view: WhiskerScrollContainerView) in view.clearItemSnap() }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                ) { view, value in
                     guard case .map(let snap) = value else {
                         view.clearItemSnap()
                         return
@@ -331,59 +339,50 @@ public final class BuiltInElementModule: Module {
                         factor: snap["factor"]?.asDouble ?? 0,
                         offset: snap["offset"]?.asDouble ?? 0
                     )
-                }
-                Prop(
-                    "scroll-snap-stop",
-                    clear: { (view: WhiskerScrollContainerView) in
-                        view.setScrollSnapStop("normal")
-                    }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                },
+                "scroll-snap-stop": WhiskerElementProperty(
+                    clear: { (view: WhiskerScrollContainerView) in view.setScrollSnapStop("normal") }
+                ) { view, value in
                     view.setScrollSnapStop(value.asString ?? "normal")
-                }
-                Prop(
-                    "enable-scroll",
-                    clear: { (view: WhiskerScrollContainerView) in
-                        view.isScrollEnabled = true
-                    }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                },
+                "enable-scroll": WhiskerElementProperty(
+                    clear: { (view: WhiskerScrollContainerView) in view.isScrollEnabled = true }
+                ) { view, value in
                     view.isScrollEnabled = value.asBool ?? true
-                }
-                Prop(
-                    "show-scroll-indicator",
-                    clear: { (view: WhiskerScrollContainerView) in
-                        view.setScrollIndicatorVisible(true)
-                    }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                },
+                "show-scroll-indicator": WhiskerElementProperty(
+                    clear: { (view: WhiskerScrollContainerView) in view.setScrollIndicatorVisible(true) }
+                ) { view, value in
                     view.setScrollIndicatorVisible(value.asBool ?? true)
-                }
-                Prop(
-                    "enable-refresh",
+                },
+                "enable-refresh": WhiskerElementProperty(
                     clear: { (view: WhiskerScrollContainerView) in view.setRefreshEnabled(false) }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                ) { view, value in
                     view.setRefreshEnabled(value.asBool ?? false)
-                }
-                Prop(
-                    "refreshing",
+                },
+                "refreshing": WhiskerElementProperty(
                     clear: { (view: WhiskerScrollContainerView) in view.setRefreshing(false) }
-                ) { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                ) { view, value in
                     view.setRefreshing(value.asBool ?? false)
-                }
-                Command("scrollTo") { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                },
+            ],
+            events: ["scroll", "refresh"],
+            commands: [
+                "scrollTo": WhiskerElementCommand { (view: WhiskerScrollContainerView, value) in
                     guard case .map(let arguments) = value else { return }
                     view.scrollToLogicalOffset(
                         arguments["offset"]?.asDouble ?? 0,
                         smooth: arguments["smooth"]?.asBool ?? false
                     )
-                }
-                Command("scrollBy") { (view: WhiskerScrollContainerView, value: WhiskerValue) in
+                },
+                "scrollBy": WhiskerElementCommand { (view: WhiskerScrollContainerView, value) in
                     guard case .map(let arguments) = value else { return }
                     view.scrollByLogicalOffset(
                         arguments["offset"]?.asDouble ?? 0,
                         smooth: arguments["smooth"]?.asBool ?? false
                     )
-                }
-                Events("scroll", "refresh")
-            }
-        }
+                },
+            ]
+        )
     }
 }

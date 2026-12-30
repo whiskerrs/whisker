@@ -109,7 +109,7 @@ the unified workflow through `workflow_call`.
 
 | Changed | Required stream before Rust |
 | --- | --- |
-| Android runtime/module/KSP sources or their shared build configuration | Android SDK |
+| Android runtime/module sources or their shared build configuration | Android SDK |
 | `platforms/android/gradle-plugin/**` | Gradle plugin |
 | Root `Package.swift` or `platforms/ios/**` | SwiftPM |
 | `platforms/windows/host/**` (Host library, NuGet spec, Windows App SDK pins) or `crates/whisker-driver-sys/bridge/include/**` | Windows Host |

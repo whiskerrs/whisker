@@ -7,29 +7,26 @@ import android.view.Gravity
 import android.view.View
 import rs.whisker.module.ModuleGlue
 
-/** Hand-written Android implementations matched to Rust registrations by name. */
+/** The elements that Whisker itself makes, matched to their Rust registrations by name. */
 public object WhiskerBuiltInElements {
     public const val VIEW: String = "whisker.ui/View"
     public const val TEXT: String = "whisker.ui/Text"
     public const val SCROLL_VIEW: String = "whisker.ui/ScrollView"
     public const val MODULE_VIEW: String = "whisker.ui/ModuleView"
 
-    @JvmStatic
-    public fun view(): WhiskerElementFactory = WhiskerElementFactory(
+    private fun view(): WhiskerElementFactory = WhiskerElementFactory(
         name = VIEW,
         makeView = ::WhiskerContainerView,
     )
 
     /** The scene places the View of a module instead of what this makes. */
-    @JvmStatic
-    public fun moduleView(): WhiskerElementFactory = WhiskerElementFactory(
+    private fun moduleView(): WhiskerElementFactory = WhiskerElementFactory(
         name = MODULE_VIEW,
         measurer = ModuleGlue::measure,
         makeView = ::View,
     )
 
-    @JvmStatic
-    public fun text(): WhiskerElementFactory =
+    private fun text(): WhiskerElementFactory =
         WhiskerElementFactory(
             name = TEXT,
             textUpdater = { view, content ->
@@ -89,8 +86,7 @@ public object WhiskerBuiltInElements {
             }
         }
 
-    @JvmStatic
-    public fun scrollView(): WhiskerElementFactory =
+    private fun scrollView(): WhiskerElementFactory =
         WhiskerElementFactory(
             name = SCROLL_VIEW,
             childrenHost = { view ->
@@ -102,89 +98,99 @@ public object WhiskerBuiltInElements {
         ) { context ->
             WhiskerScrollContainerView(context)
         }
-}
 
-/** Built-ins use exactly the same checked-in ModuleDefinition path as libraries. */
-@WhiskerModule
-public class BuiltInElementModule : Module() {
-    override fun definition(): ModuleDefinition = ModuleDefinition {
-        Name("whisker.ui")
-        View(WhiskerBuiltInElements.view())
-        View(WhiskerBuiltInElements.moduleView())
-        View(WhiskerBuiltInElements.text()) {
-            Prop("selectable", clear = { view: WhiskerTextView -> view.setTextIsSelectable(false) }) { view: WhiskerTextView, value ->
-                view.setTextIsSelectable(value.asBool() ?: false)
-            }
-            Command("setSelection") { view: WhiskerTextView, value -> view.setWhiskerSelection(value) }
-            Command("clearSelection") { view: WhiskerTextView, value -> view.clearWhiskerSelection(value) }
-            Command("textQuery") { view: WhiskerTextView, value -> view.queryWhiskerText(value) }
-            Events("selectionchange", "textqueryresult", "textactivate")
-        }
-        View(WhiskerBuiltInElements.scrollView()) {
-            Prop(
-                "scroll-orientation",
-                clear = { view: WhiskerScrollContainerView -> view.setScrollOrientation("vertical") },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setScrollOrientation(value.asString() ?: "vertical")
-            }
-            Prop(
-                "item-snap",
-                clear = WhiskerScrollContainerView::clearItemSnap,
-            ) { view: WhiskerScrollContainerView, value ->
-                val snap = (value as? WhiskerValue.Map)?.value.orEmpty()
-                view.setItemSnap(
-                    snap["factor"]?.asDouble() ?: 0.0,
-                    snap["offset"]?.asDouble() ?: 0.0,
-                )
-            }
-            Prop(
-                "scroll-snap-stop",
-                clear = { view: WhiskerScrollContainerView -> view.setScrollSnapStop("normal") },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setScrollSnapStop(value.asString() ?: "normal")
-            }
-            Prop(
-                "enable-scroll",
-                clear = { view: WhiskerScrollContainerView -> view.setUserScrollEnabled(true) },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setUserScrollEnabled(value.asBool() ?: true)
-            }
-            Prop(
-                "show-scroll-indicator",
-                clear = { view: WhiskerScrollContainerView -> view.setScrollIndicatorVisible(true) },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setScrollIndicatorVisible(value.asBool() ?: true)
-            }
-            Prop(
-                "enable-refresh",
-                clear = { view: WhiskerScrollContainerView -> view.setRefreshEnabled(false) },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setRefreshEnabled(value.asBool() ?: false)
-            }
-            Prop(
-                "refreshing",
-                clear = { view: WhiskerScrollContainerView -> view.setRefreshing(false) },
-            ) { view: WhiskerScrollContainerView, value ->
-                view.setRefreshing(value.asBool() ?: false)
-            }
-            Command("scrollTo") { view: WhiskerScrollContainerView, value ->
-                val arguments = (value as? WhiskerValue.Map)?.value.orEmpty()
-                view.scrollToLogicalOffset(
-                    arguments["offset"]?.asDouble() ?: 0.0,
-                    arguments["smooth"]?.asBool() ?: false,
-                    arguments["preserveMomentum"]?.asBool() ?: false,
-                )
-            }
-            Command("scrollBy") { view: WhiskerScrollContainerView, value ->
-                val arguments = (value as? WhiskerValue.Map)?.value.orEmpty()
-                view.scrollByLogicalOffset(
-                    arguments["offset"]?.asDouble() ?: 0.0,
-                    arguments["smooth"]?.asBool() ?: false,
-                )
-            }
-            Events("scroll", "refresh")
-        }
+    /** Must run once, before the first `WhiskerView` is on screen. */
+    @JvmStatic
+    public fun install() {
+        WhiskerElementRegistry.register(view())
+        WhiskerElementRegistry.register(moduleView())
+        WhiskerElementRegistry.register(
+            text(),
+            properties = mapOf(
+                "selectable" to property(
+                    clear = { view: WhiskerTextView -> view.setTextIsSelectable(false) },
+                ) { view, value ->
+                    view.setTextIsSelectable(value.asBool() ?: false)
+                },
+            ),
+            events = setOf("selectionchange", "textqueryresult", "textactivate"),
+            commands = mapOf(
+                "setSelection" to command(WhiskerTextView::setWhiskerSelection),
+                "clearSelection" to command(WhiskerTextView::clearWhiskerSelection),
+                "textQuery" to command(WhiskerTextView::queryWhiskerText),
+            ),
+        )
+        WhiskerElementRegistry.register(
+            scrollView(),
+            properties = mapOf(
+                "scroll-orientation" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setScrollOrientation("vertical") },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setScrollOrientation(value.asString() ?: "vertical")
+                },
+                "item-snap" to property(
+                    clear = WhiskerScrollContainerView::clearItemSnap,
+                ) { view: WhiskerScrollContainerView, value ->
+                    val snap = (value as? WhiskerValue.Map)?.value.orEmpty()
+                    view.setItemSnap(
+                        snap["factor"]?.asDouble() ?: 0.0,
+                        snap["offset"]?.asDouble() ?: 0.0,
+                    )
+                },
+                "scroll-snap-stop" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setScrollSnapStop("normal") },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setScrollSnapStop(value.asString() ?: "normal")
+                },
+                "enable-scroll" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setUserScrollEnabled(true) },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setUserScrollEnabled(value.asBool() ?: true)
+                },
+                "show-scroll-indicator" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setScrollIndicatorVisible(true) },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setScrollIndicatorVisible(value.asBool() ?: true)
+                },
+                "enable-refresh" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setRefreshEnabled(false) },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setRefreshEnabled(value.asBool() ?: false)
+                },
+                "refreshing" to property(
+                    clear = { view: WhiskerScrollContainerView -> view.setRefreshing(false) },
+                ) { view: WhiskerScrollContainerView, value ->
+                    view.setRefreshing(value.asBool() ?: false)
+                },
+            ),
+            events = setOf("scroll", "refresh"),
+            commands = mapOf(
+                "scrollTo" to command { view: WhiskerScrollContainerView, value ->
+                    val arguments = (value as? WhiskerValue.Map)?.value.orEmpty()
+                    view.scrollToLogicalOffset(
+                        arguments["offset"]?.asDouble() ?: 0.0,
+                        arguments["smooth"]?.asBool() ?: false,
+                        arguments["preserveMomentum"]?.asBool() ?: false,
+                    )
+                },
+                "scrollBy" to command { view: WhiskerScrollContainerView, value ->
+                    val arguments = (value as? WhiskerValue.Map)?.value.orEmpty()
+                    view.scrollByLogicalOffset(
+                        arguments["offset"]?.asDouble() ?: 0.0,
+                        arguments["smooth"]?.asBool() ?: false,
+                    )
+                },
+            ),
+        )
     }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <V : View> property(clear: (V) -> Unit, set: (V, WhiskerValue) -> Unit) =
+        WhiskerElementProperty({ clear(it as V) }, { view, value -> set(view as V, value) })
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <V : View> command(run: (V, WhiskerValue) -> Unit): WhiskerElementCommand =
+        { view, value -> run(view as V, value) }
 }
 
 /** Resolves Whisker's ordered CSS font-family fallback list for Android text Hosts. */

@@ -1,24 +1,6 @@
 package rs.whisker.runtime
 
-/**
- * WhiskerValue — Kotlin mirror of the Rust `whisker::platform_module::
- * WhiskerValue` tagged union. Used by `Module`-subclass methods as
- * the universal arg/return type.
- *
- * The platform_module bridge exchanges typed Whisker values directly,
- * so author code pattern-matches on sealed-class subtypes
- * (`when (arg) { is WhiskerValue.Str -> ... }`) instead of `as?`
- * casts against `String` / `Long` / etc. — fewer silent `null`
- * results, and exhaustive `when` coverage.
- *
- * The C bridge (whisker_bridge_android.cc) constructs these
- * instances via JNI reflection on every `invoke_module` call, and
- * walks the returned subtype to build a `WhiskerValueRaw` for the
- * Rust side.
- *
- * Variants are `data class`es so equality + hashCode are structurally
- * defined.
- */
+/** A value that Whisker's own elements exchange with Rust. A module declares typed methods instead. */
 public sealed class WhiskerValue {
     public object Null : WhiskerValue() {
         override fun toString(): String = "Null"
@@ -43,9 +25,7 @@ public sealed class WhiskerValue {
     public data class Map(val value: kotlin.collections.Map<String, WhiskerValue>) : WhiskerValue()
     public data class Err(val message: String) : WhiskerValue()
 
-    // Typed reads for module authors destructuring raw `WhiskerValue`
-    // args (`args[0].asDouble()`, `value.asString()`). Numeric reads
-    // coerce between Int/Float; mismatches return null.
+    // Numeric reads coerce between Int and Float. Other mismatches return null.
 
     public fun asString(): String? = (this as? Str)?.value
     public fun asBool(): Boolean? = (this as? Bool)?.value

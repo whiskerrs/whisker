@@ -148,14 +148,14 @@ fn returns_empty_when_no_dep_declares_plugins() {
         ("plugin-multi", "../plugin-multi"),
     ]);
     fx.add_plugin("plugin-a", "plugin-a", "");
-    // A sibling `[package.metadata.whisker.ios]` block belongs to
+    // A `[package.metadata.whisker.module]` table belongs to
     // module discovery and must not register as a plugin.
     fx.add_plugin(
         "plugin-multi",
         "plugin-multi",
         r#"
-            [package.metadata.whisker.ios]
-            swift_sources = []
+            [package.metadata.whisker.module.platforms]
+            ios = { kind = "common" }
         "#,
     );
 

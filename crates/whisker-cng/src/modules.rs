@@ -3,7 +3,7 @@
 //! A dependency becomes a Whisker module by declaring its supported
 //! platforms under `[package.metadata.whisker.module.platforms]`.
 //! Each platform is either implemented entirely by the common Rust
-//! crate (`kind = "common"`) or points at one explicit Host manifest.
+//! crate (`kind = "common"`) or names where its Host code is.
 //! CNG resolves those declarations from Cargo's dependency graph and
 //! feeds each Host contribution to the corresponding build system.
 //!
@@ -16,10 +16,11 @@
 //!
 //! ```toml
 //! [package.metadata.whisker.module.platforms]
-//! android = { manifest = "build.gradle.kts" }
-//! ios = { manifest = "Package.swift" }
-//! web = { manifest = "web/Cargo.toml" }
-//! linux = { kind = "common" }
+//! android = { manifest = "android/build.gradle.kts", package = "com.example.player" }
+//! ios = { manifest = "apple/Package.swift" }
+//! web = { manifest = "web/package.json" }
+//! linux = { module = "linux" }
+//! windows = { sources = "windows" }
 //! ```
 //!
 //! All paths are resolved relative to the directory containing the
@@ -36,10 +37,10 @@ use sha2::{Digest, Sha256};
 
 mod platforms;
 
-use platforms::{ManifestRaw, resolve_legacy_platforms, resolve_platforms};
+use platforms::{ManifestRaw, resolve_platforms};
 pub use platforms::{
     ModulePlatform, NativeManifestKind, ResolvedModulePlatforms, ResolvedNativeManifest,
-    ResolvedPlatformImplementation, ResolvedRustHostSource, ResolvedRustModuleContribution,
+    ResolvedPlatformImplementation,
 };
 
 /// A single discovered module after its metadata has been resolved
@@ -50,20 +51,9 @@ pub use platforms::{
 pub struct ResolvedModule {
     pub package: String,
     pub manifest_dir: PathBuf,
-    /// Absolute, existence-checked paths to `.swift` sources.
-    /// Empty when the module declares no Swift contributions.
-    pub ios_swift_sources: Vec<PathBuf>,
-    /// Absolute, existence-checked paths to Kotlin / Java sources
-    /// for the Android build. Empty when the module declares no
-    /// Android Kotlin contributions.
-    pub android_kotlin_sources: Vec<PathBuf>,
-    /// Absolute, existence-checked paths to JNI C / C++ sources
-    /// for the Android build. Empty by default — most native_element
-    /// modules use Kotlin, not JNI.
-    pub android_jni_sources: Vec<PathBuf>,
     /// Explicit support and implementation selected for each Host.
     pub platforms: ResolvedModulePlatforms,
-    /// Git source of the package; its Rust Hosts come from the same repository.
+    /// Git source of the package.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<crate::GitSource>,
     /// Version of a package resolved from a registry, which is required by version rather than by its cache path.
@@ -84,11 +74,22 @@ impl ResolvedModule {
             .with_context(|| format!("read the module contract of `{}`", self.package))
     }
 
-    pub fn rust_host(&self, platform: ModulePlatform) -> Option<&ResolvedRustModuleContribution> {
-        match self.implementation(platform)? {
-            ResolvedPlatformImplementation::RustHost(host) => Some(host),
-            _ => None,
-        }
+    /// The contract behind the Kotlin or Swift classes for `platform`. `None` without such classes.
+    pub(crate) fn native_contract(
+        &self,
+        platform: ModulePlatform,
+    ) -> Result<Option<(&ResolvedNativeManifest, crate::contract::Contract)>> {
+        let Some(manifest) = self.native_manifest(platform) else {
+            return Ok(None);
+        };
+        let contract = self.contract()?.with_context(|| {
+            format!(
+                "module `{}` has Host code at {}, but its crate declares no `#[whisker::module]` or `#[whisker::view]`",
+                self.package,
+                manifest.path.display()
+            )
+        })?;
+        Ok(Some((manifest, contract)))
     }
 
     /// Cargo feature behind which the module crate has its implementation for `platform`.
@@ -228,9 +229,6 @@ pub(crate) fn discover_from_metadata(
                     pkg.manifest_path,
                 )
             })?;
-        // `module` is the current opt-in. During the package-by-package
-        // migration, an old platform field or a conventional native manifest
-        // also identifies a legacy module. `plugins` alone never does.
         let Some(whisker_meta) = pkg.metadata.get("whisker") else {
             continue;
         };
@@ -238,92 +236,25 @@ pub(crate) fn discover_from_metadata(
             serde_json::from_value(whisker_meta.clone()).with_context(|| {
                 format!("parse [package.metadata.whisker] in {}", pkg.manifest_path,)
             })?;
-        let package_version = pkg.version.to_string();
-        let has_legacy_fields =
-            manifest.ios.is_some() || manifest.android.is_some() || manifest.web.is_some();
-        let has_conventional_native_manifest = manifest_dir.join("build.gradle.kts").is_file()
-            || manifest_dir.join("Package.swift").is_file();
-        if manifest.module.is_none() && !has_legacy_fields && !has_conventional_native_manifest {
+        let Some(module) = &manifest.module else {
             continue;
-        }
-        if manifest.module.is_some() && has_legacy_fields {
-            return Err(anyhow!(
-                "module `{}` mixes [package.metadata.whisker.module.platforms] with legacy metadata.whisker platform tables",
-                pkg.name,
-            ));
-        }
+        };
 
         let registry_source = pkg
             .source
             .as_ref()
             .is_some_and(|source| source.repr.starts_with("registry+"));
-        let platforms = if let Some(module) = manifest.module.as_ref() {
-            resolve_platforms(
-                &pkg.name,
-                &package_version,
-                registry_source,
-                &manifest_dir,
-                &module.platforms,
-            )?
-        } else {
-            resolve_legacy_platforms(&pkg.name, &package_version, &manifest_dir, &manifest)?
-        };
+        let platforms = resolve_platforms(&pkg.name, &manifest_dir, &module.platforms)?;
         ensure_macro_reads(&pkg.name, pkg.manifest_path.as_std_path(), &platforms)?;
-        let mut ios_swift: Vec<PathBuf> = Vec::new();
-        if let Some(ios) = manifest.ios {
-            for raw_path in ios.swift_sources {
-                let resolved_path = manifest_dir.join(&raw_path);
-                let canonical = resolved_path.canonicalize().with_context(|| {
-                    format!(
-                        "module `{}` declares metadata.whisker.ios.swift_sources = \
-                         [..., {raw_path:?}] but {} does not exist",
-                        pkg.name,
-                        resolved_path.display(),
-                    )
-                })?;
-                ios_swift.push(crate::without_verbatim_prefix(&canonical));
-            }
-        }
-        let mut android_kotlin: Vec<PathBuf> = Vec::new();
-        let mut android_jni: Vec<PathBuf> = Vec::new();
-        if let Some(android) = manifest.android {
-            for raw_path in android.kotlin_sources {
-                let resolved_path = manifest_dir.join(&raw_path);
-                let canonical = resolved_path.canonicalize().with_context(|| {
-                    format!(
-                        "module `{}` declares metadata.whisker.android.kotlin_sources = \
-                         [..., {raw_path:?}] but {} does not exist",
-                        pkg.name,
-                        resolved_path.display(),
-                    )
-                })?;
-                android_kotlin.push(crate::without_verbatim_prefix(&canonical));
-            }
-            for raw_path in android.jni_sources {
-                let resolved_path = manifest_dir.join(&raw_path);
-                let canonical = resolved_path.canonicalize().with_context(|| {
-                    format!(
-                        "module `{}` declares metadata.whisker.android.jni_sources = \
-                         [..., {raw_path:?}] but {} does not exist",
-                        pkg.name,
-                        resolved_path.display(),
-                    )
-                })?;
-                android_jni.push(crate::without_verbatim_prefix(&canonical));
-            }
-        }
         resolved.push(ResolvedModule {
             package: pkg.name.clone(),
             manifest_dir,
-            ios_swift_sources: ios_swift,
-            android_kotlin_sources: android_kotlin,
-            android_jni_sources: android_jni,
             platforms,
             git: pkg
                 .source
                 .as_ref()
                 .and_then(|source| crate::GitSource::parse(&source.repr)),
-            registry_version: registry_source.then_some(package_version),
+            registry_version: registry_source.then(|| pkg.version.to_string()),
             lib_source: pkg
                 .targets
                 .iter()
@@ -388,38 +319,12 @@ fn ensure_macro_reads(
     Ok(())
 }
 
-/// Flatten every discovered module's Android Kotlin sources into a
-/// colon-separated string. The Android orchestration uses these
-/// paths to extend Gradle's main source set.
-pub fn android_kotlin_sources_env_value(modules: &[ResolvedModule]) -> String {
-    let mut paths: Vec<String> = Vec::new();
-    for m in modules {
-        for p in &m.android_kotlin_sources {
-            paths.push(p.to_string_lossy().into_owned());
-        }
-    }
-    paths.join(":")
-}
-
-/// Same shape, JNI sources. Currently only consumed by the Android
-/// orchestration when a module needs C/C++ code on Android (rare;
-/// most modules stick to Kotlin).
-pub fn android_jni_sources_env_value(modules: &[ResolvedModule]) -> String {
-    let mut paths: Vec<String> = Vec::new();
-    for m in modules {
-        for p in &m.android_jni_sources {
-            paths.push(p.to_string_lossy().into_owned());
-        }
-    }
-    paths.join(":")
-}
-
 // ----- JSON report for build-system plugins ---------------------------------
 //
-// The Kotlin Settings Plugin / Swift Build Tool Plugin can't link
-// against this crate, so they read module discovery as stdout JSON
-// from `whisker modules`. The shape below is that wire schema:
-// additive changes only, a rename needs a version bump.
+// The Gradle settings plugin can't link against this crate, so it
+// reads module discovery as stdout JSON from `whisker modules`. The
+// shape below is that wire schema: never rename a field, and remove one
+// only when the released plugins treat it as optional.
 
 /// Per-Whisker-module JSON record returned by
 /// [`build_modules_report`]. Per-platform fields are `Option` so
@@ -445,25 +350,16 @@ pub struct AndroidModuleReport {
     /// `settings.project(":<crate>").projectDir = file(this)`.
     /// This is the directory containing the declared `build.gradle.kts`.
     pub subproject_dir: PathBuf,
-    /// `<PascalCase(crate_name)>Behaviors` — the KSP-emitted object
-    /// name. Lives in package `rs.whisker.runtime.generated`, same as
-    /// the aggregator, so the aggregator references it without an
-    /// import.
+    /// Name of the generated object that registers the classes of the module.
+    /// Lives in package `rs.whisker.runtime.generated`, same as the
+    /// aggregator, so the aggregator references it without an import.
     pub behaviors_class: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IosModuleReport {
-    /// SwiftPM module / framework name. `Some` whenever the module
-    /// ships an `ios/Package.swift`; `None` for legacy-shape modules
-    /// whose Swift sources are declared via
-    /// `[package.metadata.whisker.ios] swift_sources` instead.
-    pub swift_module: Option<String>,
-    /// `.swift` source paths declared via the legacy
-    /// `[package.metadata.whisker.ios] swift_sources = [...]`. Empty
-    /// for the common Expo-style case (Swift lives in
-    /// `ios/Package.swift`).
-    pub swift_sources: Vec<PathBuf>,
+    /// SwiftPM module / framework name.
+    pub swift_module: String,
 }
 
 /// Top-level JSON payload — what `whisker modules` writes to
@@ -543,8 +439,7 @@ pub fn write_gradle_report(workspace_root: &Path, report: &ModulesReport) -> Res
 /// classification.
 ///
 /// Platform availability comes from the resolved module declaration, never
-/// from directory guessing. Legacy source lists remain reportable during the
-/// package migration.
+/// from directory guessing.
 pub fn build_modules_report(workspace_root: &Path, user_package: &str) -> Result<ModulesReport> {
     let selection = crate::CargoSelection::load(
         workspace_root,
@@ -594,21 +489,12 @@ pub(crate) fn build_modules_report_from_resolved(
                         .to_path_buf(),
                     behaviors_class: crate_to_behaviors_class(&m.package),
                 });
-            let swift_manifest = m
+            let ios = m
                 .native_manifest(ModulePlatform::Ios)
-                .filter(|manifest| manifest.kind == NativeManifestKind::SwiftPm);
-            let ios = if swift_manifest.is_some() || !m.ios_swift_sources.is_empty() {
-                Some(IosModuleReport {
-                    swift_module: if swift_manifest.is_some() {
-                        Some(crate_to_swift_module(&m.package))
-                    } else {
-                        None
-                    },
-                    swift_sources: m.ios_swift_sources,
-                })
-            } else {
-                None
-            };
+                .filter(|manifest| manifest.kind == NativeManifestKind::SwiftPm)
+                .map(|_| IosModuleReport {
+                    swift_module: crate_to_swift_module(&m.package),
+                });
             ModulesReportModule {
                 crate_name: m.package,
                 manifest_dir: m.manifest_dir,
@@ -725,53 +611,33 @@ mod tests {
     }
 
     #[test]
-    fn discovers_declared_rust_host_manifests() {
+    fn discovers_the_implementation_of_each_platform() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
             .unwrap()
             .join("tests/cng-module-fixture/Cargo.toml");
         let modules = discover(&workspace, "cng-module-fixture").unwrap();
-        let widget = modules
-            .iter()
-            .find(|module| module.package == "cng-test-widget")
-            .unwrap();
-        let linux = widget.rust_host(ModulePlatform::Linux).unwrap();
-        assert_eq!(linux.package, "cng-test-widget-linux");
+        let platforms = |package: &str| {
+            let module = modules.iter().find(|module| module.package == package);
+            &module.unwrap().platforms
+        };
+        let widget = platforms("cng-test-widget");
         assert!(matches!(
-            &linux.source,
-            ResolvedRustHostSource::Path(path) if path.ends_with("widget/linux")
+            &widget.web,
+            Some(ResolvedPlatformImplementation::TypeScript(folder)) if folder.ends_with("widget/web")
         ));
-        let web = widget.rust_host(ModulePlatform::Web).unwrap();
-        assert_eq!(web.package, "cng-test-widget-web");
         assert!(matches!(
-            &web.source,
-            ResolvedRustHostSource::Path(path) if path.ends_with("widget/web")
+            &widget.linux,
+            Some(ResolvedPlatformImplementation::RustModule { module, feature: Some(feature) })
+                if module == "linux" && feature == "gtk"
         ));
-    }
-
-    #[test]
-    fn discovers_service_with_a_web_host_and_common_linux_support() {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .unwrap()
-            .join("tests/cng-module-fixture/Cargo.toml");
-        let modules = discover(&workspace, "cng-module-fixture").unwrap();
-        let service = modules
-            .iter()
-            .find(|module| module.package == "cng-test-service")
-            .unwrap();
-        assert!(matches!(
-            service.platforms.linux,
-            Some(platforms::ResolvedPlatformImplementation::Common)
-        ));
-        assert!(service.rust_host(ModulePlatform::Linux).is_none());
-        let web = service.rust_host(ModulePlatform::Web).unwrap();
-        assert_eq!(web.package, "cng-test-service-web");
-        assert!(matches!(
-            &web.source,
-            ResolvedRustHostSource::Path(path) if path.ends_with("service/web")
-        ));
+        let service = platforms("cng-test-service");
+        for platform in [&service.ios, &service.web, &service.linux] {
+            assert!(matches!(
+                platform,
+                Some(ResolvedPlatformImplementation::Common)
+            ));
+        }
     }
 }

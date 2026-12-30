@@ -5,7 +5,11 @@ edition = "2024"
 publish = false
 
 [package.metadata.whisker.module.platforms]
-ios = { manifest = "Package.swift" }
-macos = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
-linux = { manifest = "linux/Cargo.toml" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+linux = { module = "linux", feature = "gtk" }
+
+[features]
+contract = []
+gtk = []

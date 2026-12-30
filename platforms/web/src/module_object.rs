@@ -9,9 +9,9 @@ use whisker::__module::{
 };
 use whisker::NativeSurface;
 use whisker::runtime::value::WhiskerValue;
-use whisker_engine::whisker_protocol::AvailableSpace;
+use whisker_protocol::{AvailableSpace, MeasuredSize, ModuleMeasureRequest};
 
-use crate::{WhiskerMeasureRequest, WhiskerMeasuredSize, request_view_frame};
+use crate::request_view_frame;
 
 #[wasm_bindgen]
 extern "C" {
@@ -177,7 +177,7 @@ fn with_modules<R>(run: impl FnOnce(&Modules) -> R) -> Option<R> {
 struct JsClass(i32);
 
 /// The size of a View that may not exist yet.
-pub(crate) fn measure(request: &WhiskerMeasureRequest) -> Option<WhiskerMeasuredSize> {
+pub(crate) fn measure(request: &ModuleMeasureRequest) -> Option<MeasuredSize> {
     let WhiskerValue::Bytes(bytes) = &request.payload else {
         return None;
     };
@@ -189,10 +189,7 @@ pub(crate) fn measure(request: &WhiskerMeasureRequest) -> Option<WhiskerMeasured
     let max_width = request.known_dimensions[0].or(available);
     let max_width = max_width.map_or(f64::NAN, f64::from);
     let size = or_stop(|modules| modules.measure_view(bytes.as_ptr(), max_width));
-    Some(WhiskerMeasuredSize::new(
-        size.width() as f32,
-        size.height() as f32,
-    ))
+    Some(MeasuredSize::new(size.width() as f32, size.height() as f32))
 }
 
 /// The object of one View on screen. Dropping it closes the object.

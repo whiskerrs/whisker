@@ -6,27 +6,14 @@
 
 #![warn(missing_docs)]
 
-/// Browser bindings used by Rust-authored Web Host contributions.
-pub use wasm_bindgen;
-/// DOM bindings used by Rust-authored Web Host contributions.
-pub use web_sys;
-/// Shared value used by Web module properties, functions, and events.
-pub use whisker_value::WhiskerValue;
-/// Available-space constraint exposed to Web module measurers.
-pub type WhiskerAvailableSpace = whisker_protocol::AvailableSpace;
-/// Intrinsic measurement request exposed to Web module authors.
-pub type WhiskerMeasureRequest = whisker_protocol::ModuleMeasureRequest;
-/// Logical size returned by a Web module measurer.
-pub type WhiskerMeasuredSize = whisker_protocol::MeasuredSize;
-/// Resolved inherited text style delivered to Web module content.
-pub type WhiskerTextStyle = whisker_protocol::TextStyleSnapshot;
+use whisker_value::WhiskerValue;
 
 mod application;
 mod capabilities;
 mod dom;
+mod elements;
 mod input;
 mod measure;
-mod module_api;
 mod module_object;
 mod paint;
 mod scene;
@@ -39,8 +26,6 @@ pub use application::{
 };
 pub use dom::WebError;
 pub(crate) use dom::{js_error, px, set_style};
-pub(crate) use module_api::WebElementFactoryKind;
-pub use module_api::*;
 pub use scene::resource_service::{WebResourceService, WebResourceState};
 pub use scene::resource_store::WebResourceStore;
 
@@ -49,3 +34,23 @@ pub use scene::resource_store::WebResourceStore;
 mod host_conformance_tests;
 
 mod text_element;
+mod view_definition;
+
+/// Configuration for one browser surface.
+#[derive(Clone, Debug)]
+pub struct WebAppConfig {
+    /// Document title.
+    pub title: String,
+    /// DOM element id used as the surface root.
+    pub root_id: String,
+}
+
+impl WebAppConfig {
+    /// Creates a browser configuration rooted at `#whisker-root`.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            root_id: "whisker-root".to_string(),
+        }
+    }
+}

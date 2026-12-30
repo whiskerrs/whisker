@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Remote SwiftPM source for the `Whisker` package — provides the native
-/// module authoring API and `WhiskerModuleCodegenPlugin`. The generated aggregator `Package.swift`
+/// module authoring API. The generated aggregator `Package.swift`
 /// and every module manifest reference this single identity (`whisker`,
 /// the lowercased last URL path component) so the SwiftPM build graph has
 /// one `WhiskerRuntime`. This is what lets iOS apps build outside the
@@ -550,21 +550,13 @@ pub fn run_xcodebuild_app(args: &XcodebuildArgs<'_>) -> Result<PathBuf> {
         .args(["-destination", &destination])
         .arg("-derivedDataPath")
         .arg(args.derived_data)
-        // The WhiskerModuleCodegenPlugin is a SwiftPM build-tool plugin;
-        // Xcode gates plugins behind an interactive trust prompt that a
-        // headless build can't answer, so skip validation (the plugin
-        // ships from Whisker's own `whisker` SPM package).
+        // The Swift package of a module can bring plugins and macros, and
+        // Xcode asks whether to trust each, which a headless build can't answer.
         .arg("-skipPackagePluginValidation")
-        // `@WhiskerModule` is implemented by a Swift compiler macro.
-        // Xcode has a separate trust gate for compiler macros, so the
-        // package-plugin flag above is not sufficient on a clean host.
         .arg("-skipMacroValidation")
         .args(["-quiet", "build"]);
     if let Some(p) = args.whisker_runtime_path {
         cmd.env("WHISKER_IOS_RUNTIME", p);
-    }
-    if let Some(p) = args.whisker_ios_macros_path {
-        cmd.env("WHISKER_IOS_MACROS", p);
     }
     crate::ui::mark_nested(&mut cmd);
     let status = xc_step

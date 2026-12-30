@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "whisker-firebase-auth",
-    platforms: [.iOS(.v15), .macOS(.v13)],
+    platforms: [.iOS(.v15)],
     products: [.library(name: "WhiskerFirebaseAuth", targets: ["WhiskerFirebaseAuth"])],
     dependencies: [
         .package(url: "https://github.com/whiskerrs/whisker.git", exact: "0.1.26"),
