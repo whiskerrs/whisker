@@ -31,9 +31,8 @@ Whisker itself**.
 - [`module-api-design.md`](module-api-design.md) — how to choose the
   user-facing surface shape for a new `whisker-*` module crate. Read
   before writing a new module.
-- [`module-contract.md`](module-contract.md) — the agreed design for the
-  next module API: objects, methods, handlers, and Views shared by every
-  Host. Implemented in part.
+- [`module-contract.md`](module-contract.md) — how a module connects Rust to
+  each platform: objects, methods, handlers, and Views. Implemented in part.
 - [`router-design.md`](router-design.md) — the router model: the static
   `RouteTree` (`routes!`) and the dynamic `NavState`, URL derivation,
   relative resolution, and the `navigate`/`back`/`replace`/`popTo`/`reset`

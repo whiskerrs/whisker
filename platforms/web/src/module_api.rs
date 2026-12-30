@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use whisker::ElementModuleDefinition;
 use whisker::runtime::module::{ModuleEventEmitter, ModulePromise, RustModuleDefinition};
-use whisker::{ElementModuleDefinition, WhiskerModule};
 use whisker_protocol::{CommandId, ElementRegistration, PropertyId};
 
 use crate::{WebError, WhiskerMeasureRequest, WhiskerMeasuredSize, WhiskerTextStyle, WhiskerValue};
@@ -290,11 +290,8 @@ pub trait WebNativeElement: fmt::Debug + 'static {
 /// Built-in element implementations contributed by the Web platform.
 pub struct BuiltInElementModule;
 
-#[WhiskerModule]
-impl WhiskerModule for BuiltInElementModule {
-    type Definition = WebModuleDefinition;
-
-    fn definition() -> Self::Definition {
+impl BuiltInElementModule {
+    pub(crate) fn definition() -> WebModuleDefinition {
         fn div(
             document: &web_sys::Document,
             _events: WebEventEmitter,

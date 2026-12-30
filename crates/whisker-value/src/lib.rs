@@ -206,11 +206,6 @@ impl WhiskerValue {
     }
 }
 
-// Deserialize impl: lets a typed event struct hold an arbitrary
-// sub-tree (a `data-*` dataset, a custom event's `detail`) as a
-// `WhiskerValue` field without leaking `serde_json::Value` into the
-// public event API. Mirrors `serde_json::Value`'s own visitor — each
-// serde scalar / seq / map maps to the matching variant.
 impl<'de> Deserialize<'de> for WhiskerValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -283,25 +278,6 @@ impl<'de> Deserialize<'de> for WhiskerValue {
         deserializer.deserialize_any(WhiskerValueVisitor)
     }
 }
-
-/// Failure surface for module function calls.
-///
-/// Wraps the UTF-8 description the bridge returned via
-/// [`WhiskerValue::Error`] (unknown module / missing method /
-/// platform-side exception), plus type-mismatch messages a proxy
-/// synthesises when the bridge returned an unexpected variant for
-/// the declared return type. Implements [`std::error::Error`] so
-/// callers can `?`-propagate through `Result` chains.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WhiskerModuleError(pub String);
-
-impl std::fmt::Display for WhiskerModuleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for WhiskerModuleError {}
 
 impl From<()> for WhiskerValue {
     fn from(_: ()) -> Self {
@@ -451,6 +427,39 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn try_from_whisker_value_f64_rejects_string() {
+        let bad_payload = WhiskerValue::String("not-a-number".into());
+        let result: Result<f64, _> = f64::try_from(bad_payload);
+        let msg = result.expect_err("String can't convert to f64");
+        assert!(
+            msg.contains("expected Float"),
+            "TryFrom<WhiskerValue> for f64 should reject String: {msg}"
+        );
+    }
+
+    #[test]
+    fn try_from_whisker_value_primitives_roundtrip() {
+        assert_eq!(<()>::try_from(WhiskerValue::Null), Ok(()));
+        assert_eq!(bool::try_from(WhiskerValue::Bool(true)), Ok(true));
+        assert_eq!(i64::try_from(WhiskerValue::Int(42)), Ok(42));
+        assert_eq!(i32::try_from(WhiskerValue::Int(42)), Ok(42));
+        assert!(i32::try_from(WhiskerValue::Int(i64::MAX)).is_err());
+        assert_eq!(f64::try_from(WhiskerValue::Float(2.5)), Ok(2.5));
+        assert_eq!(f64::try_from(WhiskerValue::Int(3)), Ok(3.0));
+        assert_eq!(
+            String::try_from(WhiskerValue::String("hi".into())),
+            Ok("hi".to_string())
+        );
+        assert_eq!(
+            Vec::<u8>::try_from(WhiskerValue::Bytes(vec![1, 2, 3])),
+            Ok(vec![1, 2, 3])
+        );
+
+        let err = bool::try_from(WhiskerValue::Int(1)).unwrap_err();
+        assert!(err.contains("expected Bool"), "got {err:?}");
+    }
 
     #[derive(Debug, PartialEq, Deserialize)]
     enum Shape {

@@ -24,11 +24,10 @@ use std::rc::Rc;
 
 use super::handle::Element;
 use crate::element::ElementTag;
-use crate::event::Dataset;
 use crate::module_object::{ViewMeasure, ViewStyles};
 use crate::value::WhiskerValue;
 use whisker_engine::whisker_layout::LayoutParticipation;
-use whisker_protocol::{Accessibility, ElementSchema, LayoutGeometry};
+use whisker_protocol::{Accessibility, LayoutGeometry};
 use whisker_style::SpecifiedStyle;
 
 /// One internal resolved-layout notification.
@@ -113,18 +112,6 @@ pub trait DynRenderer {
     /// Returns a handle whose [`id`](Element::id) is `u32::MAX` when the
     /// tag is unknown to the element registry.
     fn create_element_by_name(&self, tag_name: &str) -> Element;
-    /// Schema-carrying path used by `#[module_element]`. Renderers that
-    /// negotiate schemas out of band can keep the default name-only behavior.
-    fn create_element_by_schema(&self, schema: &ElementSchema) -> Element {
-        self.create_element_by_name(&schema.name)
-    }
-    /// Registers a property-to-payload projection for a Custom leaf element.
-    fn set_measurement_builder(
-        &self,
-        _handle: Element,
-        _builder: crate::module_measurement::MeasurementPayloadBuilder,
-    ) {
-    }
     fn release_element(&self, handle: Element);
 
     fn set_attribute(&self, handle: Element, key: &str, value: &str);
@@ -149,9 +136,6 @@ pub trait DynRenderer {
 
     /// Stores the framework-level identifier used in event metadata.
     fn set_element_id(&self, _handle: Element, _id: String) {}
-
-    /// Stores structured metadata surfaced on event targets.
-    fn set_dataset(&self, _handle: Element, _dataset: Dataset) {}
 
     /// Replaces common accessibility semantics independently of element schema.
     fn set_accessibility(&self, _handle: Element, _accessibility: Accessibility) {}
@@ -199,9 +183,8 @@ pub trait DynRenderer {
     ///
     /// The callback receives the event body Host hands the handler
     /// as a [`WhiskerValue`] tree (the same wire as module
-    /// args/returns). A built-in builder's `on_<event>` method or a
-    /// `#[whisker::module_element]` `on_<event>` prop wraps a
-    /// typed-event / unit / raw-value closure into this single
+    /// args/returns). A built-in builder's `on_<event>` method wraps a
+    /// typed-event or unit closure into this single
     /// shape, deserializing the payload as needed. An event with no
     /// body fires the callback with [`WhiskerValue::Null`].
     fn set_event_listener(
@@ -502,25 +485,6 @@ pub fn create_element_by_name(tag_name: &str) -> Element {
     handle
 }
 
-/// Allocate a module element while making its Host-independent schema
-/// available to the active retained renderer.
-pub fn create_element_by_schema(schema: &ElementSchema) -> Element {
-    let handle = with_renderer(
-        |renderer| renderer.create_element_by_schema(schema),
-        Element(u32::MAX),
-    );
-    if handle.id() != u32::MAX {
-        crate::reactive::with_runtime(|runtime| {
-            if let Some(owner_id) = runtime.current_owner()
-                && let Some(owner) = runtime.owners.get_mut(owner_id)
-            {
-                owner.elements.push(handle);
-            }
-        });
-    }
-    handle
-}
-
 pub fn create_element(tag: ElementTag) -> Element {
     let handle = with_renderer(|r| r.create_element(tag), Element(u32::MAX));
     // Register with the current reactive owner so `Owner::dispose`
@@ -566,11 +530,6 @@ pub fn release_element(handle: Element) {
 /// Stores a framework-level element identifier.
 pub fn set_element_id(handle: Element, id: String) {
     with_renderer(|renderer| renderer.set_element_id(handle, id), ())
-}
-
-/// Stores structured event metadata for an element.
-pub fn set_dataset(handle: Element, dataset: Dataset) {
-    with_renderer(|renderer| renderer.set_dataset(handle, dataset), ())
 }
 
 /// Replaces the common accessibility semantics for an element.
@@ -1261,18 +1220,4 @@ pub fn flush() {
 #[doc(hidden)]
 pub fn mark_inline_truncation(handle: Element) {
     with_renderer(|renderer| renderer.mark_inline_truncation(handle), ());
-}
-
-/// Registers the payload function declared by `module_element`.
-#[doc(hidden)]
-pub fn set_measurement_builder(
-    handle: Element,
-    builder: crate::module_measurement::MeasurementPayloadBuilder,
-) {
-    if !is_phantom(handle) {
-        with_renderer(
-            |renderer| renderer.set_measurement_builder(handle, builder),
-            (),
-        );
-    }
 }

@@ -2830,7 +2830,7 @@ mod replace_repro {
 
     /// Two-tab `Switch`; the NON-first branch's leaf renders a
     /// `create_element_by_name` element (standing in for a
-    /// `module_element`), tagged `cid=native-b` and given a
+    /// View of a module), tagged `cid=native-b` and given a
     /// `display-list` attr (a stand-in for the native prop).
     fn switch_with_native_second_branch() -> RouterHandle {
         let tree = CompiledTree::new(RouteTree::Switch(

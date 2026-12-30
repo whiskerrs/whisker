@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+use whisker::ModuleError;
+use whisker::runtime::module::PlatformModule;
+use whisker::runtime::value::WhiskerValue;
 use whisker::task::spawn_local;
-use whisker::{ModuleError, PlatformModule, WhiskerValue};
 
 /// Loads images into the cache before an [`Image`](crate::Image) shows them.
 ///

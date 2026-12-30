@@ -1,21 +1,4 @@
-//! `ElementRef` end-to-end tests.
-//!
-//! Covers:
-//! - `ElementRef::new()` allocates an unbound ref.
-//! - Passing `element_ref:` on a `#[module_element]` call site binds the
-//!   ref to the freshly-created element on mount.
-//! - Disposing the surrounding owner clears the binding unless the
-//!   ref has since been bound to another element.
-//! - `bound()` is reactive: an `effect(...)` observing it re-runs on
-//!   mount and on unmount.
-//! - Built-in elements unbind on unmount, and a branch swap leaves a shared
-//!   ref bound to the new branch.
-//! - `RefError::NotBound` is returned by `command` when unbound.
-//! - Primitive `WhiskerValue` conversions remain independently tested.
-//!
-//! No real C bridge: the in-memory `Recorder` swallows element ops,
-//! and element-command dispatch returns an Error for unmounted refs,
-//! so we focus on the binding-state machinery rather than dispatch.
+//! `ElementRef` follows its element on mount, unmount, and a swap of branches.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,30 +12,18 @@ use whisker::runtime::view::{DynRenderer, Element, install_renderer, uninstall_r
 // ---- Minimal renderer ------------------------------------------------------
 
 #[derive(Default)]
-struct Recorder {
+struct Elements {
     next: ::std::cell::Cell<u32>,
-    last_tag: Rc<RefCell<Option<String>>>,
 }
 
-impl Recorder {
-    fn with_log() -> (Self, Rc<RefCell<Option<String>>>) {
-        let r = Self::default();
-        let log = r.last_tag.clone();
-        (r, log)
-    }
-}
-
-impl DynRenderer for Recorder {
+impl DynRenderer for Elements {
     fn create_element(&self, _tag: ElementTag) -> Element {
         let id = self.next.get();
         self.next.set(id + 1);
         Element::from_raw(id)
     }
-    fn create_element_by_name(&self, tag_name: &str) -> Element {
-        let id = self.next.get();
-        self.next.set(id + 1);
-        *self.last_tag.borrow_mut() = Some(tag_name.to_string());
-        Element::from_raw(id)
+    fn create_element_by_name(&self, _tag_name: &str) -> Element {
+        self.create_element(ElementTag::View)
     }
     fn release_element(&self, _h: Element) {}
     fn set_attribute(&self, _h: Element, _k: &str, _v: &str) {}
@@ -63,7 +34,7 @@ impl DynRenderer for Recorder {
         _h: Element,
         _n: &str,
         _bind_type: whisker::runtime::view::BindType,
-        _cb: Box<dyn Fn(whisker::WhiskerValue) + 'static>,
+        _cb: Box<dyn Fn(whisker::runtime::value::WhiskerValue) + 'static>,
     ) {
     }
     fn set_root(&self, _p: Element) {}
@@ -72,8 +43,7 @@ impl DynRenderer for Recorder {
 
 fn with_test_env<R>(f: impl FnOnce() -> R) -> R {
     __reset_for_tests();
-    let (rec, _log) = Recorder::with_log();
-    let prev = install_renderer(Box::new(rec));
+    let prev = install_renderer(Box::new(Elements::default()));
     let owner = Owner::new(None);
     let out = owner.with(f);
     owner.dispose();
@@ -81,10 +51,7 @@ fn with_test_env<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
-// ---- Platform component declaration ---------------------------------------
-
-#[whisker::module_element("x-ref-target")]
-pub fn x_ref_target(value: Signal<String>) {}
+// ---- A component with a reference -----------------------------------------
 
 #[derive(Clone, Copy, Default)]
 pub struct Field {
@@ -92,18 +59,13 @@ pub struct Field {
 }
 
 impl Focusable for Field {
-    fn focus(&self) {
-        let _ = self.view.command("focus", whisker::WhiskerValue::Null);
-    }
-
-    fn blur(&self) {
-        let _ = self.view.command("blur", whisker::WhiskerValue::Null);
-    }
+    fn focus(&self) {}
+    fn blur(&self) {}
 }
 
 #[component]
 pub fn field(value: Signal<String>, element_ref: ElementRef<Field>) -> Element {
-    render! { XRefTarget(element_ref: element_ref.view, value: value) }
+    render! { Text(element_ref: element_ref.view, value: value) }
 }
 
 fn has_focus() -> bool {
@@ -128,7 +90,7 @@ fn passing_ref_at_call_site_binds_on_mount() {
         assert!(!r.is_bound());
 
         let _h = render! {
-            XRefTarget(element_ref: r, value: "hello")
+            Text(element_ref: r, value: "hello")
         };
 
         assert!(r.is_bound(), "ref should be bound after mount");
@@ -142,15 +104,14 @@ fn passing_ref_at_call_site_binds_on_mount() {
 #[test]
 fn disposing_owner_unbinds_ref() {
     __reset_for_tests();
-    let (rec, _log) = Recorder::with_log();
-    let prev = install_renderer(Box::new(rec));
+    let prev = install_renderer(Box::new(Elements::default()));
 
     let outer = Owner::new(None);
     let r = outer.with(ElementRef::<()>::new);
 
     let inner = Owner::new(None);
     inner.with(|| {
-        let _h = render! { XRefTarget(element_ref: r, value: "x") };
+        let _h = render! { Text(element_ref: r, value: "x") };
     });
     assert!(r.is_bound(), "ref should bind on mount");
 
@@ -278,8 +239,7 @@ fn late_unmount_preserves_focus_of_the_rebound_element() {
 #[test]
 fn bound_signal_is_reactive() {
     __reset_for_tests();
-    let (rec, _log) = Recorder::with_log();
-    let prev = install_renderer(Box::new(rec));
+    let prev = install_renderer(Box::new(Elements::default()));
 
     let outer = Owner::new(None);
     let r = outer.with(ElementRef::<()>::new);
@@ -298,7 +258,7 @@ fn bound_signal_is_reactive() {
 
     let inner = Owner::new(None);
     inner.with(|| {
-        let _h = render! { XRefTarget(element_ref: r, value: "x") };
+        let _h = render! { Text(element_ref: r, value: "x") };
     });
     flush();
     assert_eq!(
@@ -320,56 +280,6 @@ fn bound_signal_is_reactive() {
 }
 
 #[test]
-fn command_on_unbound_ref_returns_not_bound() {
-    use whisker::platform_module::WhiskerValue;
-    with_test_env(|| {
-        let r = ElementRef::<()>::new();
-        assert_eq!(
-            r.command("play", WhiskerValue::Null),
-            Err(RefError::NotBound)
-        );
-    });
-}
-
-#[test]
-fn try_from_whisker_value_f64_rejects_string() {
-    use whisker::platform_module::WhiskerValue;
-    // `TryFrom<WhiskerValue>`'s primitive conversions are a public
-    // module-result surface: a String must not silently coerce to f64.
-    let bad_payload = WhiskerValue::String("not-a-number".into());
-    let result: Result<f64, _> = f64::try_from(bad_payload);
-    let msg = result.expect_err("String can't convert to f64");
-    assert!(
-        msg.contains("expected Float"),
-        "TryFrom<WhiskerValue> for f64 should reject String: {msg}"
-    );
-}
-
-#[test]
-fn try_from_whisker_value_primitives_roundtrip() {
-    use whisker::platform_module::WhiskerValue;
-
-    assert_eq!(<()>::try_from(WhiskerValue::Null), Ok(()));
-    assert_eq!(bool::try_from(WhiskerValue::Bool(true)), Ok(true));
-    assert_eq!(i64::try_from(WhiskerValue::Int(42)), Ok(42));
-    assert_eq!(i32::try_from(WhiskerValue::Int(42)), Ok(42));
-    assert!(i32::try_from(WhiskerValue::Int(i64::MAX)).is_err());
-    assert_eq!(f64::try_from(WhiskerValue::Float(2.5)), Ok(2.5));
-    assert_eq!(f64::try_from(WhiskerValue::Int(3)), Ok(3.0));
-    assert_eq!(
-        String::try_from(WhiskerValue::String("hi".into())),
-        Ok("hi".to_string())
-    );
-    assert_eq!(
-        Vec::<u8>::try_from(WhiskerValue::Bytes(vec![1, 2, 3])),
-        Ok(vec![1, 2, 3])
-    );
-
-    let err = bool::try_from(WhiskerValue::Int(1)).unwrap_err();
-    assert!(err.contains("expected Bool"), "got {err:?}");
-}
-
-#[test]
 fn element_ref_is_copy() {
     with_test_env(|| {
         let r = ElementRef::<()>::new();
@@ -379,25 +289,17 @@ fn element_ref_is_copy() {
 }
 
 #[test]
-fn disposed_ref_rejects_commands_and_reports_unbound() {
+fn disposed_ref_reports_unbound() {
     with_test_env(|| {
         let owner = Owner::new(None);
         let input = owner.with(|| {
-            let input = ElementRef::new();
-            let _ = render! { XRefTarget(element_ref: input, value: "x") };
+            let input = ElementRef::<()>::new();
+            let _ = render! { Text(element_ref: input, value: "x") };
             input
         });
         assert!(input.is_bound());
         owner.dispose();
 
-        assert_eq!(
-            input.command("blur", whisker::WhiskerValue::Null),
-            Err(RefError::NotBound)
-        );
-        assert_eq!(
-            input.command("focus", whisker::WhiskerValue::Null),
-            Err(RefError::NotBound)
-        );
         assert_eq!(input.element(), None);
         assert!(!input.is_bound());
         assert_eq!(format!("{input:?}"), "ElementRef { element: None }");
@@ -434,10 +336,6 @@ fn unmounting_a_builtin_element_unbinds_its_ref() {
             flush();
             assert_eq!(r.element(), None, "{name} unbinds on unmount");
             assert!(!bound.get(), "{name} reports the unmount reactively");
-            assert_eq!(
-                r.command("scrollTo", whisker::WhiskerValue::Null),
-                Err(RefError::NotBound)
-            );
         });
     }
 }
@@ -477,4 +375,30 @@ fn swapping_builtin_branches_keeps_the_shared_ref_on_the_new_branch() {
             assert_eq!(r.element(), mounted.borrow().last().copied(), "{name}");
         });
     }
+}
+
+#[test]
+fn a_typed_reference_and_its_builtin_element_are_bound_together() {
+    with_test_env(|| {
+        let scroll = ElementRef::<ScrollView>::new();
+        let text = ElementRef::<Text>::new();
+        let shown = RwSignal::new(true);
+        let _root = render! {
+            View() {
+                Show(when: move || shown.get()) {
+                    ScrollView(element_ref: scroll) {
+                        Text(element_ref: text, value: "x")
+                    }
+                }
+            }
+        };
+        flush();
+        assert!(scroll.bound().get() && text.bound().get());
+
+        shown.set(false);
+        flush();
+        assert!(!scroll.bound().get() && !text.bound().get());
+        assert_eq!(text.clear_selection(), Err(TextQueryError::NotBound));
+        scroll.scroll_to(0.0, false);
+    });
 }

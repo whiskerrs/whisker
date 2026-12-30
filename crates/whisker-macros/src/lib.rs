@@ -13,13 +13,12 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{ImplItem, ItemFn, ItemImpl, parse_macro_input};
+use syn::{ItemFn, parse_macro_input};
 
 mod component;
 mod compose;
 mod contract;
 mod css;
-mod module_element;
 mod render;
 mod routes;
 
@@ -29,64 +28,6 @@ mod routes;
 pub fn routes(input: TokenStream) -> TokenStream {
     let parsed = parse_macro_input!(input as routes::Routes);
     routes::expand(parsed).into()
-}
-
-/// Marks one platform implementation of [`WhiskerModule`].
-///
-/// The implementation remains an ordinary Rust trait implementation. The
-/// attribute only emits the private, conventionally-named adapter consumed by
-/// Whisker's generated composition root, keeping that build detail out of the
-/// module author's API.
-#[allow(non_snake_case)]
-#[proc_macro_attribute]
-pub fn WhiskerModule(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let implementation = parse_macro_input!(item as ItemImpl);
-    let Some((_, trait_path, _)) = &implementation.trait_ else {
-        return syn::Error::new_spanned(
-            &implementation.self_ty,
-            "#[WhiskerModule] must annotate a WhiskerModule trait implementation",
-        )
-        .into_compile_error()
-        .into();
-    };
-    if trait_path
-        .segments
-        .last()
-        .is_none_or(|segment| segment.ident != "WhiskerModule")
-    {
-        return syn::Error::new_spanned(
-            trait_path,
-            "#[WhiskerModule] must annotate a WhiskerModule trait implementation",
-        )
-        .into_compile_error()
-        .into();
-    }
-
-    let module_type = &implementation.self_ty;
-    let Some(definition_type) = implementation.items.iter().find_map(|item| match item {
-        ImplItem::Type(associated_type) if associated_type.ident == "Definition" => {
-            Some(&associated_type.ty)
-        }
-        _ => None,
-    }) else {
-        return syn::Error::new_spanned(
-            &implementation.self_ty,
-            "#[WhiskerModule] requires an explicit Definition associated type",
-        )
-        .into_compile_error()
-        .into();
-    };
-    quote! {
-        #implementation
-
-        #[doc(hidden)]
-        #[allow(dead_code)]
-        pub fn __whisker_module_definition(
-        ) -> #definition_type {
-            <#module_type as #trait_path>::definition()
-        }
-    }
-    .into()
 }
 
 fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
@@ -762,72 +703,4 @@ pub fn css(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn component(_attr: TokenStream, item: TokenStream) -> TokenStream {
     component::expand(item.into()).into()
-}
-
-/// Declare a Whisker-side wrapper for a Host-registered module element.
-///
-/// ```ignore
-/// #[whisker::module_element(
-///     name = "example-ui:Hello",
-///     measurement = None,
-/// )]
-/// pub fn hello(style: whisker::Style) {}
-/// ```
-///
-/// Generates the same private Props + public builder-marker surface as
-/// `#[component]`, but the function body is **auto-generated**: it
-/// calls `view::create_element_by_name(tag)` and then applies each
-/// declared prop as either structured CSS (for the `style` prop) or
-/// a SetAttribute (everything else, kebab-cased). Static vs reactive
-/// dispatch goes through the same `apply_style` / `apply_attr`
-/// helpers built-in tags use, so a `Signal::Dynamic` prop transparently
-/// effect-wraps the attribute write.
-///
-/// `name` is the stable, versionless identity shared by Rust authoring and
-/// independently compiled platform `WhiskerModule` declarations. Bootstrap
-/// validates the strings and binds them to Rust-assigned compact IDs.
-/// Properties and events receive generated numeric IDs from the function
-/// signature. `Children` selects ordinary element children and
-/// `TextChildren` selects normalized plain-text content.
-/// The generated builder implements Whisker's common `ElementBuilder` API,
-/// so universal authoring features such as `style`, `id`, accessibility,
-/// gestures, and `ref` can be used without adding component-specific schema
-/// entries. A declared `style` parameter remains supported for compatibility
-/// and is excluded from the schema.
-/// Imperative methods on a mounted element are dispatched through
-/// the element's `ElementRef` (`element_ref:` prop) via
-/// `ElementRef::command(name, parameters)`. Commands must be declared
-/// in the macro's `commands = [("name", ValueKind)]` schema.
-///
-/// Leaf elements can declare `measurement = Custom(path::to_payload)`;
-/// the function accepts `ModuleMeasureContext<'_>` and returns
-/// `Option<CustomMeasurePayload>`, with `None` disabling intrinsic measurement.
-/// The macro registers it automatically, and Runtime refreshes its payload
-/// from current props and resolved text style before layout.
-///
-/// Call-site shape mirrors built-in tags + user components:
-///
-/// ```ignore
-/// render! {
-///     Hello(style: css!(width: percent(100), height: px(8)))
-/// }
-/// ```
-///
-/// See `crates/whisker-macros/src/module_element.rs` for the
-/// emission details.
-#[proc_macro_attribute]
-pub fn module_element(attr: TokenStream, item: TokenStream) -> TokenStream {
-    module_element::expand(attr.into(), item.into()).into()
-}
-
-/// Declares the schema half of a Whisker built-in component.
-///
-/// This internal macro accepts the same `name`, `measurement`, and function
-/// signature model as [`module_element`], but deliberately does not generate
-/// an authoring builder. Whisker's built-in builders retain their specialized
-/// lowering and bind the generated schema to an internal `ElementTag`.
-#[doc(hidden)]
-#[proc_macro_attribute]
-pub fn builtin_element(attr: TokenStream, item: TokenStream) -> TokenStream {
-    module_element::expand_builtin(attr.into(), item.into()).into()
 }

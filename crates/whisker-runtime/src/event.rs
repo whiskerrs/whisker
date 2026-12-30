@@ -11,19 +11,13 @@
 //!     the scroll deltas.
 //!   - [`AnimationEvent`] — `animationstart` / `animationend` / … /
 //!     `transitionend`. Adds the animation `detail`.
-//!   - [`CustomEvent`] — component state-change events (`scroll`,
-//!     input `change`, …). Carries an opaque [`WhiskerValue`]
-//!     `detail`.
 //!
-//! A built-in builder's `on_<event>` method, or a
-//! `#[whisker::module_element]` `on_<event>: TouchEvent` prop,
-//! receives the event body as a [`WhiskerValue`] and recovers the
+//! A built-in builder's `on_<event>` method receives the event body as a [`WhiskerValue`] and recovers the
 //! struct via [`WhiskerValue::deserialize_into`]. Every field is
 //! `#[serde(default)]` so a body missing an optional key (or an
 //! engine that names one slightly differently) degrades to a
 //! zero-valued field rather than dropping the handler call.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
@@ -37,67 +31,11 @@ use crate::view::{Element, set_event_listener};
 /// definition lives in [`crate::view`].
 pub use crate::view::BindType;
 
-/// Structured application metadata attached to an element.
-///
-/// Values use [`WhiskerValue`] so event metadata has the same type model on
-/// every Host instead of stringifying booleans and numbers.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(transparent)]
-pub struct Dataset(BTreeMap<String, WhiskerValue>);
-
-impl Dataset {
-    /// Creates an empty dataset.
-    pub const fn new() -> Self {
-        Self(BTreeMap::new())
-    }
-
-    /// Inserts an arbitrary universal value.
-    pub fn value(mut self, key: impl Into<String>, value: WhiskerValue) -> Self {
-        self.0.insert(key.into(), value);
-        self
-    }
-
-    /// Inserts a string value.
-    pub fn string(self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.value(key, WhiskerValue::String(value.into()))
-    }
-
-    /// Inserts a boolean value.
-    pub fn bool(self, key: impl Into<String>, value: bool) -> Self {
-        self.value(key, WhiskerValue::Bool(value))
-    }
-
-    /// Inserts an integer value.
-    pub fn int(self, key: impl Into<String>, value: i64) -> Self {
-        self.value(key, WhiskerValue::Int(value))
-    }
-
-    /// Inserts a floating-point value.
-    pub fn float(self, key: impl Into<String>, value: f64) -> Self {
-        self.value(key, WhiskerValue::Float(value))
-    }
-
-    /// Returns one value by key.
-    pub fn get(&self, key: &str) -> Option<&WhiskerValue> {
-        self.0.get(key)
-    }
-
-    /// Iterates over entries in stable key order.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &WhiskerValue)> {
-        self.0.iter()
-    }
-
-    pub(crate) fn as_map(&self) -> &BTreeMap<String, WhiskerValue> {
-        &self.0
-    }
-}
-
 /// Register a **typed** event handler on `handle`.
 ///
 /// The event body crosses the bridge as a [`WhiskerValue`]; this
 /// deserializes it into `E` before calling `handler`. Used by the
-/// built-in builders' `on_<event>` methods and by
-/// `#[whisker::module_element]` for typed `on_<event>: E` props.
+/// built-in builders' `on_<event>` methods.
 ///
 /// **The handler always fires when the event fires.** "The event
 /// happened" is the primary signal; the typed payload is
@@ -155,12 +93,10 @@ pub struct Target {
     pub id: String,
     /// The Host's unique element identifier.
     pub uid: i64,
-    /// Structured application metadata attached to the element.
-    pub dataset: Dataset,
 }
 
 // Host adapters may encode `target` and `currentTarget` as either a plain
-// integer identifier or the richer `{id, dataset, uid}` object. `Target`
+// integer identifier or the richer `{id, uid}` object. `Target`
 // therefore accepts either form — a hard
 // "expected struct, got number" here fails the *whole* event struct and
 // blanks every field, `detail` included.
@@ -209,14 +145,11 @@ impl<'de> Deserialize<'de> for Target {
                     id: String,
                     #[serde(default)]
                     uid: i64,
-                    #[serde(default)]
-                    dataset: Dataset,
                 }
                 let o = Obj::deserialize(de::value::MapAccessDeserializer::new(map))?;
                 Ok(Target {
                     id: o.id,
                     uid: o.uid,
-                    dataset: o.dataset,
                 })
             }
         }
@@ -386,25 +319,6 @@ pub struct AnimationEvent {
     pub animation_name: String,
     #[serde(rename = "new_animator", default)]
     pub new_animator: bool,
-}
-
-/// A component state-change event (`scroll`, input `change`, …).
-/// The payload shape is component-specific, so `detail` stays an
-/// opaque [`WhiskerValue`] the handler inspects itself.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[non_exhaustive]
-pub struct CustomEvent {
-    #[serde(rename = "type", default)]
-    pub kind: String,
-    #[serde(default)]
-    pub timestamp: f64,
-    #[serde(default)]
-    pub target: Target,
-    #[serde(rename = "currentTarget", default)]
-    pub current_target: Target,
-    /// Component-supplied state. `WhiskerValue::Null` when absent.
-    #[serde(default)]
-    pub detail: WhiskerValue,
 }
 
 /// A 2-D size — `width` / `height` in px.
@@ -750,19 +664,6 @@ mod tests {
         assert_eq!(e.kind, "touchend");
         assert!(e.touches.is_empty());
         assert_eq!(e.detail.x, 0.0);
-    }
-
-    #[test]
-    fn custom_event_keeps_opaque_detail() {
-        let v = WhiskerValue::map([(
-            "detail",
-            WhiskerValue::map([("scrollTop", WhiskerValue::Int(42))]),
-        )]);
-        let e: CustomEvent = v.deserialize_into().expect("deserialize CustomEvent");
-        match e.detail {
-            WhiskerValue::Map(m) => assert_eq!(m.get("scrollTop"), Some(&WhiskerValue::Int(42))),
-            other => panic!("expected Map detail, got {other:?}"),
-        }
     }
 
     #[test]

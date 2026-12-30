@@ -237,7 +237,7 @@ let history: StoredValue<Vec<String>> = StoredValue::new(Vec::new());
 ### `Signal<T>` — the prop-value type
 
 A 2-variant sum used by built-in tag builders, `#[component]`, and
-`#[whisker::module_element]` to receive prop values that may be either a
+`#[whisker::view]` to receive prop values that may be either a
 static `T` or a reactive `ReadSignal<T>`. One unified type lets all three
 component surfaces share one calling convention.
 

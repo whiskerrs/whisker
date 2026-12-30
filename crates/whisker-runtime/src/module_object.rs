@@ -26,7 +26,7 @@ use crate::reactive::{Owner, RwSignal, on_cleanup, untrack};
 use crate::running_method::calling;
 use crate::runtime_context::{self, WeakRuntimeContext, current_runtime_context};
 use crate::view::{Element, run_view_member};
-use whisker_value::WhiskerValue;
+pub use whisker_value::WhiskerValue;
 
 mod measure;
 mod style;

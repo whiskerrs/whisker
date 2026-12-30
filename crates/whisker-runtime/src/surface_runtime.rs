@@ -14,7 +14,6 @@ use crate::background_resources::{
     BackgroundProjection, BackgroundResourceError, BackgroundResourceManager,
 };
 use crate::element::ElementTag;
-use crate::event::Dataset;
 use crate::module_object::{ViewStyle, ViewStyles};
 use crate::transform_interpolation::interpolate_transform_style;
 #[cfg(test)]
@@ -23,10 +22,10 @@ use crate::value::WhiskerValue;
 use crate::view::{BindType, DynRenderer, Element, LayoutObservation, with_installed_renderer};
 use whisker_engine::whisker_layout::LayoutSize;
 use whisker_engine::whisker_protocol::{
-    Accessibility, BoxPaint, CommandId, ElementRegistration, ElementSchema, ElementTypeId,
-    ElementValueKind, HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError,
-    InputPoint, LayoutRect, MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput,
-    PropertyId, ResourceCommand, ResourceEvent, ResourceId, ResourceMessageError, SurfaceId,
+    Accessibility, BoxPaint, CommandId, ElementRegistration, ElementTypeId, ElementValueKind,
+    HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError, InputPoint, LayoutRect,
+    MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput, PropertyId, ResourceCommand,
+    ResourceEvent, ResourceId, ResourceMessageError, SurfaceId,
 };
 #[cfg(test)]
 use whisker_engine::whisker_style::ComputedTransformFunction;
@@ -44,7 +43,6 @@ use whisker_engine::{
     lower_text_style, lower_transform,
 };
 
-mod module_measurement;
 mod view_measurement;
 
 #[cfg(test)]
@@ -88,11 +86,6 @@ struct TextUpdate {
 /// A mutation emitted by `render!` that could not enter the retained surface.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RuntimeBindingError {
-    /// A payload builder requires a leaf element with Custom measurement.
-    InvalidMeasurementBinding {
-        /// Element with an incompatible schema.
-        element: Element,
-    },
     /// Logical text content could not be lowered into a valid paragraph.
     InvalidParagraph {
         /// Element whose content failed validation.
@@ -460,7 +453,6 @@ impl SurfaceRuntime {
                 node_elements: FxHashMap::default(),
                 text_layout_observed: FxHashSet::default(),
                 frame_applied_callbacks: FxHashMap::default(),
-                module_measurements: FxHashMap::default(),
                 view_measurements: FxHashMap::default(),
                 #[cfg(debug_assertions)]
                 text_style_diagnostics: RefCell::new(HashSet::new()),
@@ -1034,9 +1026,6 @@ impl SurfaceRuntime {
                 .flush_background_projections()
                 .map_err(RuntimeLayoutError::Binding)?;
             state
-                .flush_module_measurements()
-                .map_err(RuntimeLayoutError::Binding)?;
-            state
                 .flush_view_measurements()
                 .map_err(RuntimeLayoutError::Binding)?;
             let root = state.root.ok_or(RuntimeLayoutError::MissingRoot)?;
@@ -1298,7 +1287,6 @@ struct BoundElement {
     text: Option<PlainTextInput>,
     raw_text: String,
     id: String,
-    dataset: BTreeMap<String, WhiskerValue>,
     accessibility: Accessibility,
     listeners: HashMap<String, Vec<RuntimeListener>>,
     last_text_layout: Option<WhiskerValue>,
@@ -1489,7 +1477,6 @@ struct BindingState {
     text_queries: Rc<RefCell<crate::text_query::Queries>>,
     text_layout_observed: FxHashSet<Element>,
     frame_applied_callbacks: FxHashMap<Element, Vec<FrameAppliedCallback>>,
-    module_measurements: FxHashMap<Element, module_measurement::Binding>,
     view_measurements: FxHashMap<Element, view_measurement::Binding>,
     #[cfg(debug_assertions)]
     text_style_diagnostics: RefCell<
@@ -1610,14 +1597,6 @@ impl BindingState {
                 WhiskerValue::String(metadata.map(|entry| entry.id.clone()).unwrap_or_default()),
             ),
             ("uid", WhiskerValue::Int(uid as i64)),
-            (
-                "dataset",
-                WhiskerValue::Map(
-                    metadata
-                        .map(|entry| entry.dataset.clone())
-                        .unwrap_or_default(),
-                ),
-            ),
         ])
     }
 
@@ -2026,7 +2005,6 @@ impl BindingState {
                 text,
                 raw_text: String::new(),
                 id: String::new(),
-                dataset: BTreeMap::new(),
                 accessibility: Accessibility::default(),
                 listeners: HashMap::new(),
                 last_text_layout: None,

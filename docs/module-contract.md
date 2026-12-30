@@ -9,8 +9,8 @@
 > `ModuleContext` also has `launchForResult` on Android, but not
 > `registerForResult`. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar.
-> Every module in `packages/` uses the contract. The API it replaces is described
-> in [`module-api-design.md`](module-api-design.md). The implementation plan,
+> Which kind of API a module should offer is described in
+> [`module-api-design.md`](module-api-design.md). The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
 > [#965](https://github.com/whiskerrs/whisker/issues/965). Syntax can still
 > change while it is implemented, and each public API is reviewed again before
@@ -640,8 +640,10 @@ fn measure(
 - A reference can also point at a component. See
   [Components with operations](#components-with-operations).
 - `bound()` tells whether the element is on screen, as a signal. An untyped
-  reference also has `element`, `is_bound`, and `command`. A typed one leaves
-  those names to the View.
+  reference also has `element` and `is_bound`. A typed one leaves those names to
+  the View.
+- The built-in `ScrollView` and `Text` have operations of their own, such as
+  `ElementRef::<ScrollView>::new().scroll_to(0.0, true)`.
 - References are `Copy`.
 - **Operations return nothing.** Calling one while the View is not on screen does
   nothing. An operation whose effect matters is an `async fn` returning `Result`,

@@ -1,33 +1,22 @@
 # Module API Design Guide
 
-> New modules use the [module contract](module-contract.md), except a View that
-> has children, measures its content, or needs an `async fn`. This guide covers
-> the modules that have not moved yet.
-
 How to choose the user-facing shape for a new Whisker module crate
 (`whisker-audio`, `whisker-image`, `whisker-notifications`, …) so it
 slots into the rest of the framework instead of becoming a new
 five-th paradigm.
 
 This doc covers the **shape**: which Rust surface to expose to the
-app author, and why. For the **mechanics** (how the crate is laid
-out, and how Kotlin / Swift wire to Rust through the bridge), scaffold
-a crate with `whisker new-module`, read an existing module such as
-[`whisker-keyboard`](../packages/whisker-keyboard/), and see the
-crate-graph / bridge overview in [`architecture.md`](./architecture.md).
+app author, and why. For the **mechanics** (what to declare in Rust, and the
+class each platform needs), see the [module contract](module-contract.md).
+`whisker new-module` writes a crate to start from.
 
 > **Audience.** Authors of new module crates, and reviewers of new
 > module PRs.
 
-> **Distribution is crates.io-only.** A module is one ordinary crate
-> published to crates.io. There is **no** SwiftPM Registry or Maven
-> Central entry per module — the native Swift / Kotlin sources ship
-> *inside the crate tarball* via the `include` list in `Cargo.toml`
-> (`ios/**/*.swift`, `android/**/*.kt`, `Package.swift`,
-> `build.gradle.kts`). The iOS / Android builds extract them from the
-> downloaded crate. So your module's whole public contract — Rust
-> surface *and* native code — lives behind a single `whisker = "0.1"`
-> + `whisker-yourmodule = "0.1"` in the app's `Cargo.toml`.
+> **Distribution is crates.io-only.** A module is one ordinary crate. The
+> code of every platform ships inside it, through the `include` list in
+> `Cargo.toml`, and the build of the app takes it from there. There is no
+> SwiftPM Registry or Maven Central entry per module.
 
 ---
 
@@ -92,63 +81,12 @@ In words:
 
 ---
 
-## The Rust side, and the native side
+## What each shape is made of
 
-Every shape below uses one of four Rust-side declarations:
-
-- `#[whisker::module_element(name = "package:Name", ...)]` — declares a
-  **Host view** element and its portable schema for `render!`. The element
-  name is explicit, stable, and versionless. Shape 1 uses it.
-- `#[whisker::view]` — declares a View that pairs with a class on each platform,
-  as [the contract](module-contract.md#views) describes. Shape 2 uses it.
-- `whisker::PlatformModule::named("package:Name")` — a **function module**
-  handle you `.invoke(method, args)` / `.on_event(...)` on. Shapes 4 and 5
-  build their typed wrappers over it.
-- `#[whisker::module]` — declares an object that pairs with a class on each
-  platform, as [the contract](module-contract.md) describes. Shape 3 uses it.
-
-There is **no** `#[whisker::platform_module]` attribute — function
-modules are plain Rust wrappers over `PlatformModule`, not macro-generated.
-
-The matching **Host** half is written with the `definition()`
-`ModuleDefinition` DSL. A module subclass overrides `definition()` and returns
-a `ModuleDefinition { Name(...); View(...); Prop(...); Command(...) }` block.
-Android KSP and the iOS build plugin only discover and register these handwritten
-definitions; they do not generate their contract. The Rust schema and Host
-definition are independently compiled and matched by strings at bootstrap.
-Web uses an ordinary Rust Host crate with the same definition shape. macOS
-reuses the iOS Swift package (`macos = { manifest = "Package.swift" }`). Windows
-and Linux service modules may share one `desktop/` crate whose
-`RustModuleDefinition` the Host answers in-process; a Rust Host crate is named
-`<package>-<directory>`. Linux views use `LinuxModuleDefinition` with one GTK
-widget per node. Windows modules are C++ (`windows = { sources = "windows" }`):
-a `whisker::Module` returns the same `ModuleDefinition` vocabulary from
-`whisker/module.h`, `WHISKER_MODULE(Type)` registers it, and CNG whole-archives
-the sources into the generated application. A Windows view draws its content box
-with Direct2D, so Composition clipping, opacity and paint order apply to it like
-any other node.
-
-Android/iOS use `Function` and `AsyncFunction` only at module level. A
-`View` block exposes one-way `Command`s and cannot declare `Function` or
-`AsyncFunction`. Observable component state travels through props and events;
-a genuinely service-like request belongs on a module-level function. Web/Desktop
-use the same vocabulary through their Rust builders. `Prop` always has separate
-set and clear callbacks, and all values are `WhiskerValue`. A `TextStyle` hook
-receives the resolved inherited text style. A synchronous `Measurement` hook
-returns an intrinsic size or reports the request unsupported.
-
-```swift
-// iOS
-public final class PreferencesModule: Module {
-    public override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("Preferences")
-            Function("save") { (args: [WhiskerValue]) -> WhiskerValue in /* … */ }
-            // view modules add `View(MyView.self)` + `Prop("src")` here
-        }
-    }
-}
-```
+Shapes 1 and 2 are a `#[whisker::view]`, and the others are built on a
+`#[whisker::module]`. Shapes 4 and 5 keep the object to themselves and give out
+free functions. Both pair a Rust `struct` with a class on each platform, as the
+[module contract](module-contract.md) describes.
 
 ---
 
@@ -464,12 +402,10 @@ and prone to drift. Pick one.
 
 ## Forward references
 
-- Concrete how-to for wiring Kotlin / Swift / Rust together →
-  scaffold with `whisker new-module`, then crib from the reference
-  module [`whisker-keyboard`](../packages/whisker-keyboard/)
-  (function module) or [`whisker-image`](../packages/whisker-image/)
-  (view module); crate-graph + bridge overview in
-  [`architecture.md`](./architecture.md).
+- What to write in Rust and on each platform → the
+  [module contract](module-contract.md). Modules to read:
+  [`whisker-keyboard`](../packages/whisker-keyboard/) for an object and
+  [`whisker-image`](../packages/whisker-image/) for a View.
 - `whisker-video` reactive surface decision →
   [issue #128](https://github.com/whiskerrs/whisker/issues/128)
 - Why `Owner` (Shape 3 mechanics) and what backs lifetime →

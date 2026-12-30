@@ -29,7 +29,7 @@ mod tests;
 
 pub use apply::{
     apply_accessibility, apply_attr, apply_attr_bool, apply_attr_f64, apply_attr_int,
-    apply_attr_int_mapped, apply_attr_owned, apply_dataset, apply_element_id, apply_text_max_lines,
+    apply_attr_int_mapped, apply_element_id, apply_text_max_lines,
 };
 pub use handle::Element;
 pub use into_view::{
@@ -49,12 +49,11 @@ pub use virtualizer::{VirtualGridLayout, VirtualListLayout, VirtualListOptions, 
 // platform-component module crates) legitimately reach for.
 pub use renderer::{
     BindType, append_child, child_index, children_of, create_element, create_element_by_name,
-    create_element_by_schema, create_phantom_element, dispatch_event, flush, insert_child_at,
-    is_phantom, observe_layout, observe_layout_batch_end, on_next_frame_applied, previous_sibling,
-    release_element, release_pointer_capture, remove_child, set_accessibility, set_attribute,
-    set_attribute_bool, set_attribute_double, set_attribute_int, set_attribute_object, set_dataset,
-    set_element_id, set_event_listener, set_pointer_capture, set_root, set_specified_style,
-    set_text_max_lines,
+    create_phantom_element, dispatch_event, flush, insert_child_at, is_phantom, observe_layout,
+    observe_layout_batch_end, on_next_frame_applied, previous_sibling, release_element,
+    release_pointer_capture, remove_child, set_accessibility, set_attribute, set_attribute_bool,
+    set_attribute_double, set_attribute_int, set_attribute_object, set_element_id,
+    set_event_listener, set_pointer_capture, set_root, set_specified_style, set_text_max_lines,
 };
 
 // Renderer-wiring internals. Public because Hosts and test renderers link

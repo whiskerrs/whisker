@@ -6,7 +6,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::spawn_local;
 use whisker::runtime::RuntimeWakeHandle;
 use whisker::runtime::module::RustModuleRuntime;
-use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime, WhiskerModule};
+use whisker::{Element, ElementRegistry, RuntimeInstance, SurfaceRuntime};
 use whisker_engine::LayoutOptions;
 use whisker_protocol::{
     HostPresentationUpdate, InputEvent, InputEventKind, InputPoint, ResourceCommand, ResourceEvent,
