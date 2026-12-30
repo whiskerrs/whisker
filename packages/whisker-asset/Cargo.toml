@@ -11,27 +11,16 @@ keywords.workspace = true
 categories.workspace = true
 description = "Bundle and reference app assets in Whisker: compile-time-validated asset!/asset_str!/asset_bytes! macros + a runtime path resolver"
 
-# Explicit `include` so a `cargo publish` ships the plugin entry point
-# + the native module sources alongside the runtime + macros.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/lib.rs",
     "src/plugin.rs",
     "bin/**/*.rs",
-    "android/**/*.kt",
-    "ios/**/*.swift",
     "README.md",
 ]
 
 [lib]
 crate-type = ["rlib"]
-
-# The native half is startup-only: it installs the runtime resolver base.
-[package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
 
 # Plugin registration — Whisker walks the consuming app's dep tree,
 # picks this entry up, builds the `whisker-asset-plugin` binary below,
