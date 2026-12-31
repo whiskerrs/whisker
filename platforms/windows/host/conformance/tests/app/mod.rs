@@ -17,6 +17,7 @@ unsafe extern "system" {
     fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
     fn GetClientRect(window: *mut c_void, rect: *mut [i32; 4]) -> i32;
     fn GetDpiForWindow(window: *mut c_void) -> u32;
+    fn IsWindowVisible(window: *mut c_void) -> i32;
     fn PostMessageW(window: *mut c_void, message: u32, first: usize, second: isize) -> i32;
     #[allow(dead_code)]
     fn ShowWindow(window: *mut c_void, command: i32) -> i32;
@@ -79,7 +80,8 @@ impl Shown {
         let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
         // SAFETY: the title ends with zero.
         let window = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-        (!window.is_null()).then_some(Self(window))
+        // SAFETY: a null window is not visible.
+        (unsafe { IsWindowVisible(window) } != 0).then_some(Self(window))
     }
 
     /// In logical pixels.
