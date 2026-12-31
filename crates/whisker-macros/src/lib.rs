@@ -159,8 +159,12 @@ pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
     expanded(contract::test(parse_macro_input!(item)))
 }
 
-/// Annotates the user's app function (returning `whisker::Element`) and
-/// generates the native Host entry points.
+/// Annotates the user's app function and generates the native Host entry points.
+///
+/// A function that returns `whisker::Element` fills one window, and the app ends with the last
+/// window. A function that returns nothing opens no window, and the app runs until
+/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS has the
+/// second form, and the others need a function under `#[cfg]` that returns an `Element`.
 ///
 /// ```ignore
 /// use whisker::prelude::*;
@@ -198,8 +202,57 @@ pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
 /// fires.
 #[proc_macro_attribute]
 pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let func = parse_macro_input!(item as ItemFn);
+    let mut func = parse_macro_input!(item as ItemFn);
+    // A `#[cfg]` below this attribute has to remove what this generates, too.
+    let is_cfg = |attribute: &syn::Attribute| attribute.path().is_ident("cfg");
+    if func.attrs.iter().any(is_cfg) {
+        let (cfgs, others) = func.attrs.into_iter().partition(is_cfg);
+        func.attrs = others;
+        let cfgs: Vec<_> = cfgs;
+        return quote!(#(#cfgs)* #[::whisker::main] #func).into();
+    }
     let fn_name = &func.sig.ident;
+    let returns_nothing = match &func.sig.output {
+        syn::ReturnType::Default => true,
+        syn::ReturnType::Type(_, ty) => {
+            matches!(&**ty, syn::Type::Tuple(tuple) if tuple.elems.is_empty())
+        }
+    };
+    let entry = if returns_nothing {
+        quote! {
+            #[cfg(not(target_os = "macos"))]
+            ::core::compile_error!(
+                "`app()` has to return an `Element` on this platform, which always has a window"
+            );
+
+            const __WHISKER_APP: ::whisker::__main_runtime::Application =
+                ::whisker::__main_runtime::Application::Startup(|| {
+                    ::whisker::__main_runtime::call_user_startup(#fn_name)
+                });
+        }
+    } else {
+        quote! {
+            // `call_user_app` is `#[inline(always)]` so the wrapper body
+            // lands in the USER crate's compilation unit. Whether it
+            // dispatches through `subsecond::call` or invokes `#fn_name()`
+            // directly is decided by `whisker`'s own `hot-reload` feature,
+            // so the user crate needs no matching feature.
+            fn __whisker_app_dispatch() -> ::whisker::runtime::view::Element {
+                ::whisker::__main_runtime::call_user_app(#fn_name)
+            }
+
+            const __WHISKER_APP: ::whisker::__main_runtime::Application =
+                ::whisker::__main_runtime::Application::Window(__whisker_app_dispatch);
+
+            // Typed Rust entry used by the native Desktop composition root. The
+            // generated executable links the application rlib directly, so this
+            // path needs neither a C ABI nor an encoded bridge payload.
+            #[doc(hidden)]
+            pub fn __whisker_application() -> ::whisker::runtime::view::Element {
+                __whisker_app_dispatch()
+            }
+        }
+    };
 
     // Deterministic hash of the app fn's token stream, so the
     // hot-reload runtime can ask "did the `app()` source change in this
@@ -211,22 +264,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let expanded = quote! {
         #func
 
-        // `call_user_app` is `#[inline(always)]` so the wrapper body
-        // lands in the USER crate's compilation unit. Whether it
-        // dispatches through `subsecond::call` or invokes `#fn_name()`
-        // directly is decided by `whisker`'s own `hot-reload` feature,
-        // so the user crate needs no matching feature.
-        fn __whisker_app_dispatch() -> ::whisker::runtime::view::Element {
-            ::whisker::__main_runtime::call_user_app(#fn_name)
-        }
-
-        // Typed Rust entry used by the native Desktop composition root. The
-        // generated executable links the application rlib directly, so this
-        // path needs neither a C ABI nor an encoded bridge payload.
-        #[doc(hidden)]
-        pub fn __whisker_application() -> ::whisker::runtime::view::Element {
-            __whisker_app_dispatch()
-        }
+        #entry
 
         /// Source hash read through the same hot-patch dispatch as the app
         /// body. Native Hosts use a changed value as the root-remount signal.
@@ -295,7 +333,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 invoke_module,
                 observe_module,
                 module_data,
-                __whisker_app_dispatch,
+                __WHISKER_APP,
                 __whisker_app_hash_dispatch,
             ) }
         }
@@ -470,6 +508,26 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             unsafe {
                 ::whisker::__driver_runtime::dispatch_resource_event(handle, event)
             }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_app_set_host(
+            host: *const ::whisker::__driver_abi::MobileAppHost,
+        ) {
+            unsafe { ::whisker::__driver_runtime::set_app_host(host) }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_start() -> bool {
+            ::whisker::__driver_runtime::start_app(__WHISKER_APP)
+        }
+
+        #[cfg(target_os = "macos")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_reopen() -> bool {
+            ::whisker::__driver_runtime::reopen_app()
         }
 
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]

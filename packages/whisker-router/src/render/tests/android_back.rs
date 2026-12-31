@@ -65,7 +65,6 @@ fn android_button_back_uses_a_small_slide_and_fade_without_scale() {
 struct FakeBack {
     handlers: Handlers<SystemBack>,
     enabled: Cell<bool>,
-    exits: Cell<u32>,
 }
 
 impl SystemBackSpec for FakeBack {
@@ -73,7 +72,6 @@ impl SystemBackSpec for FakeBack {
         Ok(Self {
             handlers: context.handlers,
             enabled: Cell::new(false),
-            exits: Cell::new(0),
         })
     }
 
@@ -83,10 +81,6 @@ impl SystemBackSpec for FakeBack {
 
     fn corner_radius(&self) -> Result<Option<f64>, ModuleError> {
         Ok(None)
-    }
-
-    fn exit_app(&self) {
-        self.exits.set(self.exits.get() + 1);
     }
 }
 
@@ -174,9 +168,6 @@ fn android_handles_back_itself_when_nothing_can_go_back() {
         nav.back().unwrap();
         flush();
         assert!(!back.enabled.get());
-
-        whisker::back::exit_app();
-        assert_eq!(back.exits.get(), 1);
     });
 }
 

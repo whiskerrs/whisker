@@ -27,6 +27,9 @@ use whisker_engine::whisker_protocol::{
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{FrameSink, LayoutOptions, MeasurementProvider};
+use whisker_runtime::app_host::Application;
+#[cfg(not(feature = "hot-reload"))]
+use whisker_runtime::app_host::WindowContent;
 use whisker_runtime::module::{ModuleHost, with_module_host};
 use whisker_runtime::view::Element;
 use whisker_runtime::{
@@ -133,7 +136,7 @@ struct MobileHotReload;
 impl MobileHotReload {
     fn new(
         _wake: RuntimeWakeHandle,
-        _application: fn() -> Element,
+        _content: WindowContent,
         _application_hash: fn() -> u64,
     ) -> Self {
         Self
@@ -245,7 +248,7 @@ pub unsafe fn create(
     invoke_module: InvokeModuleCallback,
     observe_module: ObserveModuleCallback,
     module_data: *mut c_void,
-    application: fn() -> Element,
+    application: Application,
     application_hash: fn() -> u64,
 ) -> *mut c_void {
     #[cfg(target_os = "android")]
@@ -289,9 +292,17 @@ pub unsafe fn create(
         registry,
         capabilities.protocol(),
     );
+    let runtime = RuntimeInstance::with_shared_context(&shared_runtime(), surface, wake.clone());
+    let Some(content) = runtime.content(application) else {
+        mobile_error(
+            "this app returns nothing from `app()`, so only `window::open` shows a window",
+        );
+        return std::ptr::null_mut();
+    };
+    let hot_reload = MobileHotReload::new(wake, content.clone(), application_hash);
     let mobile = Rc::new(MobileRuntime {
-        runtime: RuntimeInstance::with_shared_context(&shared_runtime(), surface, wake.clone()),
-        hot_reload: RefCell::new(MobileHotReload::new(wake, application, application_hash)),
+        runtime,
+        hot_reload: RefCell::new(hot_reload),
         modules: module_host(module_data, invoke_module, observe_module),
         resources: MobileResourceHost {
             callback: resource_command,
@@ -321,9 +332,10 @@ pub unsafe fn create(
     let start = {
         let mobile = mobile.clone();
         move || {
-            let started = mobile.start(application, |registrations| {
-                bootstrap(bootstrap_data, registrations)
-            });
+            let started = mobile.start(
+                move || content(),
+                |registrations| bootstrap(bootstrap_data, registrations),
+            );
             if started {
                 request_frame(request_data);
             }
@@ -757,13 +769,13 @@ pub unsafe fn dispatch_resource_event(
 impl MobileRuntime {
     fn start(
         &self,
-        application: fn() -> Element,
+        content: impl FnOnce() -> Element + 'static,
         bootstrap: impl FnOnce(&MobileBootstrap) -> bool,
     ) -> bool {
         if !self.host.is_open() {
             return false;
         }
-        if let Err(error) = with_module_host(&self.modules, || self.runtime.mount(application)) {
+        if let Err(error) = with_module_host(&self.modules, || self.runtime.mount(content)) {
             mobile_error(format_args!("Whisker mobile mount failed: {error}"));
             return false;
         }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::RuntimeContext;
+use crate::app_host::{self, Application, WindowContent};
 use crate::frame_timing::{FrameTiming, TimedProvider, now_if};
 use crate::module::{ModuleHost, with_module_host};
 use crate::reactive::{self, Owner};
@@ -970,6 +971,8 @@ pub struct RuntimeInstance {
     activations: RefCell<ActivationRecognizer>,
     wake_enabled: Arc<AtomicBool>,
     frame_timing: Cell<bool>,
+    /// `None` for a window that the app did not open itself.
+    content: Option<WindowContent>,
 }
 
 enum PendingHostEvent {
@@ -1282,8 +1285,12 @@ impl RuntimeInstance {
         });
         let owns_context = shared.is_none();
         let context = shared.unwrap_or_else(|| Rc::new(RuntimeContext::new(wake.clone())));
-        let window = Window::open(surface.clone(), wake.clone());
-        context.enter_or_stay(|| window::add(&window));
+        let (window, content) = context.enter_or_stay(|| {
+            let (id, content) = app_host::begin_window();
+            let window = Window::open(id, surface.clone(), wake.clone());
+            window::add(&window);
+            (window, content)
+        });
         Self {
             context,
             owns_context,
@@ -1297,6 +1304,18 @@ impl RuntimeInstance {
             activations: RefCell::new(ActivationRecognizer::default()),
             wake_enabled,
             frame_timing: Cell::new(false),
+            content,
+        }
+    }
+
+    /// What to mount: the content from `window::open`, or that of `application`. `None` when
+    /// neither has any.
+    #[doc(hidden)]
+    pub fn content(&self, application: Application) -> Option<WindowContent> {
+        match (&self.content, application) {
+            (Some(content), _) => Some(content.clone()),
+            (None, Application::Window(content)) => Some(Rc::new(content)),
+            (None, Application::Startup(_)) => None,
         }
     }
 

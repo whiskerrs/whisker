@@ -9,6 +9,8 @@
 #[doc(hidden)]
 pub mod abi;
 #[doc(hidden)]
+pub mod ffi_app;
+#[doc(hidden)]
 pub mod ffi_module;
 #[doc(hidden)]
 pub mod ffi_object;

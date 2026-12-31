@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 38;
+pub const MOBILE_ABI_MINOR: u16 = 39;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -673,6 +673,30 @@ pub type InvokeModuleCallback = extern "C" fn(
 pub type ObserveModuleCallback =
     extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, bool);
 
+/// How a window that Rust opens looks.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileWindowOptions {
+    pub title: WhiskerStringRef,
+    /// The size of the content in logical pixels, or 0 for the default.
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What the app can ask for outside every element. All run on the UI thread. A `window` is the
+/// `module_data` of a view. A null function is one that the platform does not have.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileAppHost {
+    /// Creates a window and its view before it returns, while Rust is running. Returns `false`
+    /// when it could not. `options` is borrowed.
+    pub open_window: Option<extern "C" fn(options: *const MobileWindowOptions) -> bool>,
+    pub focus_window: Option<extern "C" fn(window: *mut c_void)>,
+    pub close_window: Option<extern "C" fn(window: *mut c_void)>,
+    /// `window` is where the app asked for it, or null.
+    pub exit: Option<extern "C" fn(window: *mut c_void)>,
+}
+
 // These symbols are implemented in each user application by `#[whisker::main]`.
 // Declaring them here keeps the native Host header and the generated Rust
 // exports on one shared type-level Interface.
@@ -754,6 +778,15 @@ unsafe extern "C" {
         handle: *mut c_void,
         event: *const MobileResourceEvent,
     ) -> bool;
+    /// Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS or
+    /// Windows.
+    pub fn whisker_app_set_host(host: *const MobileAppHost);
+    /// Starts the app on the UI thread, once. Returns whether the Host has to open the first window
+    /// and end the app with the last one. Only on macOS.
+    pub fn whisker_app_start() -> bool;
+    /// Tells the app that the user started it again. Returns `false` when it does not handle that.
+    /// Runs on the UI thread. Only on macOS.
+    pub fn whisker_app_reopen() -> bool;
     /// Must run before the first `whisker_view_create`. Later calls do nothing.
     pub fn whisker_module_set_resolver(resolve: ResolveModuleCallback);
     /// Gives an `async` call its result. Runs on the UI thread. `data` holds `count` units of a

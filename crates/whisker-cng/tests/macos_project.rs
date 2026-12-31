@@ -141,7 +141,7 @@ fn application_links_and_embeds_the_rust_driver() {
     assert!(pbx.contains("libWhiskerDriver.dylib in Embed Frameworks"));
     assert!(pbx.contains("build-ios") && pbx.contains("$PLATFORM_NAME"));
     let delegate = std::fs::read_to_string(root.0.join("Sources/AppDelegate.swift")).unwrap();
-    assert!(delegate.contains("window.title = \"Mac Test\""));
+    assert!(delegate.contains("WhiskerWindows.start(title: \"Mac Test\")"));
 }
 #[test]
 fn deployment_targets_below_the_appkit_host_minimum_are_rejected() {

@@ -25,8 +25,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use whisker_runtime::reactive::{Owner, RwSignal, on_cleanup};
-use whisker_runtime::window_host;
+use whisker_runtime::reactive::{Owner, RwSignal};
 
 struct Entry {
     id: u64,
@@ -46,12 +45,6 @@ struct BackState {
     revision: RwSignal<u64>,
 }
 
-#[derive(Clone)]
-struct Exit {
-    window: *mut std::ffi::c_void,
-    leave: Rc<dyn Fn()>,
-}
-
 type SharedBackState = Rc<RefCell<BackState>>;
 
 whisker_runtime::window_local! {
@@ -60,11 +53,6 @@ whisker_runtime::window_local! {
         next_id: 0,
         revision: RwSignal::new(0),
     }));
-}
-
-whisker_runtime::runtime_local! {
-    /// One for each window that can leave the app, from the oldest to the newest.
-    static EXIT_APP: RefCell<Vec<Exit>> = RefCell::default();
 }
 
 fn state() -> SharedBackState {
@@ -118,7 +106,7 @@ impl Drop for BackGuard {
 /// // Root screen: confirm before leaving the app.
 /// let show_exit_dialog = RwSignal::new(false);
 /// let _guard = back::on_back(move || show_exit_dialog.set(true));
-/// // The dialog's "exit" button then calls `back::exit_app()`.
+/// // The dialog's "exit" button then calls `app::exit()`.
 /// ```
 ///
 /// # Panics
@@ -150,41 +138,6 @@ pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
         id,
         state: Rc::downgrade(&state),
     }
-}
-
-/// Trigger the platform's default back-out-of-the-app behavior
-/// (Android: finish or move the task to the background, matching what
-/// an unhandled back press would have done). Call from an [`on_back`]
-/// handler once the user confirms leaving. No-op where no platform
-/// exit is wired (iOS, or no router mounted).
-pub fn exit_app() {
-    let here = window_host();
-    let exit = EXIT_APP.with(|exits| {
-        let exits = exits.borrow();
-        let own = exits.iter().rfind(|exit| exit.window == here);
-        own.or(exits.last()).cloned()
-    });
-    if let Some(exit) = exit {
-        (exit.leave)();
-    }
-}
-
-/// Framework wiring: install the platform exit implementation
-/// [`exit_app`] calls. Registered by the platform gesture component.
-pub fn set_exit_impl(f: impl Fn() + 'static) {
-    let leave: Rc<dyn Fn()> = Rc::new(f);
-    let exit = Exit {
-        window: window_host(),
-        leave: leave.clone(),
-    };
-    EXIT_APP.with(|exits| exits.borrow_mut().push(exit));
-    on_cleanup(move || {
-        EXIT_APP.with(|exits| {
-            exits
-                .borrow_mut()
-                .retain(|exit| !Rc::ptr_eq(&exit.leave, &leave))
-        });
-    });
 }
 
 /// Framework wiring: whether an active (non-paused) handler exists
@@ -304,24 +257,6 @@ mod tests {
             top_owner.pause();
             assert!(dispatch());
             assert_eq!(*hits.borrow(), vec!["under"]);
-        });
-    }
-
-    #[test]
-    fn exit_app_routes_through_the_installed_impl() {
-        __in_window(|| {
-            let hits = Rc::new(Cell::new(0));
-            let h = hits.clone();
-            exit_app();
-            let older = Owner::new(None);
-            older.with(|| set_exit_impl(move || h.set(h.get() + 1)));
-            let newer = Owner::new(None);
-            newer.with(|| set_exit_impl(|| panic!("its owner is gone")));
-            newer.dispose();
-            exit_app();
-            older.dispose();
-            exit_app();
-            assert_eq!(hits.get(), 1);
         });
     }
 

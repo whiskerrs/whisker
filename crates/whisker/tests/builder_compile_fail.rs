@@ -6,4 +6,5 @@ fn required_component_and_view_props_are_checked_by_the_builder_type() {
     tests.compile_fail("tests/ui/view_reference.rs");
     tests.compile_fail("tests/ui/view_style.rs");
     tests.compile_fail("tests/ui/unsupported_data.rs");
+    tests.compile_fail("tests/ui/main_return_type.rs");
 }

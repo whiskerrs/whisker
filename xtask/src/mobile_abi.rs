@@ -62,6 +62,8 @@ const MOBILE_TYPES: &[&str] = &[
     "MobileModuleArgument",
     "MobileModuleAnswer",
     "MobileModuleClass",
+    "MobileWindowOptions",
+    "MobileAppHost",
 ];
 
 const CALLBACKS: &[(&str, &str)] = &[

@@ -51,15 +51,6 @@ class SystemBack(private val context: ModuleContext) : SystemBackSpec() {
         return (radius / activity.resources.displayMetrics.density).toDouble()
     }
 
-    /** Goes back without this callback, so that Android closes the app or sends it to the background. */
-    override fun exitApp() {
-        val activity = context.currentActivity as? ComponentActivity ?: return
-        val enabled = callback.isEnabled
-        callback.isEnabled = false
-        activity.onBackPressedDispatcher.onBackPressed()
-        callback.isEnabled = enabled
-    }
-
     override fun close() {
         callback.remove()
     }

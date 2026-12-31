@@ -5,8 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Poll, Waker};
 
-use whisker_driver_sys::ModuleResultCallback;
+use whisker_driver_sys::{MobileAppHost, MobileWindowOptions, ModuleResultCallback};
 use whisker_runtime::ElementTag;
+use whisker_runtime::app_host::{self, WindowOptions};
 use whisker_runtime::event::BindType;
 use whisker_runtime::module::{ModuleSubscription, PlatformModule};
 use whisker_runtime::module_object::{self, Argument, Id, Object};
@@ -386,7 +387,7 @@ fn open() -> *mut c_void {
             invoke,
             observe,
             HOST.get() as *mut c_void,
-            application,
+            Application::Window(application),
             || 0,
         )
     }
@@ -935,4 +936,86 @@ fn the_values_of_the_runtime_outlive_every_window() {
         assert_eq!(count, expected);
         finish(handle);
     }
+}
+
+thread_local! {
+    static OPENED: RefCell<Vec<(String, f32, f32, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" fn open_window(options: *const MobileWindowOptions) -> bool {
+    if REFUSED.get() {
+        return false;
+    }
+    // SAFETY: the options are valid during the call, and the title is UTF-8.
+    let (title, options) = unsafe {
+        let options = &*options;
+        let title = std::slice::from_raw_parts(options.title.ptr.cast(), options.title.len);
+        (String::from_utf8(title.to_vec()).unwrap(), options)
+    };
+    let handle = open();
+    HANDLE.set(handle);
+    let opened = (title, options.width, options.height, handle as usize);
+    OPENED.with_borrow_mut(|windows| windows.push(opened));
+    true
+}
+
+extern "C" fn close_window(window: *mut c_void) {
+    log(format!("close {}", window as usize));
+}
+
+fn startup() {
+    log("startup");
+    app_host::on_reopen(Rc::new(|| log("reopen")));
+}
+
+#[test]
+fn rust_opens_windows_through_the_host() {
+    let host = MobileAppHost {
+        open_window: Some(open_window),
+        focus_window: None,
+        close_window: Some(close_window),
+        exit: None,
+    };
+    // SAFETY: the functions live as long as the process.
+    unsafe { crate::ffi_app::set_app_host(&host) };
+    use_test_loop();
+    assert!(crate::ffi_app::start(Application::Window(application)));
+    assert!(!crate::ffi_app::reopen());
+    assert!(!crate::ffi_app::start(Application::Startup(startup)));
+    assert_eq!(windows(), 0);
+    assert!(crate::ffi_app::reopen());
+    assert_eq!(take_log(), ["startup", "reopen"]);
+
+    HOST.set(5);
+    let content = || {
+        log("content");
+        application()
+    };
+    let options = WindowOptions::new("Größe").size(300.0, 200.0);
+    let window = shared_runtime()
+        .enter(|| app_host::open_window(&options, Rc::new(content)))
+        .unwrap();
+    let opened = OPENED.take();
+    assert_eq!(opened, [("Größe".to_owned(), 300.0, 200.0, opened[0].3)]);
+    draw(HANDLE.get());
+    assert_eq!(
+        take_log().iter().filter(|line| *line == "content").count(),
+        1
+    );
+    shared_runtime().enter(|| {
+        app_host::focus_window(window);
+        app_host::close_window(window);
+        app_host::exit_app();
+    });
+    assert_eq!(take_log(), ["close 5"]);
+    finish(HANDLE.get());
+
+    REFUSED.set(true);
+    let refused = shared_runtime().enter(|| app_host::open_window(&options, Rc::new(application)));
+    REFUSED.set(false);
+    assert!(matches!(
+        refused,
+        Err(whisker_runtime::ModuleError::Host { .. })
+    ));
+    assert_eq!(windows(), 0);
 }

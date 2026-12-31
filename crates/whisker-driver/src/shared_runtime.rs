@@ -57,6 +57,7 @@ fn start() -> Rc<RuntimeContext> {
             waker.wake_by_ref();
         }
     })));
+    crate::ffi_app::connect(&runtime);
     let driven = Rc::downgrade(&runtime);
     let driver = host_loop::spawn(Box::pin(poll_fn(move |context| {
         let Some(runtime) = driven.upgrade().filter(|runtime| !runtime.is_shut_down()) else {

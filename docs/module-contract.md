@@ -2111,7 +2111,14 @@ fn app() {
 }
 
 fn show_main() {
-    let _ = window::open(WindowOptions::new("Notes"), || render! { Home() });
+    if let Some(window) = MAIN.with(Cell::get) {
+        return window.focus();
+    }
+    let _ = window::open(WindowOptions::new("Notes"), || {
+        MAIN.with(|main| main.set(Some(window::current())));
+        on_cleanup(|| MAIN.with(|main| main.set(None)));
+        render! { Home() }
+    });
 }
 ```
 
@@ -2122,9 +2129,11 @@ fn show_main() {
   app that shares code writes two under `cfg`. Any other return type is a compile
   error.
 - **`app::on_reopen` treats a Dock click on macOS and a second launch on Windows and
-  Linux as the same thing.** Without one, Whisker brings the existing window to the
-  front.
-- `app::exit()` replaces `back::exit_app()`.
+  Linux as the same thing.** It runs even while a window is open, so the example
+  keeps its window in `MAIN`, a `runtime_local!`. Without a registration, Whisker
+  brings the existing window to the front.
+- `app::exit()` ends a desktop app. On Android it does what the back button does when
+  nothing handles it. On iOS and the Web it does nothing.
 
 ### Confirming that a window may close
 

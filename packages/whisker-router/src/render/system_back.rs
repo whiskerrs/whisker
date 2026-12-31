@@ -33,7 +33,6 @@ pub(crate) trait SystemBackSpec {
     fn set_enabled(&self, enabled: bool);
     /// The radius of the display's corners in dp, or `None` before there is an Activity.
     fn corner_radius(&self) -> Result<Option<f64>, ModuleError>;
-    fn exit_app(&self);
 }
 
 #[whisker::handlers]
@@ -103,7 +102,6 @@ pub(super) fn install(nav: RouterHandle) {
         Err(error) => panic!("the system back could not be observed: {error}"),
     };
     on_mount(move || back.read_corner_radius());
-    whisker::back::set_exit_impl(move || back.exit_app());
 
     // Read from the state, because a `Stack` registers its bridge only after the state changed.
     let enabled = computed(move || {

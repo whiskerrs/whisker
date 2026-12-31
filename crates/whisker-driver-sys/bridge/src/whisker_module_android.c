@@ -29,8 +29,8 @@ typedef struct {
 
 static JavaVM* g_vm;
 static jclass g_glue;
-static jmethodID g_resolve, g_describe, g_answered;
-static jclass g_class, g_string;
+static jmethodID g_resolve, g_describe, g_answered, g_exit, g_back;
+static jclass g_class, g_string, g_activity;
 static jfieldID g_class_check, g_class_glue, g_class_methods, g_class_view;
 
 static JNIEnv* current_env(void) {
@@ -370,6 +370,17 @@ static void JNICALL cancel_request(JNIEnv* env, jclass glue, jlong number) {
     whisker_module_cancel_request(number);
 }
 
+static void exit_app(void* window) {
+    JNIEnv* env = current_env();
+    (*env)->CallStaticVoidMethod(env, g_glue, g_exit, whisker_android_view(window));
+}
+
+// What AndroidX does when nothing handles back, whatever handlers the Activity has.
+static void JNICALL leave_activity(JNIEnv* env, jclass glue, jobject activity) {
+    (void)glue;
+    (*env)->CallNonvirtualVoidMethod(env, activity, g_activity, g_back);
+}
+
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     g_vm = vm;
     jclass glue = (*env)->FindClass(env, "rs/whisker/module/ModuleGlue");
@@ -384,6 +395,10 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
     if (string == NULL) return false;
     g_string = (*env)->NewGlobalRef(env, string);
     (*env)->DeleteLocalRef(env, string);
+    jclass activity = (*env)->FindClass(env, "android/app/Activity");
+    if (activity == NULL) return false;
+    g_activity = (*env)->NewGlobalRef(env, activity);
+    (*env)->DeleteLocalRef(env, activity);
     static const JNINativeMethod natives[] = {
         {"nativeFinish", "(JZJLjava/lang/Object;)V", (void*)finish},
         {"nativeNotify", "(JI[BI)V", (void*)notify},
@@ -395,16 +410,21 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
         {"nativeAskClass", "(Ljava/lang/String;JI[BI[B)I", (void*)ask_class},
         {"nativeRequest", "(Ljava/lang/String;JI[BIJ)V", (void*)request},
         {"nativeCancelRequest", "(J)V", (void*)cancel_request},
+        {"nativeLeave", "(Landroid/app/Activity;)V", (void*)leave_activity},
     };
     if ((*env)->RegisterNatives(env, g_glue, natives, sizeof natives / sizeof *natives) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
     g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
     g_answered = (*env)->GetStaticMethodID(env, g_glue, "answered", "(J[B)V");
+    g_exit = (*env)->GetStaticMethodID(env, g_glue, "exit", "(Landroid/view/View;)V");
+    g_back = (*env)->GetMethodID(env, g_activity, "onBackPressed", "()V");
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");
     g_class_glue = (*env)->GetFieldID(env, g_class, "glue", "Ljava/lang/Class;");
     g_class_methods = (*env)->GetFieldID(env, g_class, "methods", "[Ljava/lang/String;");
     g_class_view = (*env)->GetFieldID(env, g_class, "view", "I");
-    if (g_resolve == NULL || g_describe == NULL || g_answered == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL || g_class_view == NULL) return false;
+    if (g_resolve == NULL || g_describe == NULL || g_answered == NULL || g_exit == NULL || g_back == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL || g_class_view == NULL) return false;
+    static const WhiskerMobileAppHost host = {.exit = exit_app};
+    whisker_app_set_host(&host);
     whisker_module_set_resolver(resolve_module);
     return true;
 }

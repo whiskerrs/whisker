@@ -15,6 +15,8 @@
 //!   thread from background work.
 
 pub mod anim_hook;
+#[doc(hidden)]
+pub mod app_host;
 mod background_resources;
 mod dispatch;
 #[cfg(target_os = "linux")]
@@ -72,6 +74,7 @@ pub use element_registry::{
     ElementRegistryError,
 };
 pub use frame_timing::FrameTiming;
+pub use module_object::ModuleError;
 pub use native_surface::{NativeSurface, SurfaceHandle};
 pub use runtime_context::RuntimeContext;
 #[doc(hidden)]
