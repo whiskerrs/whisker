@@ -2,16 +2,40 @@ package rs.whisker.module
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.view.View
-import rs.whisker.runtime.WhiskerAppContext
+import java.lang.ref.WeakReference
+import rs.whisker.runtime.AttachedViews
 import rs.whisker.runtime.WhiskerFrameClient
 import rs.whisker.runtime.WhiskerFrameHost
 
-/** What a module's class receives when Rust creates it. */
-public class ModuleContext(public val applicationContext: Context) {
-    /** The Activity of the frontmost Whisker view, or `null` when there is none. */
+/**
+ * What a module's class receives when Rust creates it.
+ *
+ * It belongs to the window that Rust created the object in, which is one `WhiskerView`. An object
+ * in `runtime_local!` has no window, so its context follows the frontmost one.
+ */
+public class ModuleContext internal constructor(
+    public val applicationContext: Context,
+    private val window: WeakReference<View>?,
+) {
+    /** Follows the frontmost window. */
+    public constructor(applicationContext: Context) : this(applicationContext, null)
+
+    /** The `WhiskerView` of the window, or `null` while there is none on screen. */
+    public val whiskerView: View?
+        get() = if (window == null) AttachedViews.frontmost else window.get()?.takeIf { it in AttachedViews }
+
+    /** The Activity of the window, or `null` while there is none on screen. */
     public val currentActivity: Activity?
-        get() = WhiskerAppContext.shared.currentActivity
+        get() = whiskerView?.context?.findActivity()
+}
+
+/** Dialogs, Compose, and themes wrap the Activity. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext?.findActivity()
+    else -> null
 }
 
 /** The space that layout has for the content of a View, in dp. */
@@ -32,16 +56,20 @@ public fun interface FrameCallback {
 }
 
 /** What a View's class receives when Whisker places it. */
-public class ViewContext(
+public class ViewContext internal constructor(
     /** The Context of the screen, for creating Android views. */
     public val context: Context,
+    /** The `WhiskerView` that the View is placed in. `null` in tests. */
+    public val whiskerView: View?,
 ) {
+    public constructor(context: Context) : this(context, null)
+
     public val applicationContext: Context
         get() = context.applicationContext
 
-    /** The Activity of the frontmost Whisker view, or `null` when there is none. */
+    /** The Activity that the View is placed in, or `null` when there is none. */
     public val currentActivity: Activity?
-        get() = WhiskerAppContext.shared.currentActivity
+        get() = context.findActivity()
 
     internal var frames: ViewFrames? = null
 

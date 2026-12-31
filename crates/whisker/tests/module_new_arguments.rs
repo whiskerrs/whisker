@@ -49,7 +49,7 @@ impl NativeClass for AlbumClass {
 
     fn call(&self, method: u32, arguments: &[Argument<'_>]) -> Result<Answer, Thrown> {
         if method == 0 {
-            CREATED.set(format!("{:?}", &arguments[1..]));
+            CREATED.set(format!("{:?}", &arguments[1..arguments.len() - 1]));
         }
         Ok(Answer::default())
     }

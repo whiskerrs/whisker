@@ -6,8 +6,6 @@ import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import rs.whisker.module.ModuleContext
-import rs.whisker.runtime.RuntimeAttachedListener
-import rs.whisker.runtime.WhiskerAppContext
 
 /** For displays that are square, or on Android 11 and older, which do not report their corners. */
 private const val DEFAULT_CORNER_RADIUS_DP = 24.0
@@ -36,17 +34,8 @@ class SystemBack(private val context: ModuleContext) : SystemBackSpec() {
         override fun handleOnBackPressed() = onCommit()
     }
 
-    /** The first screen is created before the view has an Activity. */
-    private val attached = object : RuntimeAttachedListener {
-        override fun onRuntimeAttached() {
-            val activity = context.currentActivity as? ComponentActivity ?: return
-            WhiskerAppContext.shared.removeOnRuntimeAttachedListener(this)
-            activity.onBackPressedDispatcher.addCallback(callback)
-        }
-    }
-
     init {
-        WhiskerAppContext.shared.addOnRuntimeAttachedListener(attached)
+        (context.currentActivity as? ComponentActivity)?.onBackPressedDispatcher?.addCallback(callback)
     }
 
     override fun setEnabled(enabled: Boolean) {
@@ -72,7 +61,6 @@ class SystemBack(private val context: ModuleContext) : SystemBackSpec() {
     }
 
     override fun close() {
-        WhiskerAppContext.shared.removeOnRuntimeAttachedListener(attached)
         callback.remove()
     }
 }

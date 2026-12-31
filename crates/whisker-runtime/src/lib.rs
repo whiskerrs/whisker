@@ -92,3 +92,5 @@ pub use surface_runtime::{
     SurfaceRuntime, standard_element_registrations,
 };
 pub use viewport::{Viewport, viewport};
+#[doc(hidden)]
+pub use window::window_host;

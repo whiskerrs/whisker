@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
 use crate::SurfaceRuntime;
@@ -19,6 +20,8 @@ pub(crate) struct Window {
     closed: Cell<bool>,
     surface: Option<SurfaceRuntime>,
     wake: Option<RuntimeWakeHandle>,
+    /// What the Host knows the window by, or null.
+    pub(crate) host: Cell<*mut c_void>,
     /// Whether renderer calls are free to change the surface without opening a batch.
     in_turn: Cell<bool>,
     pub(crate) renderer: RefCell<Option<Rc<dyn DynRenderer>>>,
@@ -36,6 +39,7 @@ impl Window {
             closed: Cell::new(false),
             surface: None,
             wake: None,
+            host: Cell::new(std::ptr::null_mut()),
             in_turn: Cell::new(false),
             renderer: RefCell::default(),
             operations: RefCell::default(),
@@ -144,6 +148,13 @@ impl Drop for Entered {
             with_runtime(|rt| rt.window = before);
         }
     }
+}
+
+/// What the Host knows the current window by. Null outside every window, and once the Host has
+/// closed the window.
+#[doc(hidden)]
+pub fn window_host() -> *mut c_void {
+    Window::current().host.get()
 }
 
 /// Runs `f` as code outside every window.

@@ -373,6 +373,8 @@ pub enum Argument<'a> {
     Borrowed(&'a [u8]),
     /// The number of an `async` call, which the Host gives back to [`finish`].
     Call(i64),
+    /// The window that the call belongs to.
+    Window,
 }
 
 /// The position of an enum's case. Implemented by `#[whisker::data]`.

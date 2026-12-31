@@ -11,7 +11,7 @@ import rs.whisker.runtime.WhiskerInsetsDispatcher
  * the keyboard. A view has only one insets listener, so modules share the dispatcher's.
  */
 class Keyboard(private val context: ModuleContext) : KeyboardSpec() {
-    private val registration = WhiskerInsetsDispatcher.addListener { insets ->
+    private val registration = WhiskerInsetsDispatcher.addListener(context) { insets ->
         context.currentActivity?.let { activity ->
             // Measured from the bottom of the window, so it covers the navigation bar too.
             val bottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom

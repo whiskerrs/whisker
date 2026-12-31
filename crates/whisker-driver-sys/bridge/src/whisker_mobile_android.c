@@ -65,6 +65,10 @@ static bool clear_exception(JNIEnv* env) {
     return true;
 }
 
+jobject whisker_android_view(void* data) {
+    return data == NULL ? NULL : ((WhiskerAndroidView*)data)->surface;
+}
+
 static jobject local_view(JNIEnv* env, WhiskerAndroidView* view) {
     return view != NULL && view->surface != NULL ? (*env)->NewLocalRef(env, view->surface) : NULL;
 }

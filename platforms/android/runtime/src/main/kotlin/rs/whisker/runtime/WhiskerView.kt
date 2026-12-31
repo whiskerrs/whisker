@@ -56,11 +56,7 @@ private class ScrollOffsetBatch(val nodes: LongArray, val offsets: FloatArray)
 class WhiskerView(context: Context) :
     WhiskerContainerView(context),
     Choreographer.FrameCallback,
-    WhiskerFrameHost,
-    WhiskerRuntimeOwner {
-    override val runtimeContext: Context
-        get() = context
-
+    WhiskerFrameHost {
     private val choreographer = Choreographer.getInstance()
     private var nativeHandle = 0L
     private var creatingRuntime = false
@@ -390,7 +386,7 @@ class WhiskerView(context: Context) :
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         bindLifecycleOwner()
-        WhiskerAppContext.pushRuntimeOwner(this)
+        AttachedViews.add(this)
         mountWhenSized()
         resumeRuntime()
     }
@@ -440,7 +436,7 @@ class WhiskerView(context: Context) :
         cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
         pendingContinuousEvents.clear()
-        WhiskerAppContext.popRuntimeOwner(this)
+        AttachedViews.remove(this)
         super.onDetachedFromWindow()
     }
 
@@ -498,7 +494,7 @@ class WhiskerView(context: Context) :
         scene.clear()
         viewFrames.clear()
         pendingContinuousEvents.clear()
-        WhiskerAppContext.popRuntimeOwner(this)
+        AttachedViews.remove(this)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {

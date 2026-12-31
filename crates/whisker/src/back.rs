@@ -25,7 +25,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use whisker_runtime::reactive::{Owner, RwSignal};
+use whisker_runtime::reactive::{Owner, RwSignal, on_cleanup};
 
 struct Entry {
     id: u64,
@@ -56,7 +56,8 @@ whisker_runtime::window_local! {
 }
 
 whisker_runtime::runtime_local! {
-    static EXIT_APP: RefCell<Option<Rc<dyn Fn()>>> = RefCell::default();
+    /// One for each window that can leave the app, from the oldest to the newest.
+    static EXIT_APP: RefCell<Vec<Rc<dyn Fn()>>> = RefCell::default();
 }
 
 fn state() -> SharedBackState {
@@ -150,7 +151,7 @@ pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
 /// handler once the user confirms leaving. No-op where no platform
 /// exit is wired (iOS, or no router mounted).
 pub fn exit_app() {
-    let f = EXIT_APP.with(|exit| exit.borrow().clone());
+    let f = EXIT_APP.with(|exit| exit.borrow().last().cloned());
     if let Some(f) = f {
         f();
     }
@@ -159,11 +160,11 @@ pub fn exit_app() {
 /// Framework wiring: install the platform exit implementation
 /// [`exit_app`] calls. Registered by the platform gesture component.
 pub fn set_exit_impl(f: impl Fn() + 'static) {
-    let f = whisker_runtime::lifetime::Scoped::new(f);
-    let f: Rc<dyn Fn()> = Rc::new(move || {
-        f.with(|f| f());
+    let f: Rc<dyn Fn()> = Rc::new(f);
+    EXIT_APP.with(|exit| exit.borrow_mut().push(f.clone()));
+    on_cleanup(move || {
+        EXIT_APP.with(|exit| exit.borrow_mut().retain(|kept| !Rc::ptr_eq(kept, &f)));
     });
-    EXIT_APP.with(|exit| exit.replace(Some(f)));
 }
 
 /// Framework wiring: whether an active (non-paused) handler exists
@@ -293,6 +294,9 @@ mod tests {
             let h = hits.clone();
             exit_app();
             set_exit_impl(move || h.set(h.get() + 1));
+            let newer = Owner::new(None);
+            newer.with(|| set_exit_impl(|| panic!("its owner is gone")));
+            newer.dispose();
             exit_app();
             assert_eq!(hits.get(), 1);
         });

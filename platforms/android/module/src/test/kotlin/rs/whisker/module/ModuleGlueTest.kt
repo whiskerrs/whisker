@@ -411,6 +411,8 @@ class ModuleGlueTest {
         val nodes = object : ModuleGlue.ViewNodes {
             override val context = ContextWrapper(null)
 
+            override val whiskerView = null
+
             override val frames = null
 
             override fun find(node: Long) = placed[node]

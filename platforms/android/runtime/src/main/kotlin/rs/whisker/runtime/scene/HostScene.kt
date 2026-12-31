@@ -679,6 +679,8 @@ internal class HostScene(
     private val viewNodes = object : ModuleGlue.ViewNodes {
         override val context: Context get() = this@HostScene.context
 
+        override val whiskerView: View get() = root
+
         override val frames: WhiskerFrameHost? get() = root as? WhiskerFrameHost
 
         override fun find(node: Long): ModuleView? = moduleViews.get(node)

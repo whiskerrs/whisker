@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 36;
+pub const MOBILE_ABI_MINOR: u16 = 37;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -46,6 +46,8 @@ pub const MODULE_ARGUMENT_NUMBER: u32 = 3;
 pub const MODULE_ARGUMENT_BYTES: u32 = 4;
 /// A `&[u8]`, to which `text` points during the call.
 pub const MODULE_ARGUMENT_BORROWED: u32 = 5;
+/// The integer is the `module_data` of the window that the call belongs to, or 0.
+pub const MODULE_ARGUMENT_WINDOW: u32 = 6;
 
 pub const MODULE_ANSWER_BYTES: u32 = 0;
 pub const MODULE_ANSWER_UTF8: u32 = 1;

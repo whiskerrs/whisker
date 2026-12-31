@@ -2,6 +2,8 @@ package rs.whisker.module
 
 import android.content.Context
 import android.view.Surface
+import android.view.View
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -49,13 +51,13 @@ public object ModuleGlue {
     private var objects = arrayOfNulls<ModuleObject>(16)
     private var ids = LongArray(16)
 
+    /** [window] is the `WhiskerView` that Rust creates an object in, or `null` without one. */
     @JvmStatic
-    public val context: ModuleContext by lazy(LazyThreadSafetyMode.NONE) {
-        ModuleContext(
-            checkNotNull(WhiskerApplication.appContext) {
-                "Whisker has no application context yet"
-            },
-        )
+    public fun context(window: View?): ModuleContext {
+        val application = checkNotNull(WhiskerApplication.appContext) {
+            "Whisker has no application context yet"
+        }
+        return ModuleContext(application, window?.let(::WeakReference))
     }
 
     /** [methods] alternates names and JNI signatures, in the order of the method numbers. */
@@ -77,6 +79,9 @@ public object ModuleGlue {
     /** Where [applyViews] finds the View of a node and puts a new one. */
     public interface ViewNodes {
         public val context: Context
+
+        /** `null` in tests. */
+        public val whiskerView: View?
 
         /** `null` in tests. */
         public val frames: WhiskerFrameHost?
@@ -148,7 +153,7 @@ public object ModuleGlue {
         val id = reader.integer()
         val glue = synchronized(classes) { views.getOrNull(reader.integer().toInt() - 1) } ?: return null
         val frames = nodes.frames?.let(::ViewFrames)
-        val created = glue.create(ViewContext(nodes.context).also { it.frames = frames })
+        val created = glue.create(ViewContext(nodes.context, nodes.whiskerView).also { it.frames = frames })
         created.glue = glue
         created.frames = frames
         AppEventReceivers.add(created)

@@ -604,7 +604,8 @@ pub(crate) fn methods(object: Ident, mut item: ItemTrait) -> Result<TokenStream>
     let new_arguments = parameters(new);
     let new_names: Vec<_> = new.arguments.iter().map(|(name, _)| name).collect();
     let new_types: Vec<_> = new.arguments.iter().map(|(_, ty)| rust_type(ty)).collect();
-    let new_crossing = boundary(new, quote!(__id));
+    let mut new_crossing = boundary(new, quote!(__id));
+    new_crossing.push(quote!(__m::Argument::Window));
     let create = contract::CREATE;
     let error = error_type(new);
 

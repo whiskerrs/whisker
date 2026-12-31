@@ -1,13 +1,14 @@
 package rs.whisker.modules.firebasemessaging
 
+import android.app.Activity
 import android.content.Intent
+import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.core.util.Consumer
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.CopyOnWriteArrayList
-import rs.whisker.runtime.RuntimeAttachedListener
-import rs.whisker.runtime.WhiskerAppContext
+import rs.whisker.module.AppEvents
 
 /** Android creates it for each message, also in a process where Rust does not run. */
 class WhiskerMessagingService : FirebaseMessagingService() {
@@ -20,7 +21,7 @@ class WhiskerMessagingService : FirebaseMessagingService() {
 }
 
 /** Kept for the life of the process. The service calls it on its own thread. */
-internal object MessagingEvents {
+internal object MessagingEvents : AppEvents {
     val messages = CopyOnWriteArrayList<MessageListener>()
     val tokens = CopyOnWriteArrayList<TokenListener>()
     private val taps = mutableListOf<TapListener>()
@@ -29,32 +30,22 @@ internal object MessagingEvents {
     private var untaken: MessageData? = null
     private val seenIds = mutableSetOf<String>()
 
-    private var activity: ComponentActivity? = null
     private val newIntents = Consumer<Intent> { intent ->
+        if (taps.isEmpty()) return@Consumer
         messageIn(intent)?.let { message -> taps.toList().forEach { it.receive(message) } }
     }
-    // The Activity that shows Whisker can change.
-    private val attached = RuntimeAttachedListener {
-        val current = WhiskerAppContext.shared.currentActivity as? ComponentActivity
-        if (current != null && current !== activity) {
-            activity?.removeOnNewIntentListener(newIntents)
-            current.addOnNewIntentListener(newIntents)
-            activity = current
-        }
+
+    override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+        (activity as? ComponentActivity)?.addOnNewIntentListener(newIntents)
     }
 
     fun add(listener: TapListener) {
         taps += listener
-        if (taps.size == 1) WhiskerAppContext.shared.addOnRuntimeAttachedListener(attached)
     }
 
     fun remove(listener: TapListener, last: MessageData?) {
         taps -= listener
-        if (taps.isNotEmpty()) return
-        WhiskerAppContext.shared.removeOnRuntimeAttachedListener(attached)
-        activity?.removeOnNewIntentListener(newIntents)
-        activity = null
-        if (last != null) untaken = last
+        if (taps.isEmpty() && last != null) untaken = last
     }
 
     fun takeInitialMessage(launch: Intent?): MessageData? =

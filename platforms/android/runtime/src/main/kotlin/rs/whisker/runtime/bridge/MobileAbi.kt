@@ -12,7 +12,7 @@ internal object MobileAbi {
     const val VALUE_MAP: Int = 7
     const val VALUE_ERROR: Int = 8
     const val MOBILE_ABI_MAJOR: Int = 2
-    const val MOBILE_ABI_MINOR: Int = 36
+    const val MOBILE_ABI_MINOR: Int = 37
     const val FRAME_PROTOCOL_MAJOR: Int = 1
     const val FRAME_PROTOCOL_MINOR: Int = 5
     const val CAPABILITY_ELLIPTICAL_BORDER_RADIUS: Long = 0x0001
@@ -44,6 +44,7 @@ internal object MobileAbi {
     const val MODULE_ARGUMENT_NUMBER: Int = 3
     const val MODULE_ARGUMENT_BYTES: Int = 4
     const val MODULE_ARGUMENT_BORROWED: Int = 5
+    const val MODULE_ARGUMENT_WINDOW: Int = 6
     const val MODULE_ANSWER_BYTES: Int = 0
     const val MODULE_ANSWER_UTF8: Int = 1
     const val MODULE_ANSWER_UTF16: Int = 2

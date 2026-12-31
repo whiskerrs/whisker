@@ -550,6 +550,7 @@ final class HostScene {
             ModuleGlue.applyViews(
                 UnsafeRawBufferPointer(start: operation.payload, count: operation.payload_count),
                 frames: root as? WhiskerFrameHost,
+                whiskerView: root,
                 find: { nodes[$0]?.moduleView },
                 place: { node, created in
                     guard let node = nodes[node] else { preconditionFailure("a View without a node") }

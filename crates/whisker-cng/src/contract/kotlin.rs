@@ -483,14 +483,14 @@ fn glue(
 
     writeln!(
         out,
-        "    @JvmStatic\n    fun new{}({}) {{",
+        "    @JvmStatic\n    fun new{}({}, window: android.view.View?) {{",
         syntax::CREATE,
         parameters(contract, constructor)
     )?;
     writeln!(
         out,
         "        ModuleGlue.attach(id, {class}({}))\n    }}",
-        std::iter::once("ModuleGlue.context".to_owned())
+        std::iter::once("ModuleGlue.context(window)".to_owned())
             .chain(passed(contract, constructor))
             .collect::<Vec<_>>()
             .join(", ")
@@ -598,7 +598,7 @@ fn registration(
             out,
             "            \"new{}\", \"{}\",",
             syntax::CREATE,
-            signature(contract, constructor)
+            signature(contract, constructor).replace(")V", "Landroid/view/View;)V")
         )?;
         writeln!(out, "            \"close{}\", \"(J)V\",", syntax::CLOSE)?;
         writeln!(out, "            \"cancel{}\", \"(JJ)V\",", syntax::CANCEL)?;
@@ -790,7 +790,7 @@ mod tests {
             "        is Dried.Module -> position(1)\n",
             "    public class All : a.paint.Spilled()\n    public data class Some(val amount: kotlin.Double) : a.paint.Spilled()\n",
             "    val code: Int,\n    override val message: String,\n) : kotlin.Exception(), rs.whisker.module.ModuleFailure {\n",
-            "    fun new0(id: Long, a0: ByteArray, a1: ByteArray) {\n        ModuleGlue.attach(id, Paint(ModuleGlue.context, ModuleReader(a0).readBrush(), ModuleReader(a1).optional { it.text() }))\n",
+            "    fun new0(id: Long, a0: ByteArray, a1: ByteArray, window: android.view.View?) {\n        ModuleGlue.attach(id, Paint(ModuleGlue.context(window), ModuleReader(a0).readBrush(), ModuleReader(a1).optional { it.text() }))\n",
             "        return ModuleWriter().apply { list((ModuleGlue.get(id) as Paint).fill(ModuleReader(a0).readShade(), ModuleReader(a1).optional { it.readSpace() }, ModuleReader(a2).list { it.list { it.position() } })) { put(it) } }.finish()\n",
             "    fun why_4(id: Long, a0: Long): ByteArray {\n",
             ".why(casesOfDried[a0.toInt()])",
@@ -810,7 +810,7 @@ mod tests {
             );
         }
         for expected in [
-            "\"new0\", \"(J[B[B)V\"",
+            "\"new0\", \"(J[B[BLandroid/view/View;)V\"",
             "\"fill_3\", \"(J[B[B[B)[B\"",
             "\"why_4\", \"(JJ)[B\"",
             "\"scan_6\", \"(J[B)[B\"",
@@ -894,7 +894,7 @@ mod tests {
             "public enum class Order { Newest, Title }",
             "fun sort_7(id: Long, a0: Long)",
             ".sort(casesOfOrder[a0.toInt()])",
-            "ModuleGlue.attach(id, Notes(ModuleGlue.context, a0, a1))",
+            "ModuleGlue.attach(id, Notes(ModuleGlue.context(window), a0, a1))",
             "ModuleGlue.orCrash { (ModuleGlue.get(id) as Notes).stop() }",
             "fun find_9(id: Long, a0: String, a1: Long, call: Long) {\n        ModuleGlue.start(id, call) { ModuleWriter().apply { put((it as Notes).find(a0, casesOfOrder[a1.toInt()])) }.finish() }\n",
             "ModuleGlue.start(id, call) { (it as Notes).sync() }",
@@ -908,7 +908,7 @@ mod tests {
         );
         for expected in [
             "\"whisker-notes:Notes\"",
-            "\"new0\", \"(JLjava/lang/String;Z)V\"",
+            "\"new0\", \"(JLjava/lang/String;ZLandroid/view/View;)V\"",
             "\"isOpen_4\", \"(J)Z\"",
             "\"firstNote_6\", \"(JLjava/lang/String;)[B\"",
             "\"sort_7\", \"(JJ)V\"",

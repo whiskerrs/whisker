@@ -2,22 +2,24 @@ import UIKit
 import WhiskerModule
 
 final class Keyboard: KeyboardSpec {
+    private let context: ModuleContext
     private var observers: [NSObjectProtocol] = []
 
     init(context: ModuleContext) {
+        self.context = context
         super.init()
         observe(UIResponder.keyboardWillChangeFrameNotification) { keyboard, note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
             else { return }
             // The frame is in the coordinates of the screen.
-            let screen = keyWindow()?.screen ?? .main
+            let screen = keyboard.context.window?.screen ?? .main
             keyboard.onChange(max(0, Double(screen.bounds.height - frame.origin.y)))
         }
         observe(UIResponder.keyboardWillHideNotification) { keyboard, _ in keyboard.onChange(0) }
     }
 
     func dismiss() {
-        keyWindow()?.endEditing(true)
+        context.window?.endEditing(true)
     }
 
     func close() {
@@ -33,11 +35,4 @@ final class Keyboard: KeyboardSpec {
                 if let self { run(self, note) }
             })
     }
-}
-
-/// The key window of the active scene, or of any scene while none is active yet.
-private func keyWindow() -> UIWindow? {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let active = scenes.filter { $0.activationState == .foregroundActive }
-    return (active + scenes).flatMap(\.windows).first(where: \.isKeyWindow)
 }
