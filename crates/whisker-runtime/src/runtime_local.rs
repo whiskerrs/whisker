@@ -13,6 +13,7 @@ pub(crate) struct Locals {
     state: HashMap<TypeId, Box<dyn Any>>,
     values: HashMap<TypeId, Value>,
     initialized: Vec<TypeId>,
+    closing: bool,
 }
 
 enum Value {
@@ -70,8 +71,9 @@ impl<T: 'static> Key<T> {
                 }
                 None => {
                     assert!(
-                        !with_runtime(|rt| rt.shutting_down),
-                        "cannot initialize {kind} during shutdown"
+                        !locals.closing && !with_runtime(|rt| rt.shutting_down),
+                        "cannot initialize {kind} during shutdown: {}",
+                        self.name
                     );
                     locals.values.insert(key, Value::Initializing);
                 }
@@ -222,7 +224,11 @@ macro_rules! window_local {
 
 /// Drops the values of `window`, newest first.
 pub(crate) fn dispose_values(window: &Window) {
-    let keys = std::mem::take(&mut window.locals.borrow_mut().initialized);
+    let keys = {
+        let mut locals = window.locals.borrow_mut();
+        locals.closing = true;
+        std::mem::take(&mut locals.initialized)
+    };
     for key in keys.into_iter().rev() {
         let entry = window.locals.borrow_mut().values.remove(&key);
         if let Some(Value::Ready { value, owner }) = entry {
