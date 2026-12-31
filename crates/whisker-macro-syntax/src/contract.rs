@@ -275,6 +275,8 @@ pub struct Handlers {
 #[derive(Clone, Debug)]
 pub struct Handler {
     pub name: Ident,
+    /// Without `&self` the Host calls it with no object.
+    pub has_self: bool,
     pub arguments: Vec<(Ident, Type)>,
     pub answer: Answer,
 }
@@ -301,6 +303,21 @@ pub enum Answer {
     /// `-> Done`
     Done,
     Value(Type),
+    /// `async fn`
+    Future {
+        value: Type,
+        error: Option<Ident>,
+    },
+}
+
+impl Answer {
+    /// What the Host throws.
+    pub fn error(&self) -> Option<&Ident> {
+        match self {
+            Self::Future { error, .. } => error.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// Host-side method numbers. Object methods start at [`FIRST_METHOD`].
@@ -902,32 +919,46 @@ pub fn parse_handlers(item: &ItemImpl) -> Result<Handlers> {
 
 fn parse_handler(signature: &Signature) -> Result<Handler> {
     plain_signature(signature)?;
-    if let Some(token) = &signature.asyncness {
-        return Err(Error::new(
-            token.span(),
-            "`async` handlers are not implemented yet",
-        ));
+    let receiver = match signature.inputs.first() {
+        Some(FnArg::Receiver(receiver)) => Some(receiver),
+        _ => None,
+    };
+    if let Some(receiver) = receiver
+        && (receiver.reference.is_none() || receiver.mutability.is_some())
+    {
+        return Err(Error::new(receiver.span(), "a handler takes `&self`"));
     }
-    let answer = parse_answer(&signature.output)?;
-    let mut inputs = signature.inputs.iter();
-    match inputs.next() {
-        Some(FnArg::Receiver(receiver))
-            if receiver.reference.is_some() && receiver.mutability.is_none() => {}
-        Some(FnArg::Receiver(receiver)) => {
-            return Err(Error::new(receiver.span(), "a handler takes `&self`"));
-        }
-        _ => {
+    let has_self = receiver.is_some();
+    let answer = match &signature.asyncness {
+        Some(token) if has_self => {
             return Err(Error::new(
-                signature.ident.span(),
-                "handlers without `&self` are not implemented yet",
+                token.span(),
+                "`async` handlers with `&self` are not implemented yet",
             ));
         }
-    }
+        Some(_) => parse_future(&signature.output)?,
+        None => parse_answer(&signature.output, has_self)?,
+    };
     let mut has_surface = false;
-    let arguments = inputs
+    let arguments = signature
+        .inputs
+        .iter()
+        .skip(usize::from(has_self))
         .map(|argument| {
             let (name, ty) = named_argument(argument)?;
+            if !has_self && camel_case(&name) == "context" {
+                return Err(Error::new(
+                    name.span(),
+                    "a handler without `&self` gets a `context` in Kotlin, so no argument can have this name",
+                ));
+            }
             if plain_name(ty).is_some_and(|name| name == "NativeSurface") {
+                if !has_self {
+                    return Err(Error::new(
+                        argument.span(),
+                        "a `NativeSurface` belongs to an object, so its handler takes `&self`",
+                    ));
+                }
                 if answer != Answer::Done {
                     return Err(Error::new(argument.span(), SURFACE_PLACE));
                 }
@@ -960,6 +991,7 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
         .collect::<Result<_>>()?;
     Ok(Handler {
         name: signature.ident.clone(),
+        has_self,
         arguments,
         answer,
     })
@@ -968,7 +1000,7 @@ fn parse_handler(signature: &Signature) -> Result<Handler> {
 const SURFACE_PLACE: &str =
     "a `NativeSurface` can only be an argument of a handler that returns `Done`";
 
-fn parse_answer(output: &ReturnType) -> Result<Answer> {
+fn parse_answer(output: &ReturnType, has_self: bool) -> Result<Answer> {
     let ReturnType::Type(_, ty) = output else {
         return Ok(Answer::Notification);
     };
@@ -978,7 +1010,7 @@ fn parse_answer(output: &ReturnType) -> Result<Answer> {
         .as_deref()
     {
         Some("Done") => return Ok(Answer::Done),
-        Some("Option") => {
+        Some("Option") if has_self => {
             return fail(
                 "an answer cannot be an `Option`, because the Host gets `null` when the object is gone",
             );
@@ -994,6 +1026,51 @@ fn parse_answer(output: &ReturnType) -> Result<Answer> {
         return fail("an answer cannot be borrowed");
     }
     Ok(Answer::Value(answer))
+}
+
+/// What an `async` handler gives to the Host that awaits it.
+fn parse_future(output: &ReturnType) -> Result<Answer> {
+    let ReturnType::Type(_, ty) = output else {
+        return Ok(Answer::Future {
+            value: Type::Unit,
+            error: None,
+        });
+    };
+    if last_segment(ty).is_some_and(|name| name == "Done") {
+        return Err(Error::new(
+            ty.span(),
+            "the Host already waits for an `async` handler, so it returns nothing instead of `Done`",
+        ));
+    }
+    let parsed = generic(ty);
+    let (value, error) = match &parsed {
+        Some((name, arguments)) if name == "Result" => match &arguments[..] {
+            [value, error] => match parse_type(error) {
+                Ok(Type::Data(error)) if error != "ModuleError" => (value, Some(error)),
+                _ => {
+                    return Err(Error::new(
+                        error.span(),
+                        "the error of a handler is a type with `#[whisker::data]`",
+                    ));
+                }
+            },
+            _ => {
+                return Err(Error::new(
+                    ty.span(),
+                    "a `Result` needs a value and an error",
+                ));
+            }
+        },
+        _ => (&**ty, None),
+    };
+    let answer = parse_type(value)?;
+    if answer.borrows() {
+        return Err(Error::new(value.span(), "an answer cannot be borrowed"));
+    }
+    Ok(Answer::Future {
+        value: answer,
+        error,
+    })
 }
 
 /// What a method returns.
@@ -1407,7 +1484,12 @@ impl Handlers {
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
         for handler in &self.handlers {
-            parts.push(Part::Text(format!("handler {}", handler.name.unraw())));
+            let kind = if handler.has_self {
+                "handler"
+            } else {
+                "handler without self"
+            };
+            parts.push(Part::Text(format!("{kind} {}", handler.name.unraw())));
             for (name, ty) in &handler.arguments {
                 parts.push(Part::Text(name.unraw().to_string()));
                 parts.push(Part::Type(ty.clone()));
@@ -1418,6 +1500,14 @@ impl Handlers {
                 Answer::Value(ty) => {
                     parts.push(Part::Text("answer".into()));
                     parts.push(Part::Type(ty.clone()));
+                }
+                Answer::Future { value, error } => {
+                    parts.push(Part::Text("async".into()));
+                    parts.push(Part::Type(value.clone()));
+                    if let Some(error) = error {
+                        parts.push(Part::Text("error".into()));
+                        parts.push(Part::Type(Type::Data(error.clone())));
+                    }
                 }
             }
         }
@@ -1926,7 +2016,22 @@ mod tests {
                 "not implemented yet",
             ),
             ("impl P { async fn on(&self) {} }", "not implemented yet"),
-            ("impl P { fn on() {} }", "not implemented yet"),
+            (
+                "impl P { fn on() -> Result<bool, E> {} }",
+                "not implemented yet",
+            ),
+            ("impl P { fn on(context: i32) {} }", "`context` in Kotlin"),
+            ("impl P { fn on(a: &str) {} }", "takes `String`"),
+            (
+                "impl P { fn on(a: NativeSurface) -> Done {} }",
+                "takes `&self`",
+            ),
+            ("impl P { async fn on() -> Done {} }", "returns nothing"),
+            ("impl P { async fn on() -> &str {} }", "cannot be borrowed"),
+            (
+                "impl P { async fn on() -> Result<(), ModuleError> {} }",
+                "`#[whisker::data]`",
+            ),
             (
                 "impl P { fn on(&self, a: NativeSurface) {} }",
                 "returns `Done`",
@@ -1977,6 +2082,42 @@ mod tests {
             .map(|output| check_value(&handlers(output).parts(), &BTreeMap::new()).unwrap());
         let different: std::collections::BTreeSet<_> = values.into_iter().collect();
         assert_eq!(different.len(), values.len());
+    }
+
+    #[test]
+    fn a_handler_without_self_can_be_awaited() {
+        let handler = |source: &str| {
+            let source = format!("impl P {{ {source} {{}} }}");
+            let handlers = parse_handlers(&syn::parse_str(&source).unwrap()).unwrap();
+            let check = check_value(&handlers.parts(), &BTreeMap::new());
+            (handlers.handlers[0].clone(), check)
+        };
+        let (awaited, _) = handler("async fn on(a: i32) -> Result<String, E>");
+        assert!(!awaited.has_self);
+        assert!(matches!(
+            awaited.answer,
+            Answer::Future { value: Type::String, error: Some(error) } if error == "E"
+        ));
+        let nothing = Answer::Future {
+            value: Type::Unit,
+            error: None,
+        };
+        assert_eq!(handler("async fn on()").0.answer, nothing);
+        assert_eq!(handler("async fn on() -> ()").0.answer, nothing);
+        let optional = Type::Option(Box::new(Type::Bool));
+        assert_eq!(
+            handler("fn on() -> Option<bool>").0.answer,
+            Answer::Value(optional)
+        );
+        let checks = [
+            "fn on(&self)",
+            "fn on()",
+            "async fn on()",
+            "async fn on() -> bool",
+        ]
+        .map(|source| handler(source).1.unwrap());
+        let different: std::collections::BTreeSet<_> = checks.into_iter().collect();
+        assert_eq!(different.len(), checks.len());
     }
 
     #[test]

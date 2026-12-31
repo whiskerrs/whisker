@@ -193,3 +193,42 @@ void whisker_module_ask_with_surface(int64_t object, uint32_t handler, const uin
   (void)count;
   (void)surface;
 }
+
+void whisker_module_start_runtime(void) {}
+
+void whisker_module_notify_class(const uint8_t *module, size_t module_len, uint64_t check,
+                                 uint32_t handler, const uint8_t *arguments, size_t count) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+}
+
+const uint8_t *whisker_module_ask_class(const uint8_t *module, size_t module_len, uint64_t check,
+                                        uint32_t handler, const uint8_t *arguments, size_t count,
+                                        size_t *answered) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  *answered = 0;
+  return NULL;
+}
+
+void whisker_module_request(const uint8_t *module, size_t module_len, uint64_t check,
+                            uint32_t handler, const uint8_t *arguments, size_t count, int64_t call,
+                            WhiskerMobileModuleReplyCallback reply) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  reply(call, NULL, 0);
+}
+
+void whisker_module_cancel_request(int64_t call) { (void)call; }

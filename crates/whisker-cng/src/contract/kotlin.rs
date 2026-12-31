@@ -35,7 +35,7 @@ pub(crate) fn render(
         read_function(&mut out, data, contract.error(data).is_some())?;
     }
     for object in &contract.objects {
-        base_class(&mut out, object)?;
+        base_class(&mut out, object, crate_name)?;
         match &object.methods.constructor {
             Some(constructor) => glue(&mut out, contract, &object.methods, constructor)?,
             None => view_glue(&mut out, &object.methods)?,
@@ -288,7 +288,7 @@ fn write_value(value: &str, ty: &Type) -> String {
     }
 }
 
-fn base_class(out: &mut String, object: &Object) -> Result<()> {
+fn base_class(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
     let methods = &object.methods;
     if let Some(measure) = &methods.measure {
         let parameters: String = measured(measure)
@@ -377,7 +377,87 @@ fn base_class(out: &mut String, object: &Object) -> Result<()> {
         }
         writeln!(out, "        }})\n    }}")?;
     }
+    handlers_without_self(out, object, crate_name)?;
     writeln!(out, "}}")?;
+    Ok(())
+}
+
+/// The functions that the Host calls with no object.
+fn handlers_without_self(out: &mut String, object: &Object, crate_name: &str) -> Result<()> {
+    let mut handlers = object.handlers_without_self().peekable();
+    if handlers.peek().is_none() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "\n    public companion object {{\n        private val whiskerClass =\n            rs.whisker.module.ModuleClassHandlers(\"{crate_name}:{}\", {:#018x}uL.toLong())",
+        object.methods.object.unraw(),
+        object.check
+    )?;
+    for (number, handler) in handlers {
+        let parameters: String = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| format!(", {}: {}", member(argument), kotlin_type(ty)))
+            .collect();
+        let name = member(&handler.name);
+        let signature = format!("fun {name}(context: android.content.Context{parameters})");
+        let writes: Vec<_> = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| write_value(&member(argument), ty))
+            .collect();
+        let writes = match &writes[..] {
+            [] => "{}".to_owned(),
+            writes => format!("{{ {} }}", writes.join("; ")),
+        };
+        let capacity: usize = handler
+            .arguments
+            .iter()
+            .map(|(_, ty)| packed_size(ty))
+            .sum();
+        let queued =
+            format!("(context, whiskerClass, {number}, ModuleWriter({capacity}).apply {writes})");
+        let asked = format!("ModuleGlue.ask(context, whiskerClass, {number}, {writes})");
+        let ui_thread = "Only on the UI thread, and not while Rust runs.";
+        match &handler.answer {
+            Answer::Notification => writeln!(
+                out,
+                "\n        /** Runs later on the UI thread. Callable from any thread. */\n        public {signature} {{\n            ModuleGlue.notify{queued}\n        }}"
+            )?,
+            Answer::Done => writeln!(
+                out,
+                "\n        /** Returns when Rust has finished. {ui_thread} */\n        public {signature} {{\n            {asked} {{}}\n        }}"
+            )?,
+            Answer::Value(ty) => writeln!(
+                out,
+                "\n        /** {ui_thread} */\n        public {signature}: {} =\n            {asked} {{ {} }}",
+                kotlin_type(ty),
+                read_value("", ty)
+            )?,
+            Answer::Future { value, error } => {
+                writeln!(
+                    out,
+                    "\n        /** Runs on the UI thread. Callable from any thread. */\n        public suspend {signature}{} {{",
+                    returns(value)
+                )?;
+                let result = match (value, error) {
+                    (Type::Unit, None) => "",
+                    _ => "val answer = ",
+                };
+                writeln!(out, "            {result}ModuleGlue.request{queued}")?;
+                if let Some(error) = error {
+                    let read = read_value("answer.", &Type::Data(error.clone()));
+                    writeln!(out, "            if (!answer.bool()) throw {read}")?;
+                }
+                if *value != Type::Unit {
+                    writeln!(out, "            return {}", read_value("answer.", value))?;
+                }
+                writeln!(out, "        }}")?;
+            }
+        }
+    }
+    writeln!(out, "    }}")?;
     Ok(())
 }
 
@@ -775,7 +855,7 @@ fn name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clip, notes, paint};
+    use super::super::tests::{clip, inbox, notes, paint};
     use super::*;
 
     #[test]
@@ -925,6 +1005,24 @@ mod tests {
                 registration.contains(expected),
                 "missing {expected:?} in\n{registration}"
             );
+        }
+    }
+
+    #[test]
+    fn the_host_calls_handlers_without_self_with_a_context() {
+        let files = render(&inbox(), "a-inbox", "AInboxBehaviors", "a.inbox").unwrap();
+        let glue = &files[0].1;
+        for expected in [
+            "    protected fun onOpened() {\n        ModuleGlue.notify(this, 0, ",
+            "    public companion object {\n        private val whiskerClass =\n            rs.whisker.module.ModuleClassHandlers(\"a-inbox:Inbox\", 0x",
+            "        public fun onMessage(context: android.content.Context, message: Message, `in`: Boolean) {\n            ModuleGlue.notify(context, whiskerClass, 1, ModuleWriter(65).apply { put(message); bool(`in`) })\n        }\n",
+            "        public fun count(context: android.content.Context, add: Int): Int? =\n            ModuleGlue.ask(context, whiskerClass, 2, { i32(add) }) { optional { it.position() } }\n",
+            "        public fun flush(context: android.content.Context) {\n            ModuleGlue.ask(context, whiskerClass, 3, {}) {}\n        }\n",
+            "        public suspend fun save(context: android.content.Context, message: Message): Long {\n            val answer = ModuleGlue.request(context, whiskerClass, 4, ModuleWriter(64).apply { put(message) })\n            if (!answer.bool()) throw answer.readSaveError()\n            return answer.integer()\n        }\n",
+            "        public suspend fun check(context: android.content.Context) {\n            val answer = ModuleGlue.request(context, whiskerClass, 5, ModuleWriter(0).apply {})\n            if (!answer.bool()) throw answer.readSaveError()\n        }\n",
+            "            ModuleGlue.request(context, whiskerClass, 6, ModuleWriter(4).apply { i32(id) })\n        }\n",
+        ] {
+            assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
         }
     }
 

@@ -51,6 +51,8 @@ const STYLES_V31_XML: &str =
     include_str!("templates/android/app/src/main/res/values-v31/styles.xml");
 const MAIN_ACTIVITY_KT: &str =
     include_str!("templates/android/app/src/main/kotlin/MainActivity.kt");
+const APP_RUST_LIBRARY_KT: &str =
+    include_str!("templates/android/app/src/main/kotlin/AppRustLibrary.kt");
 const GRADLE_PROPERTIES: &str = include_str!("templates/android/gradle.properties");
 const GRADLEW: &str = include_str!("templates/android/gradlew");
 const GRADLEW_BAT: &str = include_str!("templates/android/gradlew.bat");
@@ -325,7 +327,7 @@ pub fn inputs_from(
             &app_config.orientations,
         )
         .map(str::to_owned),
-        template_version: 52,
+        template_version: 53,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

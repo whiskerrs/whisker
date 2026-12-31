@@ -74,6 +74,7 @@ const CALLBACKS: &[(&str, &str)] = &[
         "WhiskerMobileResourceCommandCallback",
     ),
     ("ModuleResultCallback", "WhiskerMobileModuleResultCallback"),
+    ("ModuleReplyCallback", "WhiskerMobileModuleReplyCallback"),
     ("InvokeModuleCallback", "WhiskerMobileInvokeModuleCallback"),
     (
         "ObserveModuleCallback",

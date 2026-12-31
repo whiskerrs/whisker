@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 37
+#define WHISKER_MOBILE_ABI_MINOR 38
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -673,6 +673,12 @@ typedef bool (*WhiskerMobileResolveModuleCallback)(const uint8_t*,
                                                    size_t,
                                                    struct WhiskerMobileModuleClass*);
 
+/**
+ * Gets the number of a call and its packed answer, or null when there will be none. The bytes are
+ * borrowed.
+ */
+typedef void (*WhiskerMobileModuleReplyCallback)(int64_t, const uint8_t*, size_t);
+
 typedef struct WhiskerMobileRect {
   float x;
   float y;
@@ -1001,6 +1007,53 @@ extern void whisker_module_ask_with_surface(int64_t object,
                                             const uint8_t *arguments,
                                             size_t count,
                                             void *surface);
+
+/**
+ * Creates the runtime unless it exists, on the UI thread. Must run before the four below.
+ */
+extern void whisker_module_start_runtime(void);
+
+/**
+ * Calls a handler without `&self`, later on the UI thread. Works from any thread. `module`
+ * holds the `module_len` UTF-8 bytes of `<crate>:<struct>`, `check` is the value of its
+ * contract, and `arguments` holds `count` packed bytes. All are borrowed.
+ */
+extern void whisker_module_notify_class(const uint8_t *module,
+                                        size_t module_len,
+                                        uint64_t check,
+                                        uint32_t handler,
+                                        const uint8_t *arguments,
+                                        size_t count);
+
+/**
+ * Calls a handler without `&self` and returns after it, on the UI thread. The result is as in
+ * `whisker_module_ask`, or null when Rust is already running.
+ */
+extern const uint8_t *whisker_module_ask_class(const uint8_t *module,
+                                               size_t module_len,
+                                               uint64_t check,
+                                               uint32_t handler,
+                                               const uint8_t *arguments,
+                                               size_t count,
+                                               size_t *answered);
+
+/**
+ * Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
+ * while Rust is not running, on the UI thread unless the runtime has ended.
+ */
+extern void whisker_module_request(const uint8_t *module,
+                                   size_t module_len,
+                                   uint64_t check,
+                                   uint32_t handler,
+                                   const uint8_t *arguments,
+                                   size_t count,
+                                   int64_t call,
+                                   WhiskerMobileModuleReplyCallback reply);
+
+/**
+ * Drops the work of `whisker_module_request`, from any thread. `reply` still runs.
+ */
+extern void whisker_module_cancel_request(int64_t call);
 
 /**
  * Calls a handler with an answer by its name and returns after it, on the UI thread. Used by

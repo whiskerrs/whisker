@@ -29,7 +29,7 @@ typedef struct {
 
 static JavaVM* g_vm;
 static jclass g_glue;
-static jmethodID g_resolve, g_describe;
+static jmethodID g_resolve, g_describe, g_answered;
 static jclass g_class, g_string;
 static jfieldID g_class_check, g_class_glue, g_class_methods, g_class_view;
 
@@ -251,6 +251,17 @@ static uint8_t* copy_arguments(JNIEnv* env, jbyteArray arguments, jint count, ui
     return bytes;
 }
 
+// Returns the length of an answer and copies it into `answer` when it fits, or returns -1 without one.
+static jint keep_answer(JNIEnv* env, const uint8_t* answered, size_t length, jbyteArray answer) {
+    if (answered == NULL) return -1;
+    g_answer = answered;
+    g_answer_length = length;
+    if ((jsize)length <= (*env)->GetArrayLength(env, answer)) {
+        (*env)->SetByteArrayRegion(env, answer, 0, (jsize)length, (const jbyte*)answered);
+    }
+    return (jint)length;
+}
+
 static jint JNICALL ask(JNIEnv* env, jclass glue, jlong object, jint handler, jbyteArray arguments,
                         jint count, jbyteArray answer) {
     (void)glue;
@@ -259,13 +270,7 @@ static jint JNICALL ask(JNIEnv* env, jclass glue, jlong object, jint handler, jb
     size_t length = 0;
     const uint8_t* answered = whisker_module_ask(object, (uint32_t)handler, bytes, (size_t)count, &length);
     if (bytes != stack) free(bytes);
-    if (answered == NULL) return -1;
-    g_answer = answered;
-    g_answer_length = length;
-    if ((jsize)length <= (*env)->GetArrayLength(env, answer)) {
-        (*env)->SetByteArrayRegion(env, answer, 0, (jsize)length, (const jbyte*)answered);
-    }
-    return (jint)length;
+    return keep_answer(env, answered, length, answer);
 }
 
 static void JNICALL copy_answer(JNIEnv* env, jclass glue, jbyteArray into) {
@@ -284,6 +289,85 @@ static void JNICALL ask_with_surface(JNIEnv* env, jclass glue, jlong object, jin
     whisker_module_ask_with_surface(object, (uint32_t)handler, bytes, (size_t)count, window);
     if (bytes != stack) free(bytes);
     ANativeWindow_release(window);
+}
+
+static void JNICALL start_runtime(JNIEnv* env, jclass glue) {
+    (void)env;
+    (void)glue;
+    whisker_module_start_runtime();
+}
+
+// The arguments that all calls of handlers without `&self` start with.
+typedef struct {
+    jstring string;
+    const char* module;
+    size_t module_length;
+    uint8_t stack[STACK_UNITS];
+    uint8_t* bytes;
+} ClassCall;
+
+static void open_class_call(JNIEnv* env, ClassCall* call, jstring module, jbyteArray arguments, jint count) {
+    call->string = module;
+    call->module = (*env)->GetStringUTFChars(env, module, NULL);
+    if (call->module == NULL) abort();
+    call->module_length = strlen(call->module);
+    call->bytes = copy_arguments(env, arguments, count, call->stack);
+}
+
+static void close_class_call(JNIEnv* env, ClassCall* call) {
+    if (call->bytes != call->stack) free(call->bytes);
+    (*env)->ReleaseStringUTFChars(env, call->string, call->module);
+}
+
+static void JNICALL notify_class(JNIEnv* env, jclass glue, jstring module, jlong check, jint handler,
+                                 jbyteArray arguments, jint count) {
+    (void)glue;
+    ClassCall call;
+    open_class_call(env, &call, module, arguments, count);
+    whisker_module_notify_class((const uint8_t*)call.module, call.module_length, (uint64_t)check,
+                                (uint32_t)handler, call.bytes, (size_t)count);
+    close_class_call(env, &call);
+}
+
+static jint JNICALL ask_class(JNIEnv* env, jclass glue, jstring module, jlong check, jint handler,
+                              jbyteArray arguments, jint count, jbyteArray answer) {
+    (void)glue;
+    ClassCall call;
+    open_class_call(env, &call, module, arguments, count);
+    size_t length = 0;
+    const uint8_t* answered =
+        whisker_module_ask_class((const uint8_t*)call.module, call.module_length, (uint64_t)check,
+                                 (uint32_t)handler, call.bytes, (size_t)count, &length);
+    close_class_call(env, &call);
+    return keep_answer(env, answered, length, answer);
+}
+
+static void reply(int64_t call, const uint8_t* answer, size_t count) {
+    JNIEnv* env = current_env();
+    jbyteArray bytes = NULL;
+    if (answer != NULL) {
+        bytes = (*env)->NewByteArray(env, (jsize)count);
+        if (bytes == NULL) abort();
+        (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)count, (const jbyte*)answer);
+    }
+    (*env)->CallStaticVoidMethod(env, g_glue, g_answered, (jlong)call, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+}
+
+static void JNICALL request(JNIEnv* env, jclass glue, jstring module, jlong check, jint handler,
+                            jbyteArray arguments, jint count, jlong number) {
+    (void)glue;
+    ClassCall call;
+    open_class_call(env, &call, module, arguments, count);
+    whisker_module_request((const uint8_t*)call.module, call.module_length, (uint64_t)check,
+                           (uint32_t)handler, call.bytes, (size_t)count, number, reply);
+    close_class_call(env, &call);
+}
+
+static void JNICALL cancel_request(JNIEnv* env, jclass glue, jlong number) {
+    (void)env;
+    (void)glue;
+    whisker_module_cancel_request(number);
 }
 
 bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
@@ -306,15 +390,21 @@ bool whisker_module_init(JavaVM* vm, JNIEnv* env) {
         {"nativeAsk", "(JI[BI[B)I", (void*)ask},
         {"nativeAnswer", "([B)V", (void*)copy_answer},
         {"nativeAskWithSurface", "(JI[BILandroid/view/Surface;)V", (void*)ask_with_surface},
+        {"nativeStartRuntime", "()V", (void*)start_runtime},
+        {"nativeNotifyClass", "(Ljava/lang/String;JI[BI)V", (void*)notify_class},
+        {"nativeAskClass", "(Ljava/lang/String;JI[BI[B)I", (void*)ask_class},
+        {"nativeRequest", "(Ljava/lang/String;JI[BIJ)V", (void*)request},
+        {"nativeCancelRequest", "(J)V", (void*)cancel_request},
     };
     if ((*env)->RegisterNatives(env, g_glue, natives, sizeof natives / sizeof *natives) != JNI_OK) return false;
     g_resolve = (*env)->GetStaticMethodID(env, g_glue, "resolve", "(Ljava/lang/String;)Lrs/whisker/module/ModuleClass;");
     g_describe = (*env)->GetStaticMethodID(env, g_glue, "describe", "(Ljava/lang/Throwable;)[B");
+    g_answered = (*env)->GetStaticMethodID(env, g_glue, "answered", "(J[B)V");
     g_class_check = (*env)->GetFieldID(env, g_class, "check", "J");
     g_class_glue = (*env)->GetFieldID(env, g_class, "glue", "Ljava/lang/Class;");
     g_class_methods = (*env)->GetFieldID(env, g_class, "methods", "[Ljava/lang/String;");
     g_class_view = (*env)->GetFieldID(env, g_class, "view", "I");
-    if (g_resolve == NULL || g_describe == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL || g_class_view == NULL) return false;
+    if (g_resolve == NULL || g_describe == NULL || g_answered == NULL || g_class_check == NULL || g_class_glue == NULL || g_class_methods == NULL || g_class_view == NULL) return false;
     whisker_module_set_resolver(resolve_module);
     return true;
 }

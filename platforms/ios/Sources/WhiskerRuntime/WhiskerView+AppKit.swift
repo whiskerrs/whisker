@@ -172,12 +172,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         hostToken = token
         // Its initializer captures `weak self`, which `unmount` cannot do inside `deinit`.
         _ = scene
-        ModuleGlue.connect(
-            { whisker_module_set_resolver($0) },
-            finish: whisker_module_finish,
-            notify: whisker_module_notify,
-            ask: whisker_module_ask,
-            askWithSurface: whisker_module_ask_with_surface)
+        WhiskerRust.connect()
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(backingScale),
             IOSHostCapabilities.current.rawValue,

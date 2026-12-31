@@ -27,7 +27,7 @@ pub(crate) fn render(contract: &Contract, crate_name: &str, target: &str) -> Res
         read_function(&mut out, data)?;
     }
     for object in &contract.objects {
-        base_class(&mut out, object)?;
+        base_class(&mut out, object, crate_name)?;
     }
     writeln!(out, "\npublic func _whiskerRegisterModules_{target}() {{")?;
     for object in &contract.objects {
@@ -209,7 +209,7 @@ fn write_value(value: &str, ty: &Type) -> String {
     }
 }
 
-fn base_class(out: &mut String, contract: &Object) -> Result<()> {
+fn base_class(out: &mut String, contract: &Object, crate_name: &str) -> Result<()> {
     let methods = &contract.methods;
     let object = methods.object.unraw().to_string();
     if let Some(constructor) = &methods.constructor {
@@ -279,6 +279,7 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
                 "    /// `nil` when the Rust object is gone.\n",
                 format!(" -> {}?", swift_type(ty)),
             ),
+            Answer::Future { .. } => unreachable!("the parser rejects `async` with `&self`"),
         };
         writeln!(
             out,
@@ -302,6 +303,7 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             Answer::Done if surface.is_some() => ("ask", String::new()),
             Answer::Done => ("ask", " read: { _ in }".into()),
             Answer::Value(ty) => ("ask", format!(" read: {{ {} }}", read_value("$0.", ty))),
+            Answer::Future { .. } => unreachable!("the parser rejects `async` with `&self`"),
         };
         writeln!(
             out,
@@ -309,12 +311,97 @@ fn base_class(out: &mut String, contract: &Object) -> Result<()> {
             surface.map_or(String::new(), |name| format!(", surface: {}", member(name)))
         )?;
     }
+    handlers_without_self(out, contract, crate_name)?;
     writeln!(out, "}}")?;
     writeln!(
         out,
         "\ntypealias {} = {object}Base & {object}Methods",
         name(&methods.trait_name.unraw().to_string())
     )?;
+    Ok(())
+}
+
+/// The functions that the Host calls with no object.
+fn handlers_without_self(out: &mut String, contract: &Object, crate_name: &str) -> Result<()> {
+    let mut handlers = contract.handlers_without_self().peekable();
+    if handlers.peek().is_none() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "\n    private static let whiskerClass = ModuleClassHandlers(\n        \"{crate_name}:{}\", check: {:#018x})",
+        contract.methods.object.unraw(),
+        contract.check
+    )?;
+    for (number, handler) in handlers {
+        let arguments: Vec<_> = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| format!("_ {}: {}", member(argument), swift_type(ty)))
+            .collect();
+        let writes: String = handler
+            .arguments
+            .iter()
+            .map(|(argument, ty)| {
+                format!("            $0.{}\n", write_value(&member(argument), ty))
+            })
+            .collect();
+        let writes = match writes.as_str() {
+            "" => " _ in }".to_owned(),
+            writes => format!("\n{writes}        }}"),
+        };
+        let returned = |ty: &Type| match ty {
+            Type::Unit => String::new(),
+            ty => format!(" -> {}", swift_type(ty)),
+        };
+        let any_thread = "Callable from any thread.";
+        let ui_thread = "Only on the main thread, and not while Rust runs.";
+        let (documentation, output, call, read) = match &handler.answer {
+            Answer::Notification => (
+                format!("Runs later on the main thread. {any_thread}"),
+                String::new(),
+                "ModuleGlue.notify",
+                String::new(),
+            ),
+            Answer::Done => (
+                format!("Returns when Rust has finished. {ui_thread}"),
+                String::new(),
+                "ModuleGlue.ask",
+                " read: { _ in }".into(),
+            ),
+            Answer::Value(ty) => (
+                ui_thread.into(),
+                returned(ty),
+                "ModuleGlue.ask",
+                format!(" read: {{ {} }}", read_value("$0.", ty)),
+            ),
+            Answer::Future { value, error } => {
+                let mut read = String::new();
+                if let Some(error) = error {
+                    let error = read_value("$0.", &Type::Data(error.clone()));
+                    writeln!(read, "            guard $0.bool() else {{ throw {error} }}")?;
+                }
+                if *value != Type::Unit {
+                    writeln!(read, "            return {}", read_value("$0.", value))?;
+                }
+                (
+                    format!("Runs on the main thread. {any_thread}"),
+                    format!(" async throws{}", returned(value)),
+                    "try await ModuleGlue.request",
+                    match read.as_str() {
+                        "" => " read: { _ in }".into(),
+                        read => format!(" read: {{\n{read}        }}"),
+                    },
+                )
+            }
+        };
+        writeln!(
+            out,
+            "\n    /// {documentation}\n    static func {}({}){output} {{\n        {call}(whiskerClass, {number}) {{{writes}{read}\n    }}",
+            member(&handler.name),
+            arguments.join(", ")
+        )?;
+    }
     Ok(())
 }
 
@@ -625,7 +712,7 @@ fn name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clip, notes, paint};
+    use super::super::tests::{clip, inbox, notes, paint};
     use super::*;
 
     #[test]
@@ -701,6 +788,23 @@ mod tests {
             "call.answer(try (call.object(Notes.self) as any NotesMethods).isOpen())",
             "        case 9:\n            let a0: String = call.text(1)\n            let a1: Order = call.position(2)\n            call.start(Notes.self, 3) {\n                let value = try await ($0 as any NotesMethods).find(a0, a1)\n",
             "            call.start(Notes.self, 1) {\n                try await ($0 as any NotesMethods).sync()\n                return .done\n",
+        ] {
+            assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
+        }
+    }
+
+    #[test]
+    fn handlers_without_self_are_static() {
+        let glue = render(&inbox(), "a-inbox", "AInbox").unwrap();
+        for expected in [
+            "    final func onOpened() {\n        ModuleGlue.notify(self, 0) { _ in }\n    }\n",
+            "    private static let whiskerClass = ModuleClassHandlers(\n        \"a-inbox:Inbox\", check: 0x",
+            "    static func onMessage(_ message: Message, _ `in`: Bool) {\n        ModuleGlue.notify(whiskerClass, 1) {\n            $0.put(message)\n            $0.bool(`in`)\n        }\n    }\n",
+            "    static func count(_ add: Int32) -> Int32? {\n        ModuleGlue.ask(whiskerClass, 2) {\n            $0.i32(add)\n        } read: { $0.optional { $0.i32() } }\n    }\n",
+            "    static func flush() {\n        ModuleGlue.ask(whiskerClass, 3) { _ in } read: { _ in }\n    }\n",
+            "    static func save(_ message: Message) async throws -> Int64 {\n        try await ModuleGlue.request(whiskerClass, 4) {\n            $0.put(message)\n        } read: {\n            guard $0.bool() else { throw $0.readSaveError() }\n            return $0.integer()\n        }\n    }\n",
+            "    static func check() async throws {\n        try await ModuleGlue.request(whiskerClass, 5) { _ in } read: {\n            guard $0.bool() else { throw $0.readSaveError() }\n        }\n    }\n",
+            "    static func forget(_ id: Int32) async throws {\n",
         ] {
             assert!(glue.contains(expected), "missing {expected:?} in\n{glue}");
         }

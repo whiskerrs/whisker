@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import java.nio.ByteBuffer
+import rs.whisker.module.ModuleGlue
 import rs.whisker.runtime.WhiskerValue
 import rs.whisker.runtime.bridge.AndroidFrameBatch
 import rs.whisker.runtime.bridge.AndroidHostCapabilities
@@ -418,6 +419,7 @@ class WhiskerView(context: Context) :
             }
             nativeHandle = created
             if (nativeHandle != 0L) {
+                ModuleGlue.runtimeStarted()
                 runtimePaused = false
                 requestFrameFromNative()
                 // Module channels this runtime joined after another surface only reach it on the next inset dispatch.

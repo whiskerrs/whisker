@@ -4,9 +4,15 @@ import android.content.Context
 import android.view.Surface
 import android.view.View
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import rs.whisker.runtime.WhiskerApplication
 import rs.whisker.runtime.WhiskerAvailableSpace
 import rs.whisker.runtime.WhiskerFrameHost
@@ -271,7 +277,11 @@ public object ModuleGlue {
         if (!canAsk(from)) return null
         val into = answer
         val length = asking.ask(from.id, handler, into)
-        if (length < 0) return null
+        return if (length < 0) null else answer(into, length)
+    }
+
+    /** Reads an answer of [length] bytes, which is in [into] when it fits. */
+    private fun answer(into: ByteArray, length: Int): ModuleReader {
         if (length > answer.size) {
             answer = ByteArray(length)
             answered = ModuleReader(answer)
@@ -322,6 +332,161 @@ public object ModuleGlue {
         count: Int,
         surface: Surface,
     )
+
+    /** Called by `WhiskerView`, whose window has the runtime that handlers without `&self` need. */
+    @JvmStatic
+    public fun runtimeStarted(): Unit = RustStart.finish()
+
+    /** Calls a handler without `&self`, from any thread. */
+    @JvmStatic
+    public fun notify(
+        context: Context,
+        handlers: ModuleClassHandlers,
+        handler: Int,
+        arguments: ModuleWriter,
+    ) {
+        RustStart.whenStarted(context) { arguments.notify(handlers, handler) }
+    }
+
+    /** Calls a handler without `&self` that the Host waits for. */
+    public inline fun <T> ask(
+        context: Context,
+        handlers: ModuleClassHandlers,
+        handler: Int,
+        write: ModuleWriter.() -> Unit,
+        read: ModuleReader.() -> T,
+    ): T {
+        startRust(context)
+        arguments().write()
+        return answer(handlers, handler).read()
+    }
+
+    @PublishedApi
+    internal fun startRust(context: Context): Unit = RustStart.start(context)
+
+    @PublishedApi
+    internal fun answer(handlers: ModuleClassHandlers, handler: Int): ModuleReader {
+        val into = answer
+        val length = asking.ask(handlers, handler, into)
+        check(length >= 0) { "a handler without `&self` cannot give an answer while Rust is running" }
+        return answer(into, length)
+    }
+
+    private val requests = ConcurrentHashMap<Long, CancellableContinuation<ModuleReader>>()
+    private val lastRequest = AtomicLong()
+
+    /** Calls an `async` handler without `&self` and waits for its answer, from any thread. */
+    public suspend fun request(
+        context: Context,
+        handlers: ModuleClassHandlers,
+        handler: Int,
+        arguments: ModuleWriter,
+    ): ModuleReader = suspendCancellableCoroutine { continuation ->
+        val call = lastRequest.incrementAndGet()
+        requests[call] = continuation
+        RustStart.whenStarted(context) { arguments.request(handlers, handler, call) }
+        continuation.invokeOnCancellation {
+            if (requests.remove(call) != null) {
+                RustStart.whenStarted(context) { classCalls.cancel(call) }
+            }
+        }
+    }
+
+    @JvmStatic
+    @JvmName("answered")
+    internal fun answered(call: Long, answer: ByteArray?) {
+        val continuation = requests.remove(call) ?: return
+        if (answer != null) {
+            continuation.resume(ModuleReader(answer))
+        } else {
+            continuation.resumeWithException(ModuleError.Detached())
+        }
+    }
+
+    internal interface ClassCalls {
+        fun notify(handlers: ModuleClassHandlers, handler: Int, arguments: ByteArray, count: Int)
+
+        /** As [Ask.ask], but -1 means that Rust is running. */
+        fun ask(
+            handlers: ModuleClassHandlers,
+            handler: Int,
+            arguments: ByteArray,
+            count: Int,
+            answer: ByteArray,
+        ): Int
+
+        /** [answered] gets the answer. */
+        fun request(
+            handlers: ModuleClassHandlers,
+            handler: Int,
+            arguments: ByteArray,
+            count: Int,
+            call: Long,
+        )
+
+        fun cancel(call: Long)
+    }
+
+    /** Replaced in tests. */
+    internal var classCalls: ClassCalls = object : ClassCalls {
+        override fun notify(handlers: ModuleClassHandlers, handler: Int, arguments: ByteArray, count: Int) =
+            nativeNotifyClass(handlers.name, handlers.check, handler, arguments, count)
+
+        override fun ask(
+            handlers: ModuleClassHandlers,
+            handler: Int,
+            arguments: ByteArray,
+            count: Int,
+            answer: ByteArray,
+        ): Int = nativeAskClass(handlers.name, handlers.check, handler, arguments, count, answer)
+
+        override fun request(
+            handlers: ModuleClassHandlers,
+            handler: Int,
+            arguments: ByteArray,
+            count: Int,
+            call: Long,
+        ) = nativeRequest(handlers.name, handlers.check, handler, arguments, count, call)
+
+        override fun cancel(call: Long) = nativeCancelRequest(call)
+    }
+
+    internal fun startRuntime(): Unit = nativeStartRuntime()
+
+    @JvmStatic
+    private external fun nativeStartRuntime()
+
+    @JvmStatic
+    private external fun nativeNotifyClass(
+        module: String,
+        check: Long,
+        handler: Int,
+        arguments: ByteArray,
+        count: Int,
+    )
+
+    @JvmStatic
+    private external fun nativeAskClass(
+        module: String,
+        check: Long,
+        handler: Int,
+        arguments: ByteArray,
+        count: Int,
+        answer: ByteArray,
+    ): Int
+
+    @JvmStatic
+    private external fun nativeRequest(
+        module: String,
+        check: Long,
+        handler: Int,
+        arguments: ByteArray,
+        count: Int,
+        call: Long,
+    )
+
+    @JvmStatic
+    private external fun nativeCancelRequest(call: Long)
 
     @JvmStatic
     public fun get(id: Long): ModuleObject {
@@ -566,6 +731,15 @@ public class ModuleWriter(capacity: Int = 256) {
         ModuleGlue.ask.askWithSurface(id, handler, bytes, length, surface)
 
     internal fun send(id: Long, handler: Int): Unit = ModuleGlue.send.send(id, handler, bytes, length)
+
+    internal fun notify(handlers: ModuleClassHandlers, handler: Int): Unit =
+        ModuleGlue.classCalls.notify(handlers, handler, bytes, length)
+
+    internal fun ask(handlers: ModuleClassHandlers, handler: Int, answer: ByteArray): Int =
+        ModuleGlue.classCalls.ask(handlers, handler, bytes, length, answer)
+
+    internal fun request(handlers: ModuleClassHandlers, handler: Int, call: Long): Unit =
+        ModuleGlue.classCalls.request(handlers, handler, bytes, length, call)
 
     private fun reserve(count: Int) {
         if (length + count > bytes.size) {

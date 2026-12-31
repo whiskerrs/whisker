@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import rs.whisker.module.WhiskerApp
 import rs.whisker.runtime.WhiskerView
 import rs.whisker.runtime.WhiskerWindow
+import rs.whisker.runtime.generated.AppRustLibrary
 import rs.whisker.runtime.generated.WhiskerModuleBehaviors
 
 /**
@@ -24,7 +25,7 @@ class MainActivity : ComponentActivity() {
 
         window.setBackgroundDrawableResource(R.color.whisker_background)
         WhiskerWindow.enableEdgeToEdge(this)
-        System.loadLibrary("{{rust_lib_name}}")
+        AppRustLibrary.load()
         setContentView(WhiskerView(this))
     }
 

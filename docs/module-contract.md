@@ -1182,8 +1182,28 @@ impl Messaging {
 scope.launch { MessagingSpec.onBackgroundMessage(context, message) }
 ```
 
+```swift
+// A static function of the generated base class.
+Task { try await Messaging.onBackgroundMessage(message) }
+```
+
 - It works without a window. The base creates the runtime, or uses the one that
   exists. A window opened later uses the same runtime.
+- **Each call has its own Owner, which is cleaned up when the handler ends.** What
+  must stay goes into `runtime_local!`. The window functions, such as
+  `viewport()`, panic.
+- No error boundary is above it, so a panic stops the app.
+- It can return nothing, a value, or `Done`, or be an `async fn`. Only an
+  `async fn` can return a `Result`, whose error is a `#[whisker::data]` type and is
+  thrown on the Host. If the runtime ends first, the Host gets
+  `ModuleError.Detached`, or `.detached` in Swift.
+- When the Kotlin coroutine or the Swift task is cancelled, the Rust future is
+  dropped.
+- Android, iOS, and macOS can call one. The Web, Windows, and Linux get nothing
+  generated for it.
+- On Android, the `context` finds the app's Rust library, which only works in an app
+  that Whisker generates. An app that embeds a `WhiskerView` can call one after the
+  first view has started.
 - Other modules can be called. Views cannot be used.
 - **`app()` does not run, so setup needed in both cases goes into a
   `runtime_local!` initializer,** such as opening a database. It runs once,
@@ -1928,8 +1948,9 @@ and returning to the existing app does not stop, for example, music kept in
    with types erased.
 
 - A check value confirms that the types read from source match those the compiler
-  saw. It is compared when Rust first creates an object of a class, so that
-  startup does no work for modules the app has not used.
+  saw. It is compared when Rust first creates an object of a class, and when the
+  Host calls a handler without `&self`, so that startup does no work for modules the
+  app has not used.
 - Generated code is not committed, and crates from crates.io are not modified.
 - `Package.swift` and `build.gradle.kts` do not mention the glue. Gradle gets an
   extra source folder. SwiftPM only compiles files below a package, so `gen/`
@@ -1951,7 +1972,7 @@ and returning to the existing app does not stop, for example, music kept in
 | Reentrancy | While Rust runs on the UI thread, the Host can synchronously call only an object's handler with an answer. A synchronous handler without `&self` is called only when Rust is not running |
 | View operations | Always run after props changed earlier in the same work |
 | Exceptions and panics | Never cross a language boundary |
-| Contract mismatch | Creating the first object of a class stops the app, names the class, and asks for a rebuild |
+| Contract mismatch | Creating the first object of a class, or calling a handler without `&self`, stops the app, names the class, and asks for a rebuild |
 | Hot Reload | Applies to Rust bodies. A contract change needs a rebuild |
 | Calls that take `ElementRef` | Reach the Host after the screen update, and not at all without a target |
 | Size of a Host container | A change lays out at once if Rust is idle, otherwise once right after the current work |

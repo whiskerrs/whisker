@@ -6,7 +6,9 @@ use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
-use whisker_macro_syntax::contract::{self, Answer, Case, DataKind, Method, Methods, Part, Type};
+use whisker_macro_syntax::contract::{
+    self, Answer, Case, DataKind, Handler, Method, Methods, Part, Type,
+};
 
 pub(crate) struct NoArguments;
 
@@ -238,7 +240,14 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
     let mut received = Vec::new();
     let mut functions = Vec::new();
     let mut events = Vec::new();
+    let mut received_without_self = Vec::new();
     for (number, handler) in (0u32..).zip(&handlers.handlers) {
+        if !handler.has_self {
+            let (function, call) = handler_without_self(object, number, handler);
+            functions.push(function);
+            received_without_self.push(call);
+            continue;
+        }
         let name = &handler.name;
         let function = quote::format_ident!("call_{number}");
         let types: Vec<_> = handler
@@ -288,6 +297,7 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
                     ),
                 )
             }
+            Answer::Future { .. } => unreachable!("the parser rejects `async` with `&self`"),
         };
         declared.push(quote!(fn #name(&self, #(#public: #types),*) -> #answered;));
         sent.push(quote! {
@@ -339,6 +349,26 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
 
     let events = has_windows_sources
         .then(|| quote!(const EVENTS: &'static [__m::ViewEvent<Self>] = &[#(#events),*];));
+    let without_self = (!received_without_self.is_empty()).then(|| {
+        quote! {
+            // Only an app on Android, iOS or macOS can be asked to run one.
+            #[allow(dead_code)]
+            const WITHOUT_SELF: __m::ClassHandlers = __m::ClassHandlers {
+                name: <#object as __m::Object>::NAME,
+                check: <#object as __m::Object>::CHECK,
+                #[allow(unused_variables)]
+                call: |handler, reader, bytes| match handler {
+                    #(#received_without_self)*
+                    other => __m::unknown_handler(#object_name, other),
+                },
+            };
+
+            #[cfg(not(target_arch = "wasm32"))]
+            #[::whisker::runtime::__linked_elements::distributed_slice(__m::LINKED_HANDLERS)]
+            #[linkme(crate = ::whisker::runtime::__linked_elements)]
+            static LINKED_WITHOUT_SELF: __m::ClassHandlers = WITHOUT_SELF;
+        }
+    });
 
     Ok(quote! {
         #item
@@ -380,8 +410,92 @@ pub(crate) fn handlers(item: ItemImpl) -> Result<TokenStream> {
                     }
                 }
             }
+
+            #without_self
         };
     })
+}
+
+/// The function that calls a handler without `&self`, and its arm in `ClassHandlers::call`.
+fn handler_without_self(
+    object: &Ident,
+    number: u32,
+    handler: &Handler,
+) -> (TokenStream, TokenStream) {
+    let name = &handler.name;
+    let function = quote::format_ident!("call_{number}");
+    let types: Vec<_> = handler
+        .arguments
+        .iter()
+        .map(|(_, ty)| rust_type(ty))
+        .collect();
+    let names: Vec<_> = (0..types.len())
+        .map(|index| quote::format_ident!("a{index}"))
+        .collect();
+    let call = quote!(#object::#name(#(#names),*));
+    let run = quote!(#function(#(<#types as __m::Field>::read(reader)),*));
+    let (returned, call, arm) = match &handler.answer {
+        Answer::Notification => (quote!(()), call, quote!(#run;)),
+        Answer::Done => (quote!(::whisker::Done), call, quote!(#run;)),
+        Answer::Value(ty) => (
+            rust_type(ty),
+            call,
+            quote! {
+                if let ::std::option::Option::Some(answer) = #run {
+                    __m::Field::write(&answer, bytes);
+                }
+            },
+        ),
+        Answer::Future { value, error } => {
+            let write = match value {
+                Type::Unit => quote!(let () = value;),
+                _ => quote!(__m::Field::write(&value, &mut bytes);),
+            };
+            let value = rust_type(value);
+            let (output, write) = match error {
+                None => (value, quote!(let value = answer; #write)),
+                Some(error) => (
+                    quote!(::std::result::Result<#value, #error>),
+                    quote! {
+                        __m::Field::write(&answer.is_ok(), &mut bytes);
+                        match answer {
+                            ::std::result::Result::Ok(value) => { #write }
+                            ::std::result::Result::Err(error) => __m::Field::write(&error, &mut bytes),
+                        }
+                    },
+                ),
+            };
+            let future = quote! {
+                ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = #output>>>
+            };
+            let arm = quote! {
+                if let ::std::option::Option::Some(body) = #run {
+                    return __m::Outcome::Running(::std::boxed::Box::pin(async move {
+                        let answer = body.await;
+                        let mut bytes = ::std::vec::Vec::new();
+                        #write
+                        bytes
+                    }));
+                }
+            };
+            (
+                future.clone(),
+                quote!(::std::boxed::Box::pin(#call) as #future),
+                arm,
+            )
+        }
+    };
+    let function = quote! {
+        #[allow(dead_code)]
+        fn #function(#(#names: #types),*) -> ::std::option::Option<#returned> {
+            let mut arguments = ::std::option::Option::Some((#(#names,)*));
+            ::whisker::__hot::call(move || {
+                let (#(#names,)*) = arguments.take()?;
+                ::std::option::Option::Some(#call)
+            })
+        }
+    };
+    (function, quote!(#number => { #arm __m::Outcome::Finished }))
 }
 
 pub(crate) fn data(item: Item) -> Result<TokenStream> {

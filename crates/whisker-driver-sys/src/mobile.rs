@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 37;
+pub const MOBILE_ABI_MINOR: u16 = 38;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -655,6 +655,9 @@ pub type ResourceCommandCallback = extern "C" fn(*mut c_void, *const MobileResou
 
 pub type RequestFrameCallback = extern "C" fn(*mut c_void);
 pub type ModuleResultCallback = extern "C" fn(*mut c_void, *const WhiskerValueRaw);
+/// Gets the number of a call and its packed answer, or null when there will be none. The bytes are
+/// borrowed.
+pub type ModuleReplyCallback = extern "C" fn(i64, *const u8, usize);
 pub type InvokeModuleCallback = extern "C" fn(
     *mut c_void,
     *const u8,
@@ -787,6 +790,44 @@ unsafe extern "C" {
         count: usize,
         surface: *mut c_void,
     );
+    /// Creates the runtime unless it exists, on the UI thread. Must run before the four below.
+    pub fn whisker_module_start_runtime();
+    /// Calls a handler without `&self`, later on the UI thread. Works from any thread. `module`
+    /// holds the `module_len` UTF-8 bytes of `<crate>:<struct>`, `check` is the value of its
+    /// contract, and `arguments` holds `count` packed bytes. All are borrowed.
+    pub fn whisker_module_notify_class(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+    );
+    /// Calls a handler without `&self` and returns after it, on the UI thread. The result is as in
+    /// `whisker_module_ask`, or null when Rust is already running.
+    pub fn whisker_module_ask_class(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        answered: *mut usize,
+    ) -> *const u8;
+    /// Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
+    /// while Rust is not running, on the UI thread unless the runtime has ended.
+    pub fn whisker_module_request(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        call: i64,
+        reply: ModuleReplyCallback,
+    );
+    /// Drops the work of `whisker_module_request`, from any thread. `reply` still runs.
+    pub fn whisker_module_cancel_request(call: i64);
     /// Calls a handler with an answer by its name and returns after it, on the UI thread. Used by
     /// Windows. `arguments` is one value or an array of them. `surface` is a DirectComposition
     /// surface handle or null, and is borrowed. Calls `result` with the answer, unless the object
