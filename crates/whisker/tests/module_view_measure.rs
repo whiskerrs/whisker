@@ -352,7 +352,7 @@ impl FrameSink for NoScreen {
 #[test]
 fn a_batch_with_text_goes_to_the_host_without_the_views_and_the_scale_measures_again() {
     let environment = |scale| StyleEnvironment::new(200.0, 100.0, scale, 14.0);
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         SurfaceRuntime::new(SurfaceId::new(1).unwrap(), environment(1.0)),
         RuntimeWakeHandle::new(|| {}),
     );

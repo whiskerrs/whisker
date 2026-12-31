@@ -1,4 +1,8 @@
 #include "../../Sources/WhiskerCBridge/include/whisker_mobile.h"
+#include "include/WhiskerHostConformanceStubs.h"
+
+void *whisker_stub_view;
+int whisker_stub_destroyed_views;
 
 void whisker_host_conformance_stubs_link_anchor(void) {}
 
@@ -36,7 +40,7 @@ void *whisker_view_create(float width,
   (void)invoke_module;
   (void)observe_module;
   (void)module_data;
-  return NULL;
+  return whisker_stub_view;
 }
 
 bool whisker_view_tick(void *handle,
@@ -56,7 +60,10 @@ bool whisker_view_pause(void *handle) { (void)handle; return true; }
 void whisker_view_drive_background(void *handle) { (void)handle; }
 bool whisker_view_resume(void *handle) { (void)handle; return true; }
 
-void whisker_view_destroy(void *handle) { (void)handle; }
+void whisker_view_destroy(void *handle) {
+  (void)handle;
+  whisker_stub_destroyed_views += 1;
+}
 
 bool whisker_view_dispatch_event(void *handle,
                                  double timestamp_ms,

@@ -168,8 +168,10 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
     private func mountWhenSized() {
         let viewport = logicalBounds
         guard hostToken == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
-        let token = Unmanaged.passRetained(self).toOpaque()
+        let token = Unmanaged.passRetained(HostToken(self)).toOpaque()
         hostToken = token
+        // Its initializer captures `weak self`, which `unmount` cannot do inside `deinit`.
+        _ = scene
         ModuleGlue.connect(
             { whisker_module_set_resolver($0) },
             finish: whisker_module_finish,
@@ -191,7 +193,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
             requestFrame()
         } else {
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<HostToken>.fromOpaque(token).release()
             hostToken = nil
         }
     }
@@ -363,13 +365,11 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         displayLink?.invalidate()
         displayLink = nil
         if let handle { whiskerViewDestroy(handle) }
-        // Avoid initializing the lazy scene from `deinit` for a View that was
-        // never mounted; its initializer captures `weak self`.
         if ownedRuntime { scene.clear() }
         viewFrames.removeAll()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<HostToken>.fromOpaque(token).release()
             hostToken = nil
         }
     }

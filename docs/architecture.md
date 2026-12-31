@@ -88,7 +88,7 @@ what the Runtime needs; the platform implementation performs the actual work.
 During `drive_frame`, the Runtime can call the Host's measurement and
 presentation interfaces before returning to the Host event loop. These are
 cooperating parts of one application, not separate processes or dedicated
-threads. The Host owns the mounted Runtime's lifetime and initiates lifecycle
+threads. The Host owns each window's lifetime and initiates lifecycle
 transitions; the Runtime implements what those transitions do to UI state.
 
 Android, iOS, and macOS carry these interactions through the mobile FFI Driver.
@@ -99,7 +99,11 @@ While its view is hidden or the app is inactive, the Android and iOS Host
 keeps processing native events and task wakes without measuring or presenting
 the scene. Keeping the process alive in the background still needs the
 platform's own mechanism, such as an iOS background mode or an Android
-foreground service. Detaching the view pauses its runtime.
+foreground service.
+
+All windows of a process share one Runtime. Detaching a view pauses only the
+components of its window. While no window is on screen, the platform's event loop
+drives the Runtime, so its tasks go on.
 
 ### Shared UI terms
 

@@ -2,6 +2,8 @@
 //! returns.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Poll, Waker};
 
 use whisker_driver_sys::ModuleResultCallback;
 use whisker_runtime::ElementTag;
@@ -13,6 +15,7 @@ use whisker_runtime::task::spawn_local;
 use whisker_runtime::view::{append_child, create_element, set_attribute, set_event_listener};
 
 use super::*;
+use crate::host_loop::tests::{run_event_loop, use_test_loop};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum During {
@@ -30,6 +33,7 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static DEMO: RefCell<Option<ModuleSubscription>> = const { RefCell::new(None) };
     static NODE: Cell<u64> = const { Cell::new(0) };
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
     static STARTED: RefCell<Vec<Finish>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -58,7 +62,7 @@ extern "C" fn request_frame(_: *mut c_void) {
 }
 
 extern "C" fn bootstrap(_: *mut c_void, _: *const MobileBootstrap) -> bool {
-    true
+    !REFUSED.get()
 }
 
 extern "C" fn measure(
@@ -336,6 +340,17 @@ fn application() -> Element {
 }
 
 fn mount() -> *mut c_void {
+    let handle = open();
+    assert!(!handle.is_null());
+    // SAFETY: the handle is live.
+    let mobile = unsafe { borrow(handle) }.unwrap();
+    NODE.set(mobile.runtime.surface().root().unwrap().get());
+    HANDLE.set(handle);
+    handle
+}
+
+fn open() -> *mut c_void {
+    use_test_loop();
     let capabilities = MobileHostCapabilities {
         abi_major: MOBILE_ABI_MAJOR,
         abi_minor: MOBILE_ABI_MINOR,
@@ -350,7 +365,7 @@ fn mount() -> *mut c_void {
     };
     let data = std::ptr::null_mut();
     // SAFETY: the callbacks above ignore their data and live as long as the process.
-    let handle = unsafe {
+    unsafe {
         create(
             100.0,
             100.0,
@@ -372,13 +387,7 @@ fn mount() -> *mut c_void {
             application,
             || 0,
         )
-    };
-    assert!(!handle.is_null());
-    // SAFETY: the handle is live.
-    let mobile = unsafe { borrow(handle) }.unwrap();
-    NODE.set(mobile.runtime.surface().root().unwrap().get());
-    HANDLE.set(handle);
-    handle
+    }
 }
 
 fn draw(handle: *mut c_void) -> bool {
@@ -750,5 +759,147 @@ fn a_handler_with_an_answer_runs_at_once_during_every_callback() {
         assert!(at("effect") > returned, "{point:?}: {log:?}");
         finish(handle);
         assert_eq!(ask(6), None);
+    }
+}
+
+#[test]
+fn a_window_can_open_and_close_while_another_one_runs() {
+    for point in POINTS {
+        let second = Rc::new(Cell::new(std::ptr::null_mut()));
+        let opened = second.clone();
+        let log = run(point, move |_| {
+            opened.set(open());
+            assert!(!opened.get().is_null());
+            assert!(draw(opened.get()), "the window has nothing to draw yet");
+            let closed = open();
+            // SAFETY: nothing uses the handle afterwards.
+            unsafe { destroy(closed) };
+        });
+        assert!(
+            after_return(&log).contains(&"request frame".to_owned()),
+            "{point:?}: {log:?}"
+        );
+        // SAFETY: the handle is live.
+        let state = unsafe { borrow(second.get()) }.unwrap();
+        assert_eq!(state.runtime.lifecycle(), RuntimeLifecycle::Running);
+        drop(state);
+        draw(second.get());
+        assert!(take_log().contains(&"present".to_owned()), "{point:?}");
+        assert_eq!(windows(), 2);
+        // SAFETY: nothing uses the handle afterwards.
+        unsafe { destroy(second.get()) };
+        finish(HANDLE.get());
+        assert_eq!(windows(), 0);
+    }
+}
+
+#[test]
+fn a_window_that_cannot_start_while_another_one_runs_stays_empty() {
+    let failed = Rc::new(Cell::new(std::ptr::null_mut()));
+    let opened = failed.clone();
+    run(During::Method, move |_| {
+        REFUSED.set(true);
+        opened.set(open());
+    });
+    REFUSED.set(false);
+    draw(failed.get());
+    assert!(!take_log().contains(&"present".to_owned()));
+    // SAFETY: nothing uses the handle afterwards.
+    unsafe { destroy(failed.get()) };
+    assert_eq!(windows(), 1);
+    finish(HANDLE.get());
+}
+
+fn windows() -> usize {
+    shared_runtime().windows()
+}
+
+/// Posts a closure and wakes a task from another thread, and runs what the event loop was asked to.
+fn work_arrives() -> Vec<String> {
+    let (ready, waiting) = std::sync::mpsc::channel::<Waker>();
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = done.clone();
+    let post = shared_runtime().enter(|| {
+        spawn_local(async move {
+            std::future::poll_fn(|context| {
+                if finished.load(Ordering::SeqCst) {
+                    return Poll::Ready(());
+                }
+                ready.send(context.waker().clone()).unwrap();
+                Poll::Pending
+            })
+            .await;
+            log("task done");
+        });
+        whisker_runtime::runtime_dispatcher().unwrap()
+    });
+    run_event_loop();
+    std::thread::spawn(move || {
+        let waker = waiting.recv().unwrap();
+        done.store(true, Ordering::SeqCst);
+        waker.wake();
+        post.post(|| log("posted"));
+    })
+    .join()
+    .unwrap();
+    run_event_loop();
+    take_log()
+}
+
+#[test]
+fn work_goes_on_without_a_window_on_screen() {
+    let both = ["task done", "posted"].map(str::to_owned);
+    let ran = |log: &[String]| both.iter().all(|line| log.contains(line));
+
+    let handle = mount();
+    // SAFETY: the handle is live.
+    unsafe {
+        assert!(pause(handle));
+        assert!(ran(&work_arrives()), "paused");
+        assert!(resume(handle));
+        draw(handle);
+    }
+    finish(handle);
+    assert!(ran(&work_arrives()), "closed");
+
+    let handle = mount();
+    run_event_loop();
+    take_log();
+    shared_runtime().enter(|| spawn_local(async { log("task done") }));
+    assert_eq!(run_event_loop(), 0, "the frames of the window drive it");
+    assert_eq!(take_log(), ["request frame"]);
+    draw(handle);
+    assert!(take_log().contains(&"task done".to_owned()));
+    finish(handle);
+}
+
+#[test]
+fn what_a_window_was_asked_to_do_is_done_when_it_closes_first() {
+    let handle = mount();
+    draw(handle);
+    run_event_loop();
+    shared_runtime().enter(|| spawn_local(async { log("task done") }));
+    // SAFETY: nothing uses the handle afterwards.
+    unsafe { destroy(handle) };
+    run_event_loop();
+    assert!(take_log().contains(&"task done".to_owned()));
+    DEMO.set(None);
+}
+
+#[test]
+fn the_values_of_the_runtime_outlive_every_window() {
+    whisker_runtime::runtime_local! {
+        static COUNT: Cell<i32> = Cell::new(0);
+    }
+    for expected in 1..=3 {
+        let handle = mount();
+        let count = shared_runtime().enter(|| {
+            COUNT.with(|count| {
+                count.set(count.get() + 1);
+                count.get()
+            })
+        });
+        assert_eq!(count, expected);
+        finish(handle);
     }
 }

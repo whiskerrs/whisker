@@ -3002,7 +3002,7 @@ mod input_tests {
             SurfaceId::new(91).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
         let root = surface.root().unwrap();
@@ -3138,7 +3138,7 @@ mod layout_observer_tests {
             SurfaceId::new(94).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let rows = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3222,7 +3222,7 @@ mod layout_observer_tests {
             SurfaceId::new(96).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handle = Rc::new(Cell::new(None));
         runtime
@@ -3407,7 +3407,7 @@ mod layout_observer_tests {
             SurfaceId::new(96).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3445,7 +3445,7 @@ mod layout_observer_tests {
             SurfaceId::new(97).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3510,7 +3510,7 @@ mod layout_observer_tests {
             SurfaceId::new(95).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3639,7 +3639,7 @@ mod layout_observer_tests {
             SurfaceId::new(92).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let observed = Rc::new(Cell::new(0));
         let completed_batches = Rc::new(Cell::new(0));
@@ -3716,7 +3716,7 @@ mod layout_observer_tests {
             SurfaceId::new(93).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let observations = Rc::new(RefCell::new(Vec::new()));
         let root_handle = Rc::new(Cell::new(None));

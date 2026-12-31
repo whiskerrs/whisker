@@ -7,6 +7,35 @@ use super::*;
 
 thread_local!(static LOG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) });
 
+thread_local! {
+    static CONNECT_THREAD: Cell<fn() -> Notify> = const { Cell::new(connect_turns) };
+    static CALLS: Arc<AtomicUsize> = Arc::default();
+}
+
+/// Gives each test thread an event loop that runs in [`run_event_loop`].
+pub(crate) fn use_test_loop() {
+    use_event_loop(|| CONNECT_THREAD.get()());
+}
+
+fn connect_turns() -> Notify {
+    let calls = CALLS.with(Arc::clone);
+    Box::new(move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+    })
+}
+
+/// Runs what the event loop of this thread was asked to. Returns how many turns it took.
+pub(crate) fn run_event_loop() -> usize {
+    for turn in 0..100 {
+        let calls = CALLS.with(|calls| calls.swap(0, Ordering::SeqCst));
+        if calls == 0 {
+            return turn;
+        }
+        (0..calls).for_each(|_| run_next());
+    }
+    panic!("the event loop never becomes idle");
+}
+
 fn log(line: &'static str) {
     LOG.with_borrow_mut(|log| log.push(line));
 }
@@ -124,7 +153,8 @@ fn the_run_loop_runs_bodies_also_inside_a_loop_that_a_body_started() {
     }
 
     // The run loop calls `run_next`, which looks for the thread's own loop.
-    CONNECT.set(apple::connect).unwrap();
+    CONNECT_THREAD.set(apple::connect);
+    use_test_loop();
     let spawn = |body: Body| HOST_LOOP.with(|host_loop| host_loop.spawn(body));
     let (sender, receiver) = std::sync::mpsc::channel::<Waker>();
     let ready = Arc::new(AtomicBool::new(false));

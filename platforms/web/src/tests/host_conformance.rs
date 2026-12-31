@@ -744,7 +744,7 @@ async fn sleep_wakes_an_idle_runtime_once_its_duration_has_passed() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
     );
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface,
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -786,7 +786,7 @@ async fn a_join_handle_gives_a_task_output_and_abort_cancels_a_waiting_task() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
     );
-    let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
     let handles = std::rc::Rc::new(std::cell::RefCell::new(None));
     let spawned = handles.clone();
     runtime
@@ -1140,7 +1140,7 @@ async fn typed_resource_commands_and_events_cross_the_web_runtime_boundary() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
     );
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface,
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -1701,7 +1701,7 @@ impl Driver {
                 SurfaceId::new(1).unwrap(),
                 StyleEnvironment::new(width, height, scale, 16.0),
             );
-            let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+            let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
             runtime.mount(|| render! { View() }).unwrap();
             assert!(runtime.surface().root().is_some());
             self.input_runtime = Some(runtime);

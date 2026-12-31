@@ -605,7 +605,7 @@ fn giga_rtl_initial_page_settles_before_runtime_goes_idle() {
     );
     let wake = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let wake_callback = wake.clone();
-    let mut runtime = whisker::RuntimeInstance::new(
+    let runtime = whisker::RuntimeInstance::new(
         surface.clone(),
         whisker::runtime::RuntimeWakeHandle::new(move || {
             wake_callback.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -673,7 +673,7 @@ fn giga_reader_hold_emits_longpress() {
     );
     let holds = Rc::new(Cell::new(0));
     let held = holds.clone();
-    let mut runtime = whisker::RuntimeInstance::new(
+    let runtime = whisker::RuntimeInstance::new(
         surface.clone(),
         whisker::runtime::RuntimeWakeHandle::new(|| {}),
     );

@@ -125,7 +125,7 @@ pub fn __in_window<R>(f: impl FnOnce() -> R) -> R {
 pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
     let wake = Arc::new(Wake::default());
     let request = wake.clone();
-    let mut runtime = window(RuntimeWakeHandle::new(move || {
+    let runtime = window(RuntimeWakeHandle::new(move || {
         *request.requested.lock().unwrap() = true;
         request.changed.notify_one();
     }));

@@ -48,3 +48,4 @@ libc = { workspace = true, optional = true }
 [dev-dependencies]
 # Drives the receiver against the real `whisker run` WebSocket server.
 whisker-dev-server = { workspace = true }
+whisker-engine = { workspace = true }

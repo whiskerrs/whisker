@@ -28,8 +28,6 @@
 //!
 //! - The default browser does not report when a page closes. There `open` finishes once the
 //!   browser has the URL, and an abort does not close the page.
-//! - On iOS the tasks of the app stop while the page of `open` covers it, so an abort takes effect
-//!   only while the page is sliding in, or after the user closed it.
 //! - On Android an abort only stops the wait. The system has no way to close a Custom Tab.
 //! - On the Web an abort closes the popup once the app's own tab is visible again, because the app
 //!   does not run in a hidden tab.

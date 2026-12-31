@@ -207,24 +207,37 @@ func whiskerViewDispatchResourceEvent(
     whisker_view_dispatch_resource_event(handle, event)
 }
 
+/// What the callbacks receive. It does not keep the view, because the window closes when nothing
+/// else keeps it.
+final class HostToken {
+    private(set) weak var view: WhiskerView?
+
+    init(_ view: WhiskerView) { self.view = view }
+
+    static func from(_ data: UnsafeMutableRawPointer) -> HostToken {
+        Unmanaged<HostToken>.fromOpaque(data).takeUnretainedValue()
+    }
+}
+
 let whiskerIOSRequestFrame: WhiskerRequestFrame = { data in
     guard let data else { return }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    let token = HostToken.from(data)
     // The main queue stands still while one of its own blocks runs an event loop.
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { view.requestFrame() }
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+        token.view?.requestFrame()
+    }
     CFRunLoopWakeUp(CFRunLoopGetMain())
 }
 
 let whiskerIOSBootstrap: WhiskerBootstrapHost = { data, bootstrap in
-    guard let data, let bootstrap else { return false }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let data, let bootstrap, let view = HostToken.from(data).view else { return false }
     return view.bootstrap(bootstrap.pointee)
 }
 
 let whiskerIOSPresentFrame: WhiskerPresentFrame = { data, frame, response in
     guard let data, let frame, let response else { return false }
     precondition(Thread.isMainThread, "Whisker frame presentation must run on the UI thread")
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let view = HostToken.from(data).view else { return false }
     return view.applyFrame(frame.pointee, response: &response.pointee)
 }
 
@@ -233,7 +246,7 @@ let whiskerIOSResourceCommand: WhiskerResourceCommandHost = { data, command in
         return false
     }
     precondition(Thread.isMainThread, "Whisker resource commands must run on the UI thread")
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let view = HostToken.from(data).view else { return false }
     return view.applyResourceCommand(decoded)
 }
 
