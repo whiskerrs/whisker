@@ -10,7 +10,7 @@ use std::task::{Poll, Waker};
 use whisker::animation::{AnimConfig, AnimationController};
 use whisker::prelude::*;
 use whisker::runtime::reactive::remount_components_for;
-use whisker::runtime::view::Element;
+use whisker::runtime::view::{Element, run_view_member};
 use whisker::test::set_host;
 use whisker::{
     Handlers, ModuleContext, ModuleError, Owner, RuntimeInstance, SurfaceRuntime, back, focus,
@@ -18,7 +18,7 @@ use whisker::{
 };
 use whisker_engine::whisker_protocol::{
     MeasuredSize, MeasurementMetrics, MeasurementPayload, MeasurementRequest, MeasurementResponse,
-    SurfaceId,
+    SurfaceId, WhiskerValue,
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{LayoutOptions, MeasurementProvider, RecordingRenderer};
@@ -433,7 +433,9 @@ fn a_reference_works_from_another_window() {
     });
     let b = Host::open(&app, 200.0, empty);
     let element = reference.get().unwrap();
-    assert!(b.run(move || element.is_bound()));
+    a.frame();
+    b.run(|| run_view_member(element.element().unwrap(), 0, WhiskerValue::Null));
+    assert!(a.was_woken());
     a.close();
     assert!(!b.run(move || element.is_bound()));
 }

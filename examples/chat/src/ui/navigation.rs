@@ -76,21 +76,17 @@ mod tests {
     use whisker_router::{provide_router, use_pathname};
 
     fn with_navigation(test: impl FnOnce(RouterHandle, RwSignal<String>)) {
-        let runtime =
-            whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
-        runtime.enter(|| {
-            let owner = Owner::new(None);
-            owner.with(|| {
-                let nav = RouterHandle::new(routes());
-                provide_router(nav.clone());
-                test(nav, signal(String::new()));
-            });
-            owner.dispose();
+        let owner = Owner::new(None);
+        owner.with(|| {
+            let nav = RouterHandle::new(routes());
+            provide_router(nav.clone());
+            test(nav, signal(String::new()));
         });
+        owner.dispose();
     }
 
-    #[test]
-    fn completing_setup_replaces_the_initial_setup_entry() {
+    #[whisker::test]
+    async fn completing_setup_replaces_the_initial_setup_entry() {
         with_navigation(|nav, notice| {
             start_setup(&nav).unwrap();
             assert_eq!(use_pathname().get_untracked(), SETUP);
@@ -101,8 +97,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn returning_from_settings_unwinds_without_an_extra_chat_entry() {
+    #[whisker::test]
+    async fn returning_from_settings_unwinds_without_an_extra_chat_entry() {
         with_navigation(|nav, notice| {
             open_settings(&nav, notice);
             open_settings(&nav, notice);
@@ -117,8 +113,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn connection_editing_returns_to_settings_before_chat() {
+    #[whisker::test]
+    async fn connection_editing_returns_to_settings_before_chat() {
         with_navigation(|nav, notice| {
             open_settings(&nav, notice);
             open_connection(&nav, notice);
@@ -132,8 +128,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn direct_connection_entry_has_a_settings_fallback() {
+    #[whisker::test]
+    async fn direct_connection_entry_has_a_settings_fallback() {
         with_navigation(|nav, notice| {
             nav.replace(CONNECTION).unwrap();
             return_to_settings(&nav, notice);
