@@ -3,8 +3,10 @@
 use std::time::{Duration, Instant};
 
 use whisker::prelude::*;
+use whisker_protocol::{InputEventKind, InputPoint, PointerId, PointerInput, PointerKind};
 
 use super::*;
+use crate::window::{frontmost_window, request_view_frame};
 
 const TAPPED: InputPoint = InputPoint { x: 10.0, y: 10.0 };
 
@@ -20,13 +22,16 @@ fn tap() {
         (InputEventKind::PointerUp, 0),
     ] {
         let pointer = PointerInput {
-            id: PointerId::new(MOUSE_POINTER).unwrap(),
+            id: PointerId::new(1).unwrap(),
             kind: PointerKind::Mouse,
             position: TAPPED,
             buttons,
             changed_button: 0,
         };
-        with_application(|host| host.dispatch_pointer(kind, pointer, 1.0)).unwrap();
+        frontmost_window()
+            .unwrap()
+            .dispatch_pointer(kind, pointer, 1.0)
+            .unwrap();
     }
 }
 
@@ -54,7 +59,9 @@ fn run_dialog() {
         gio::Application::default().unwrap().quit();
     });
     tap();
-    let caught = with_application(|host| host.dispatch_wheel(TAPPED, [0.0, 10.0], false, 1.0));
+    let caught = frontmost_window()
+        .unwrap()
+        .dispatch_wheel(TAPPED, [0.0, 10.0], false, 1.0);
     assert!(!caught.unwrap());
     let until = Instant::now() + Duration::from_millis(300);
     while Instant::now() < until {

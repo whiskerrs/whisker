@@ -248,6 +248,8 @@ launch shells are written in Kotlin, Swift, and C++:
 
 Web and Linux do not pass through this mobile ABI. They instantiate the
 runtime directly and supply Rust implementations of the same Host boundaries.
+Linux takes the runtime that its windows share, and its event loop, from
+`whisker-driver`.
 
 ### Scrolling, lists, and platform modules
 

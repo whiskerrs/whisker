@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -59,7 +60,7 @@ pub(crate) struct NodeState {
     pub(crate) native: Option<gtk::Widget>,
     /// Only the surface is a pointer target; other nodes stay pickable so module widgets inside them are reachable.
     pub(crate) hit_target: bool,
-    on_resize: Option<fn()>,
+    on_resize: Option<Rc<dyn Fn()>>,
     allocated: (i32, i32),
 }
 
@@ -130,7 +131,10 @@ mod imp {
             let resized = {
                 let mut state = self.state.borrow_mut();
                 let previous = std::mem::replace(&mut state.allocated, (width, height));
-                state.on_resize.filter(|_| previous != (width, height))
+                state
+                    .on_resize
+                    .clone()
+                    .filter(|_| previous != (width, height))
             };
             if let Some(on_resize) = resized {
                 on_resize();
@@ -181,8 +185,8 @@ impl NodeWidget {
     }
 
     /// Calls `callback` whenever GTK allocates this widget a new size.
-    pub(crate) fn set_resize_callback(&self, callback: fn()) {
-        self.state_mut().on_resize = Some(callback);
+    pub(crate) fn set_resize_callback(&self, callback: Box<dyn Fn()>) {
+        self.state_mut().on_resize = Some(callback.into());
     }
 
     pub(crate) fn state(&self) -> std::cell::Ref<'_, NodeState> {

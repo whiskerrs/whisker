@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
+use whisker::__module::RustViews;
 use whisker::animation::{AnimConfig, AnimationController};
 use whisker::prelude::*;
 use whisker::runtime::reactive::remount_components_for;
@@ -16,7 +17,7 @@ use whisker::test::set_host;
 use whisker::window::{self, Window, WindowOptions};
 use whisker::{
     Handlers, ModuleContext, ModuleError, Owner, RuntimeInstance, RuntimeLifecycle, SurfaceRuntime,
-    app, back, focus, runtime_local, viewport,
+    ViewContext, app, back, focus, runtime_local, viewport,
 };
 use whisker_engine::whisker_protocol::{
     MeasuredSize, MeasurementMetrics, MeasurementPayload, MeasurementRequest, MeasurementResponse,
@@ -548,6 +549,47 @@ fn a_handler_runs_in_the_window_that_made_the_object() {
     });
     a.run(|| bells.alive()[0].0.on_ring());
     assert_eq!(a.run(|| heard.get().unwrap().get_untracked()), 200.0);
+}
+
+#[whisker::view]
+struct Meter {}
+
+#[whisker::methods(Meter)]
+trait MeterSpec {}
+
+struct FakeMeter(ViewContext<Meter>);
+
+impl MeterSpec for FakeMeter {
+    fn new(context: ViewContext<Meter>) -> Self {
+        Self(context)
+    }
+}
+
+#[test]
+fn a_view_asks_its_own_window_for_a_frame() {
+    thread_local!(static ASKED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) });
+    whisker::__module::set_view_frames(|_| {
+        ASKED.with_borrow_mut(|asked| asked.push(whisker::runtime::window_host().addr()));
+    });
+    let app = app();
+    let meters = app.enter(set_host::<Meter, FakeMeter>);
+    let meter = || render! { Meter() };
+    let (a, b) = (
+        Host::open(&app, 100.0, meter),
+        Host::open(&app, 200.0, meter),
+    );
+    let mut views = [RustViews::default(), RustViews::default()];
+    for (number, window) in [&a, &b].into_iter().enumerate() {
+        let host = std::ptr::without_provenance_mut(number + 1);
+        window.runtime().set_host(host);
+        let shown = &window.renderer.frames()[0].packet.operations;
+        views[number].apply(shown, true, |_, _| {});
+    }
+    let meters = meters.alive();
+    meters[1].0.request_frame(|_| {});
+    a.run(|| meters[1].0.request_frame(|_| {}));
+    meters[0].0.request_frame(|_| {});
+    assert_eq!(ASKED.take(), [2, 2, 1]);
 }
 
 whisker::runtime_local! {
