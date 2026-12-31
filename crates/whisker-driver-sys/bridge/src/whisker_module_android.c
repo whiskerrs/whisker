@@ -29,7 +29,7 @@ typedef struct {
 
 static JavaVM* g_vm;
 static jclass g_glue;
-static jmethodID g_resolve, g_describe;
+static jmethodID g_resolve, g_describe, g_answered;
 static jclass g_class, g_string;
 static jfieldID g_class_check, g_class_glue, g_class_methods, g_class_view;
 
