@@ -384,7 +384,12 @@ public object ModuleGlue {
     ): ModuleReader = suspendCancellableCoroutine { continuation ->
         val call = lastRequest.incrementAndGet()
         requests[call] = continuation
-        RustStart.whenStarted(context) { arguments.request(handlers, handler, call) }
+        try {
+            RustStart.whenStarted(context) { arguments.request(handlers, handler, call) }
+        } catch (error: IllegalStateException) {
+            requests.remove(call)
+            throw error
+        }
         continuation.invokeOnCancellation {
             if (requests.remove(call) != null) {
                 RustStart.whenStarted(context) { classCalls.cancel(call) }

@@ -206,6 +206,24 @@ let _opened = messaging.on_message_opened_app(|message| { /* navigate */ })?;
 if let Some(message) = messaging.initial_message().await? { /* the tap that launched the app */ }
 ```
 
+`background_handler!` chooses the function for data-only messages that arrive while the app is in the background or not running. An app uses it once, next to its functions:
+
+```rust,ignore
+use whisker_firebase::messaging::{RemoteMessage, background_handler};
+
+async fn handle(message: RemoteMessage) {
+    // `app()` does not run. Save what must stay to a file; the system can end the process afterwards.
+}
+
+background_handler!(handle);
+```
+
+| The app is | Message | Android | iOS |
+|---|---|---|---|
+| In the foreground | Any | `on_message` | `on_message` |
+| In the background or not running | Data only | `background_handler!` | `background_handler!`, if the server sets `content-available` |
+| In the background or not running | With a notification | Shown by the system | Shown by the system |
+
 Enabling `messaging` also runs its CNG plugin, which adds the `aps-environment` entitlement (`development` by default) and the `remote-notification` background mode on iOS. Android needs no project changes: the module's manifest declares the messaging service and `POST_NOTIFICATIONS`.
 
 ```rust,ignore
@@ -217,10 +235,10 @@ app.plugin::<whisker_firebase::messaging::WhiskerFirebaseMessaging>(|messaging| 
 To receive messages, upload an APNs authentication key in the Firebase console (iOS) and use a real Firebase project; the FCM backend is not part of the Emulator Suite.
 
 - **Permission.** `request_permission` shows the system prompt on iOS and Android 13+. Android reports only `Authorized` or `Denied`.
-- **Foreground.** On iOS, notifications are presented according to `set_foreground_presentation` (all by default) and delivered to `on_message`. Android shows nothing for foreground messages; handle them in `on_message`, which also receives data-only messages.
+- **Foreground.** On iOS, notifications are presented according to `set_foreground_presentation` (all by default) and delivered to `on_message`. Android shows nothing for foreground messages; handle them in `on_message`. It also receives data-only messages on both.
 - **Taps.** `initial_message` returns the tap that launched the app; `on_message_opened_app` reports taps while the app keeps running. On Android, a tap recreates Whisker's activity (and the Rust app with it), so it is also reported through `initial_message`.
-- **Background.** Notification messages are displayed by the system. Background data messages and iOS silent notifications are not delivered to Rust yet, because the Whisker runtime may not be running.
-- **iOS integration.** Generated apps pass notifications to every module through `WhiskerApp`, and this one reports only those from FCM. It relies on Firebase's default AppDelegate proxy for the APNs token, so keep `FirebaseAppDelegateProxyEnabled` enabled. An existing app that embeds a `WhiskerView` calls `WhiskerModuleBehaviors.registerAll()` at launch and sets `UNUserNotificationCenter.current().delegate = WhiskerApp.shared`, or calls the two methods of `WhiskerApp` from its own delegate.
+- **Background.** The function runs on the UI thread, may use other modules, and cannot use Views or window functions such as `viewport()`. Setup that `app()` needs too belongs in `whisker::runtime_local!`. After 20 seconds on Android and 25 on iOS it is dropped with the tasks it started, so it is not for long work. Neither system promises to start the app for every message, and iOS does not start one that the user has force-quit. Without a `background_handler!` the message is dropped and logged. An Android app that embeds a `WhiskerView` can run it only after its first view has started.
+- **iOS integration.** Generated apps pass notifications to every module through `WhiskerApp`, and this one reports only those from FCM. It relies on Firebase's default AppDelegate proxy for the APNs token, so keep `FirebaseAppDelegateProxyEnabled` enabled. An existing app that embeds a `WhiskerView` calls `WhiskerModuleBehaviors.registerAll()` at launch and sets `UNUserNotificationCenter.current().delegate = WhiskerApp.shared`, or calls the two methods of `WhiskerApp` from its own delegate. For background messages it also passes `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` to `WhiskerApp.shared`.
 - **Tokens.** `token`, `delete_token`, `on_token_refresh`, `set_auto_init_enabled`, and `apns_token` (iOS) are available. Firebase's installation-ID registration mode is not supported.
 
 ## Analytics

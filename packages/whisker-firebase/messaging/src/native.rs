@@ -1,7 +1,7 @@
 //! What crosses to Kotlin and Swift.
 use crate::{
     AuthorizationStatus, FirebaseError, ForegroundPresentation, ListenerRegistration,
-    PermissionOptions, RemoteMessage, Result, SERVICE,
+    PermissionOptions, RemoteMessage, Result, SERVICE, background,
 };
 use std::collections::BTreeMap;
 use whisker::{ModuleError, RwSignal};
@@ -32,6 +32,18 @@ pub(crate) trait MessagingClientSpec {
         options: ForegroundPresentation,
     ) -> Result<(), NativeError>;
     async fn take_initial_message(&self) -> Result<Option<MessageData>, NativeError>;
+}
+
+#[whisker::handlers]
+impl MessagingClient {
+    /// `false` when the app has no function for it.
+    async fn on_background_message(message: MessageData) -> bool {
+        let Some(handler) = background::handler() else {
+            return false;
+        };
+        (handler.run)(message.into()).await;
+        true
+    }
 }
 
 /// Listens until it ends.
@@ -227,6 +239,28 @@ mod tests {
         drop(registration);
         settled().await;
         assert!(taps.alive().is_empty());
+    }
+
+    thread_local! {
+        static HANDLED: RefCell<Vec<RemoteMessage>> = RefCell::default();
+    }
+
+    async fn handle(message: RemoteMessage) {
+        HANDLED.with_borrow_mut(|handled| handled.push(message));
+    }
+
+    crate::background_handler!(handle);
+
+    #[whisker::test]
+    async fn the_registered_function_gets_a_background_message() {
+        let handled = MessagingClient::on_background_message(MessageData {
+            data: [("kind".into(), "chat".into())].into(),
+            ..Default::default()
+        });
+        assert!(handled.await);
+        assert_eq!(HANDLED.take()[0].data["kind"], "chat");
+        let name = background::handler().unwrap().name;
+        assert_eq!(name, "whisker_firebase_messaging::native::tests::handle");
     }
 
     #[whisker::test]

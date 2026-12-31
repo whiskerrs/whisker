@@ -44,6 +44,24 @@ public final class WhiskerApp: NSObject, UNUserNotificationCenterDelegate {
             completionHandler)
     }
 
+    /// Tells every module that receives remote notifications, and completes when all of them have:
+    /// with new data if any has some, otherwise as failed if any failed.
+    public func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        AppEventReceivers.everyone(
+            AppEventReceivers.all.compactMap { receiver in
+                receiver.application(_:didReceiveRemoteNotification:fetchCompletionHandler:).map { method in
+                    (receiver, { method(application, userInfo, $0) })
+                }
+            },
+            join: { results in [.newData, .failed].first(where: results.contains) ?? .noData },
+            within: 30,
+            completionHandler)
+    }
+
     /// `nil` when no module answers.
     public func prefersStatusBarHidden(_ controller: UIViewController) -> Bool? {
         AppEventReceivers.newest { $0.prefersStatusBarHidden?(controller) }
@@ -65,10 +83,11 @@ extension AppEventReceivers {
     }
 
     /// Asks all of `receivers` and completes once on the main thread, when each has answered on
-    /// any thread.
+    /// any thread. A debug build logs the ones that have not answered `within` some seconds.
     static func everyone<Answer>(
         _ receivers: [(receiver: any AppEvents, ask: (@escaping (Answer) -> Void) -> Void)],
         join: @escaping ([Answer]) -> Answer,
+        within seconds: Double = 5,
         _ completion: @escaping (Answer) -> Void
     ) {
         let lock = NSLock()
@@ -86,7 +105,7 @@ extension AppEventReceivers {
         for (index, entry) in receivers.enumerated() { entry.ask { finish(index, $0) } }
         #if DEBUG
         let names = receivers.map { String(reflecting: type(of: $0.receiver)) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             lock.lock()
             defer { lock.unlock() }
             for (name, answer) in zip(names, answers) where answer == nil {

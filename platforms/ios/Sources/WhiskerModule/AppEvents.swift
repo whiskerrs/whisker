@@ -28,6 +28,14 @@ import UserNotifications
         withCompletionHandler completionHandler: @escaping () -> Void
     )
 
+    /// Every class that writes this completes for each remote notification, with `.noData` for one
+    /// that is not its own.
+    @objc optional func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    )
+
     /// Only one class in the app may answer this.
     @objc optional func prefersStatusBarHidden(_ controller: UIViewController) -> Bool
 

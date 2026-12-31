@@ -28,7 +28,7 @@ class RustStartTest {
     private val context: Context = object : ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
     }
-    private val load = RustStart.load
+    private val findLibrary = RustStart.findLibrary
     private val startRuntime = RustStart.startRuntime
     private val calls = ModuleGlue.classCalls
     private var isRustRunning = false
@@ -37,7 +37,13 @@ class RustStartTest {
     fun replaceRust() {
         Dispatchers.setMain(main)
         RustStart.reset()
-        RustStart.load = { log += "load" }
+        RustStart.findLibrary = {
+            object : RustLibrary {
+                override fun load() {
+                    log += "load"
+                }
+            }
+        }
         RustStart.startRuntime = { log += "start" }
         ModuleGlue.classCalls = object : ModuleGlue.ClassCalls {
             override fun notify(handlers: ModuleClassHandlers, handler: Int, arguments: ByteArray, count: Int) {
@@ -78,7 +84,7 @@ class RustStartTest {
 
     @After
     fun restoreRust() {
-        RustStart.load = load
+        RustStart.findLibrary = findLibrary
         RustStart.startRuntime = startRuntime
         ModuleGlue.classCalls = calls
         Dispatchers.resetMain()
@@ -97,6 +103,8 @@ class RustStartTest {
             throw cancelled
         } catch (error: ModuleError) {
             error.javaClass.simpleName
+        } catch (error: IllegalStateException) {
+            error.message!!
         }
     }
 
@@ -130,6 +138,19 @@ class RustStartTest {
         assertEquals(listOf("notify test:Inbox 7 1 [1, 0, 0, 0]"), log)
         main.scheduler.advanceUntilIdle()
         assertEquals(1, log.size)
+    }
+
+    @Test
+    fun anAppThatCannotStartRustTellsTheCaller() {
+        RustStart.findLibrary = { throw IllegalStateException("no library") }
+        assertThrows(IllegalStateException::class.java) { notify(1) }
+        val results = mutableListOf<String>()
+        request(results)
+        main.scheduler.advanceUntilIdle()
+        assertEquals(listOf("no library"), results)
+        ModuleGlue.runtimeStarted()
+        notify(2)
+        assertEquals(listOf("notify test:Inbox 7 1 [2, 0, 0, 0]"), log)
     }
 
     @Test

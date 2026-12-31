@@ -215,7 +215,7 @@ pub fn inputs_from(
         // Bump on any template or renderer change: it feeds the sync
         // fingerprint, and without it existing `gen/ios/` trees keep
         // their stale output.
-        template_version: 46,
+        template_version: 47,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

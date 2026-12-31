@@ -11,8 +11,8 @@ pub struct WhiskerFirebaseMessagingConfig {
     /// The `aps-environment` entitlement: `development` or `production`. Xcode switches
     /// to production when exporting for the App Store, so development suits most apps.
     pub aps_environment: String,
-    /// Add the `remote-notification` background mode so iOS can deliver messages while
-    /// the app is suspended.
+    /// Add the `remote-notification` background mode. Without it iOS delivers no data-only
+    /// messages.
     pub background_remote_notifications: bool,
 }
 

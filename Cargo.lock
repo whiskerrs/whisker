@@ -7142,6 +7142,7 @@ name = "whisker-firebase-messaging"
 version = "0.1.8"
 dependencies = [
  "anyhow",
+ "linkme",
  "serde",
  "whisker",
  "whisker-cng",
