@@ -15,8 +15,10 @@ const WM_CLOSE: u32 = 0x0010;
 #[link(name = "user32")]
 unsafe extern "system" {
     fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+    fn GetAwarenessFromDpiAwarenessContext(context: *mut c_void) -> i32;
     fn GetClientRect(window: *mut c_void, rect: *mut [i32; 4]) -> i32;
     fn GetDpiForWindow(window: *mut c_void) -> u32;
+    fn GetWindowDpiAwarenessContext(window: *mut c_void) -> *mut c_void;
     fn IsWindowVisible(window: *mut c_void) -> i32;
     fn PostMessageW(window: *mut c_void, message: u32, first: usize, second: isize) -> i32;
     #[allow(dead_code)]
@@ -92,6 +94,12 @@ impl Shown {
             GetDpiForWindow(self.0).max(1) as i32
         };
         (rect[2] * 96 / dpi, rect[3] * 96 / dpi)
+    }
+
+    /// Whether it draws at the scale of its display, instead of being stretched by Windows.
+    pub fn follows_display_scale(self) -> bool {
+        // SAFETY: a closed window has no context, which is not `DPI_AWARENESS_PER_MONITOR_AWARE`.
+        unsafe { GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(self.0)) == 2 }
     }
 
     /// What its close button does.
