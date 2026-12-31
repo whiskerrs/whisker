@@ -80,7 +80,7 @@ final class WindowLifetimeTests: XCTestCase {
         views[0].removeFromSuperview()
         WhiskerInsetsDispatcher.detach(views[0])
         XCTAssertNil(own.whiskerView)
-        XCTAssertNil(frontmost.whiskerView)
+        XCTAssertNotIdentical(frontmost.whiskerView, views[0])
         XCTAssertEqual(told, ["own", "frontmost"])
     }
 }

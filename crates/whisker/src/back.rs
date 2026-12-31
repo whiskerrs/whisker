@@ -293,10 +293,13 @@ mod tests {
             let hits = Rc::new(Cell::new(0));
             let h = hits.clone();
             exit_app();
-            set_exit_impl(move || h.set(h.get() + 1));
+            let older = Owner::new(None);
+            older.with(|| set_exit_impl(move || h.set(h.get() + 1)));
             let newer = Owner::new(None);
             newer.with(|| set_exit_impl(|| panic!("its owner is gone")));
             newer.dispose();
+            exit_app();
+            older.dispose();
             exit_app();
             assert_eq!(hits.get(), 1);
         });

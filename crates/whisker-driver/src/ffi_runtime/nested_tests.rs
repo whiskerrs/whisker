@@ -817,7 +817,9 @@ fn code_knows_the_host_of_its_window() {
     fn host(handle: *mut c_void) -> usize {
         // SAFETY: the handle is live.
         let mobile = unsafe { borrow(handle) }.unwrap();
-        mobile.runtime.run(|| whisker_runtime::window_host() as usize)
+        mobile
+            .runtime
+            .run(|| whisker_runtime::window_host() as usize)
     }
 
     HOST.set(1);
