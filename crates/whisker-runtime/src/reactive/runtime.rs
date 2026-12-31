@@ -24,6 +24,8 @@ use std::rc::Rc;
 
 use slotmap::{SlotMap, new_key_type};
 
+use crate::window::Window;
+
 new_key_type! {
     struct OwnerKey;
 
@@ -150,6 +152,8 @@ pub trait ArcSubscription {
 /// `use_context`. `cleanups` is the LIFO callback queue from
 /// `on_cleanup`.
 pub struct Scope {
+    /// The one that code of this scope runs in, also during the work of another window.
+    pub(crate) window: Rc<Window>,
     pub(crate) closing: bool,
     pub(crate) registrations: SlotMap<slotmap::DefaultKey, Box<dyn FnOnce()>>,
     pub parent: Option<Owner>,
@@ -190,8 +194,9 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn new(parent: Option<Owner>) -> Self {
+    pub(crate) fn new(parent: Option<Owner>, window: Rc<Window>) -> Self {
         Self {
+            window,
             parent,
             keeper: None,
             closing: false,
@@ -227,7 +232,13 @@ impl Scope {
 /// write signals, register new effects) without panicking.
 pub struct ReactiveRuntime {
     pub(crate) identity: Rc<()>,
-    pub(crate) service_owner: Option<Owner>,
+    /// The window that the running code belongs to, or `outside`.
+    pub(crate) window: Rc<Window>,
+    pub(crate) outside: Rc<Window>,
+    /// The open ones.
+    pub(crate) windows: Vec<Rc<Window>>,
+    /// Those whose scene the work of another window has changed.
+    pub(crate) changed_windows: Vec<Rc<Window>>,
     pub(crate) execution_depth: usize,
     pub(crate) disposing: Vec<Owner>,
     pub(crate) shutting_down: bool,
@@ -286,9 +297,13 @@ pub struct ReactiveRuntime {
 
 impl ReactiveRuntime {
     pub fn new() -> Self {
+        let outside = Window::outside();
         Self {
             identity: Rc::new(()),
-            service_owner: None,
+            window: outside.clone(),
+            outside,
+            windows: Vec::new(),
+            changed_windows: Vec::new(),
             execution_depth: 0,
             disposing: Vec::new(),
             shutting_down: false,
@@ -307,6 +322,11 @@ impl ReactiveRuntime {
             mount_id_counter: 0,
             failures: Vec::new(),
         }
+    }
+
+    /// Inserts a scope without a parent, which belongs to the current window.
+    pub(crate) fn insert_root(&mut self) -> Owner {
+        self.owners.insert(Scope::new(None, self.window.clone()))
     }
 
     pub(crate) fn forget_child(&mut self, parent: Owner, child: Owner) {

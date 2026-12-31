@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use whisker_runtime::anim_hook;
+use whisker_runtime::anim_hook::{self, Frames};
 use whisker_runtime::reactive::{ReadSignal, RwSignal, on_cleanup, signal};
 
 use crate::config::{AnimConfig, SpringConfig, Timing};
@@ -299,23 +299,24 @@ impl ControllerState {
     }
 }
 
-/// One per runtime instance: holds the set of active controllers and
+/// One per window: holds the set of active controllers and
 /// advances them each frame. Registered with the runtime's
-/// [`anim_hook`] the first time any controller is created on this
-/// instance, so the driver's `tick_frame` drives it.
+/// [`anim_hook`] the first time any controller is created in this
+/// window, so the driver's `tick_frame` drives it.
 struct AnimationScheduler {
+    frames: Frames,
     active: Vec<Rc<RefCell<ControllerState>>>,
     /// Most recent timestamp seen from `step` — used as the start time
     /// for a `forward`/`reverse` issued between frames.
     last_ms: f64,
-    /// Whether the per-frame callback has been registered with the
-    /// runtime's `anim_hook` for this instance.
+    /// Whether the per-frame callback has been registered with `frames`.
     hook_installed: bool,
 }
 
 impl AnimationScheduler {
     fn new() -> Self {
         Self {
+            frames: Frames::current(),
             active: Vec::new(),
             last_ms: 0.0,
             hook_installed: false,
@@ -332,23 +333,23 @@ impl Default for AnimationScheduler {
 type Scheduler = Rc<RefCell<AnimationScheduler>>;
 
 fn scheduler() -> Scheduler {
-    whisker_runtime::runtime_local::state::<AnimationScheduler>()
+    whisker_runtime::runtime_local::window_state::<AnimationScheduler>()
 }
 
 /// Ensure the scheduler's per-frame step callback is registered with
-/// the runtime, so `tick_frame` advances animations for this instance.
+/// the runtime, so `tick_frame` advances animations for this window.
 fn ensure_hook_installed() -> Scheduler {
     let scheduler = scheduler();
-    let already = {
+    let (already, frames) = {
         let s = &scheduler;
         let mut s = s.borrow_mut();
         let was = s.hook_installed;
         s.hook_installed = true;
-        was
+        (was, s.frames.clone())
     };
     if !already {
         let owned = Rc::clone(&scheduler);
-        anim_hook::set_step_callback(Box::new(move |now_ms| step(&owned, now_ms)));
+        frames.set_step_callback(Box::new(move |now_ms| step(&owned, now_ms)));
     }
     scheduler
 }
@@ -383,7 +384,7 @@ fn step(scheduler: &Scheduler, now_ms: f64) -> bool {
             s.active.retain(|st| !finished.contains(&Rc::as_ptr(st)));
         }
         let any = !s.active.is_empty();
-        anim_hook::mark_animating(any);
+        s.frames.mark_animating(any);
         any
     }
 }
@@ -412,8 +413,9 @@ fn register(scheduler: &Scheduler, state: &Rc<RefCell<ControllerState>>) {
         scheduler.borrow_mut().active.push(state.clone());
     }
     // Report busy before the next `step`, and nudge the host for a frame.
-    anim_hook::mark_animating(true);
-    whisker_runtime::runtime_wake::wake_runtime();
+    let frames = scheduler.borrow().frames.clone();
+    frames.mark_animating(true);
+    frames.wake();
 }
 
 /// Deregister `state` from the active list (no-op if absent).
@@ -423,12 +425,12 @@ fn deregister(scheduler: &Scheduler, state: &Rc<RefCell<ControllerState>>) {
         let mut s = s.borrow_mut();
         s.active.retain(|a| !Rc::ptr_eq(a, state));
         if s.active.is_empty() {
-            anim_hook::mark_animating(false);
+            s.frames.mark_animating(false);
         }
     }
 }
 
-/// (Test only) number of currently-active controllers in the active runtime.
+/// (Test only) number of currently-active controllers in the current window.
 #[doc(hidden)]
 pub fn __active_count() -> usize {
     scheduler().borrow().active.len()
@@ -447,7 +449,7 @@ pub fn __step_for_tests(now_ms: f64) -> bool {
     still
 }
 
-/// (Test only) reset the active runtime's scheduler. Pairs with the
+/// (Test only) reset the current window's scheduler. Pairs with the
 /// runtime's `__reset_for_tests`.
 #[doc(hidden)]
 pub fn __reset_for_tests() {

@@ -46,6 +46,7 @@ mod transform_interpolation;
 pub mod value;
 pub mod view;
 mod viewport;
+mod window;
 
 /// Link-time registration hooks for Views that have a C++ implementation.
 ///

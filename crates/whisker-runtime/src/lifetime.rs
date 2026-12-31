@@ -1,5 +1,6 @@
 use crate::reactive::error::{ErrorPhase, invariant};
 use crate::reactive::{Owner, try_with_runtime, with_runtime};
+use crate::window::Window;
 use slotmap::DefaultKey;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -88,7 +89,7 @@ impl<T: 'static> Clone for Scoped<T> {
 }
 impl<T: 'static> Scoped<T> {
     pub fn new(value: T) -> Self {
-        let owner = Owner::current().unwrap_or_else(Owner::service);
+        let owner = Owner::current().unwrap_or_else(|| Owner::of_window(&Window::current()));
         let inner = Rc::new(Registered {
             owner,
             runtime: with_runtime(|rt| Rc::downgrade(&rt.identity)),

@@ -1,4 +1,4 @@
-//! Runtime-local back-interception registry — Whisker's analogue of
+//! Back-interception registry of each window — Whisker's analogue of
 //! React Native's `BackHandler`.
 //!
 //! [`on_back`] registers a handler for the platform back action
@@ -50,11 +50,11 @@ struct BackState {
 type SharedBackState = Rc<RefCell<BackState>>;
 
 fn state() -> SharedBackState {
-    whisker_runtime::runtime_local::state::<BackState>()
+    whisker_runtime::runtime_local::window_state::<BackState>()
 }
 
 /// Registry-change signal, minted lazily under a detached root so its
-/// lifetime is the runtime instance, not whichever scope touches it first.
+/// lifetime is the window's, not that of whichever scope touches it first.
 fn revision_signal(state: &SharedBackState) -> RwSignal<u64> {
     if let Some(signal) = state.borrow().revision {
         return signal;

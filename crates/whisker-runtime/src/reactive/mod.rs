@@ -199,5 +199,12 @@ pub(crate) fn with_observer<R>(node: runtime::NodeId, f: impl FnOnce() -> R) -> 
 /// between unit tests to keep the arena clean.
 #[doc(hidden)]
 pub fn __reset_for_tests() {
-    RUNTIME.with(|r| *r.borrow_mut() = ReactiveRuntime::new());
+    with_runtime(|rt| {
+        let new = ReactiveRuntime {
+            window: rt.window.clone(),
+            outside: rt.outside.clone(),
+            ..ReactiveRuntime::new()
+        };
+        std::mem::replace(rt, new)
+    });
 }

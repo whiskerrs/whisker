@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use whisker::test::{set_host, settled};
 use whisker::{Handlers, ModuleContext, ModuleError, Owner, ReadSignal, RwSignal, effect};
-use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
+use whisker_engine::whisker_protocol::SurfaceId;
+use whisker_engine::whisker_style::StyleEnvironment;
+use whisker_runtime::{RuntimeInstance, RuntimeWakeHandle, SurfaceRuntime};
 
 #[whisker::data]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -269,27 +271,34 @@ async fn without_an_implementation_the_value_is_the_default() {
 
 #[test]
 fn each_runtime_receives_only_its_own_notifications() {
-    let runtimes = [(); 2].map(|_| RuntimeContext::new(RuntimeWakeHandle::new(|| {})));
+    let runtimes = [(); 2].map(|_| {
+        let environment = StyleEnvironment::new(320.0, 480.0, 1.0, 14.0);
+        RuntimeInstance::new(
+            SurfaceRuntime::new(SurfaceId::new(1).unwrap(), environment),
+            RuntimeWakeHandle::new(|| {}),
+        )
+    });
     let [first, second] = runtimes.each_ref().map(|runtime| {
-        runtime.enter(|| {
+        runtime.run(|| {
             let fakes = set_host::<Player, FakePlayer>();
             let status = shared_status();
             (status, fakes.alive().remove(0).handlers.clone())
         })
     });
-    let at = |runtime: usize, status: ReadSignal<Status>| {
-        runtimes[runtime].enter(|| {
+    let [a, b] = runtimes;
+    let at = |runtime: &RuntimeInstance, status: ReadSignal<Status>| {
+        runtime.run(|| {
             whisker_runtime::drain_runtime_dispatches();
             status.get().at
         })
     };
     second.1.on_status(status("b", 2.0));
     first.1.on_status(status("a", 1.0));
-    assert_eq!((at(0, first.0), at(1, second.0)), (1.0, 2.0));
+    assert_eq!((at(&a, first.0), at(&b, second.0)), (1.0, 2.0));
 
-    runtimes[1].enter(|| first.1.on_status(status("a", 3.0)));
+    b.run(|| first.1.on_status(status("a", 3.0)));
     second.1.on_status(status("b", 4.0));
-    runtimes[0].shutdown();
+    drop(a);
     first.1.on_status(status("a", 5.0));
-    assert_eq!(at(1, second.0), 4.0);
+    assert_eq!(at(&b, second.0), 4.0);
 }

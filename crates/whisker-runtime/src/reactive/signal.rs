@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::runtime::{NodeData, NodeId, ReactiveNode, Scope};
+use super::runtime::{NodeData, NodeId, ReactiveNode};
 use super::scheduler;
 use super::with_runtime;
 
@@ -62,7 +62,7 @@ fn alloc_signal_node<T: 'static>(initial: T) -> NodeId {
             // `Owner::with` (tests, pre-mount startup) still need a
             // lifecycle pin; only `__reset_for_tests` / explicit dispose
             // will free them.
-            let detached = rt.owners.insert(Scope::new(None));
+            let detached = rt.insert_root();
             rt.owner_stack.push(detached);
             detached
         });
@@ -385,7 +385,7 @@ fn register_arc_in_current_owner<T: 'static>(arc: super::arc_signal::ArcRwSignal
     }
     with_runtime(|rt| {
         let owner = rt.current_owner().unwrap_or_else(|| {
-            let detached = rt.owners.insert(Scope::new(None));
+            let detached = rt.insert_root();
             rt.owner_stack.push(detached);
             detached
         });

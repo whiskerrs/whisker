@@ -14,6 +14,7 @@ use crate::module::{ModuleHost, with_module_host};
 use crate::reactive::{self, Owner};
 use crate::runtime_wake::RuntimeWakeHandle;
 use crate::view::{self, Element};
+use crate::window::{self, Window};
 use crate::{
     InputDispatch, ResourceEventApply, RuntimeFrame, RuntimeFrameError, RuntimeInputError,
     RuntimeResourceError, SurfaceRuntime,
@@ -950,14 +951,15 @@ where
 {
 }
 
-/// One isolated, Host-driven Whisker application runtime.
+/// One window of a Host-driven Whisker application.
 ///
 /// The instance owns no thread or event loop. The Host retains this value and
-/// calls [`Self::drive_frame`] from its UI frame callback. Reactive state,
-/// local futures, view bookkeeping, and animation state are isolated by its
-/// [`RuntimeContext`] even when several instances share the same UI thread.
+/// calls [`Self::drive_frame`] from its UI frame callback.
 pub struct RuntimeInstance {
-    context: RuntimeContext,
+    context: Rc<RuntimeContext>,
+    /// Whether the runtime ends with this window.
+    owns_context: bool,
+    window: Rc<Window>,
     surface: SurfaceRuntime,
     wake: RuntimeWakeHandle,
     owner: Cell<Option<Owner>>,
@@ -1227,13 +1229,36 @@ const TAP_SLOP: f32 = 10.0;
 const TAP_TIMEOUT_MS: f64 = 500.0;
 const LONGPRESS_TIMEOUT_MS: f64 = 500.0;
 
-impl RuntimeInstance {
-    #[cfg(test)]
-    pub(crate) fn with_context<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.context.enter(f)
+impl Drop for RuntimeInstance {
+    fn drop(&mut self) {
+        if !self.owns_context && !self.context.is_shut_down() {
+            self.context.enter(|| window::close(&self.window));
+        }
     }
-    /// Creates an unmounted runtime connected to one Host wake-up endpoint.
+}
+
+impl RuntimeInstance {
+    /// Creates an unmounted window with a runtime of its own, connected to one Host wake-up
+    /// endpoint.
     pub fn new(surface: SurfaceRuntime, wake: RuntimeWakeHandle) -> Self {
+        Self::create(None, surface, wake)
+    }
+
+    /// Creates an unmounted window that shares `context` with other windows.
+    #[doc(hidden)]
+    pub fn with_shared_context(
+        context: &Rc<RuntimeContext>,
+        surface: SurfaceRuntime,
+        wake: RuntimeWakeHandle,
+    ) -> Self {
+        Self::create(Some(context.clone()), surface, wake)
+    }
+
+    fn create(
+        shared: Option<Rc<RuntimeContext>>,
+        surface: SurfaceRuntime,
+        wake: RuntimeWakeHandle,
+    ) -> Self {
         let wake_enabled = Arc::new(AtomicBool::new(false));
         let gate = Arc::clone(&wake_enabled);
         let forwarded = wake.clone();
@@ -1242,8 +1267,14 @@ impl RuntimeInstance {
                 forwarded.wake();
             }
         });
+        let owns_context = shared.is_none();
+        let context = shared.unwrap_or_else(|| Rc::new(RuntimeContext::new(wake.clone())));
+        let window = Window::open(surface.clone(), wake.clone());
+        context.enter(|| window::add(&window));
         Self {
-            context: RuntimeContext::new(wake.clone()),
+            context,
+            owns_context,
+            window,
             surface,
             wake,
             owner: Cell::new(None),
@@ -1253,6 +1284,19 @@ impl RuntimeInstance {
             activations: RefCell::new(ActivationRecognizer::default()),
             wake_enabled,
             frame_timing: Cell::new(false),
+        }
+    }
+
+    /// Runs `f` as work of this window.
+    #[doc(hidden)]
+    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.context.enter(|| self.window.run_turn(f))
+    }
+
+    fn close(&self) {
+        self.context.enter(|| window::close(&self.window));
+        if self.owns_context {
+            self.context.shutdown();
         }
     }
 
@@ -1318,23 +1362,21 @@ impl RuntimeInstance {
         application: impl FnOnce() -> Element,
     ) -> Result<Element, RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Created, "mount")?;
-        let surface = self.surface.clone();
-        let (owner, root) = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                crate::viewport::publish(surface.environment());
-                crate::drain_runtime_dispatches();
-                let owner = Owner::new(None);
-                let root = owner.with(application);
-                view::set_root(root);
-                reactive::component::discard_pending_mounts();
-                reactive::flush();
-                reactive::flush_mounts();
-                if let Err(error) = surface.finish_mutation_batch() {
-                    surface.defer_binding_error(error);
-                }
-                (owner, root)
-            })
+        let surface = &self.surface;
+        let (owner, root) = self.run(|| {
+            surface.begin_mutation_batch();
+            crate::viewport::publish(surface.environment());
+            crate::drain_runtime_dispatches();
+            let owner = Owner::new(None);
+            let root = owner.with(application);
+            view::set_root(root);
+            reactive::component::discard_pending_mounts();
+            reactive::flush();
+            reactive::flush_mounts();
+            if let Err(error) = surface.finish_mutation_batch() {
+                surface.defer_binding_error(error);
+            }
+            (owner, root)
         });
         self.owner.set(Some(owner));
         self.lifecycle.set(RuntimeLifecycle::Running);
@@ -1354,10 +1396,7 @@ impl RuntimeInstance {
             .owner
             .get()
             .expect("a running runtime has a root owner");
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || owner.pause());
-        });
+        self.run(|| owner.pause());
         self.lifecycle.set(RuntimeLifecycle::Paused);
         Ok(())
     }
@@ -1367,12 +1406,9 @@ impl RuntimeInstance {
         self.require(RuntimeLifecycle::Paused, "resume")?;
         self.wake_enabled.store(true, Ordering::Release);
         let owner = self.owner.get().expect("a paused runtime has a root owner");
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                crate::drain_runtime_dispatches();
-                owner.resume();
-            });
+        self.run(|| {
+            crate::drain_runtime_dispatches();
+            owner.resume();
         });
         self.lifecycle.set(RuntimeLifecycle::Running);
         self.wake.wake();
@@ -1392,14 +1428,11 @@ impl RuntimeInstance {
         }
         let owner = self.owner.take().expect("a mounted runtime has an owner");
         self.wake_enabled.store(false, Ordering::Release);
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || owner.dispose());
-        });
+        self.run(|| owner.dispose());
         self.pending_host_events.borrow_mut().clear();
         self.activations.borrow_mut().clear();
         self.surface.clear_active_pointers();
-        self.context.shutdown();
+        self.close();
         self.lifecycle.set(RuntimeLifecycle::Unmounted);
         Ok(())
     }
@@ -1423,23 +1456,21 @@ impl RuntimeInstance {
             .owner
             .take()
             .expect("a running runtime has a root owner");
-        let surface = self.surface.clone();
-        let result = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                previous.dispose();
-                let owner = Owner::new(None);
-                let root = owner.with(application);
-                view::set_root(root);
-                reactive::component::discard_pending_mounts();
-                reactive::flush();
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeInputError::Binding)
-                    .map_err(RuntimeEventError::Input)?;
-                Ok((owner, root))
-            })
+        let surface = &self.surface;
+        let result = self.run(|| {
+            surface.begin_mutation_batch();
+            previous.dispose();
+            let owner = Owner::new(None);
+            let root = owner.with(application);
+            view::set_root(root);
+            reactive::component::discard_pending_mounts();
+            reactive::flush();
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            Ok((owner, root))
         });
         match result {
             Ok((owner, root)) => {
@@ -1453,7 +1484,7 @@ impl RuntimeInstance {
                 // half-mounted instance, so make the failure terminal.
                 self.wake_enabled.store(false, Ordering::Release);
                 self.lifecycle.set(RuntimeLifecycle::Unmounted);
-                self.context.shutdown();
+                self.close();
                 Err(error)
             }
         }
@@ -1490,20 +1521,18 @@ impl RuntimeInstance {
     ) -> Result<reactive::RemountStats, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, operation)
             .map_err(RuntimeEventError::Lifecycle)?;
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                reactive::error::reset_for_hot_patch();
-                let stats = remount();
-                reactive::flush();
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeInputError::Binding)
-                    .map_err(RuntimeEventError::Input)?;
-                Ok(stats)
-            })
+        let surface = &self.surface;
+        self.run(|| {
+            surface.begin_mutation_batch();
+            reactive::error::reset_for_hot_patch();
+            let stats = remount();
+            reactive::flush();
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            Ok(stats)
         })
     }
 
@@ -1556,16 +1585,13 @@ impl RuntimeInstance {
                 ..InputDispatch::default()
             });
         }
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                crate::drain_runtime_dispatches();
-                let dispatch = self
-                    .dispatch_input_active(event, presentation)
-                    .map_err(RuntimeEventError::Input)?;
-                self.drain_pending_host_events()?;
-                Ok(dispatch)
-            })
+        self.run(|| {
+            crate::drain_runtime_dispatches();
+            let dispatch = self
+                .dispatch_input_active(event, presentation)
+                .map_err(RuntimeEventError::Input)?;
+            self.drain_pending_host_events()?;
+            Ok(dispatch)
         })
     }
 
@@ -1600,17 +1626,13 @@ impl RuntimeInstance {
             })?;
             return Ok(true);
         }
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle.get() == RuntimeLifecycle::Running {
-                    crate::drain_runtime_dispatches();
-                }
-                let dispatched =
-                    self.dispatch_module_event_active(modules, module, event, payload)?;
-                self.drain_pending_host_events()?;
-                Ok(dispatched)
-            })
+        self.run(|| {
+            if self.lifecycle.get() == RuntimeLifecycle::Running {
+                crate::drain_runtime_dispatches();
+            }
+            let dispatched = self.dispatch_module_event_active(modules, module, event, payload)?;
+            self.drain_pending_host_events()?;
+            Ok(dispatched)
         })
     }
 
@@ -1635,16 +1657,13 @@ impl RuntimeInstance {
             self.enqueue_host_event(PendingHostEvent::Measurement(ready.clone()))?;
             return Ok(DeferredMeasurementApply::Queued);
         }
-        let surface = self.surface.clone();
-        let apply = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle.get() == RuntimeLifecycle::Running {
-                    crate::drain_runtime_dispatches();
-                }
-                let apply = self.measurement_ready_active(ready)?;
-                self.drain_pending_host_events()?;
-                Ok(apply)
-            })
+        let apply = self.run(|| {
+            if self.lifecycle.get() == RuntimeLifecycle::Running {
+                crate::drain_runtime_dispatches();
+            }
+            let apply = self.measurement_ready_active(ready)?;
+            self.drain_pending_host_events()?;
+            Ok(apply)
         })?;
         if self.lifecycle.get() == RuntimeLifecycle::Running
             && matches!(apply, DeferredMeasurementApply::Applied { .. })
@@ -1680,13 +1699,10 @@ impl RuntimeInstance {
             self.enqueue_host_event(PendingHostEvent::Resource(event.clone()))?;
             return Ok(ResourceEventApply::Queued);
         }
-        let surface = self.surface.clone();
-        let apply = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                let apply = self.resource_event_active(event)?;
-                self.drain_pending_host_events()?;
-                Ok(apply)
-            })
+        let apply = self.run(|| {
+            let apply = self.resource_event_active(event)?;
+            self.drain_pending_host_events()?;
+            Ok(apply)
         })?;
         if self.lifecycle.get() == RuntimeLifecycle::Running && apply == ResourceEventApply::Applied
         {
@@ -1699,23 +1715,21 @@ impl RuntimeInstance {
     pub fn drive_background(&self) -> Result<(), RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, "drive background work")
             .map_err(RuntimeEventError::Lifecycle)?;
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                self.activations.borrow_mut().clear();
-                surface.clear_active_pointers();
-                let waiting = crate::dispatch::start_dispatches();
-                self.drain_pending_host_events()?;
-                surface.begin_mutation_batch();
-                run_tasks(waiting);
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeInputError::Binding)
-                    .map_err(RuntimeEventError::Input)?;
-                self.drain_pending_host_events()?;
-                Ok(())
-            })
+        let surface = &self.surface;
+        self.run(|| {
+            self.activations.borrow_mut().clear();
+            surface.clear_active_pointers();
+            let waiting = crate::dispatch::start_dispatches();
+            self.drain_pending_host_events()?;
+            surface.begin_mutation_batch();
+            run_tasks(waiting);
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            self.drain_pending_host_events()?;
+            Ok(())
         })
     }
 
@@ -1738,90 +1752,85 @@ impl RuntimeInstance {
     ) -> Result<RuntimeDrive, RuntimeDriveError<Provider::Error, Sink::Error>> {
         self.require(RuntimeLifecycle::Running, "drive a frame")
             .map_err(RuntimeDriveError::Lifecycle)?;
-        let surface = self.surface.clone();
+        let surface = &self.surface;
         let start = now_if(self.frame_timing.get());
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface
-                    .update_environment(environment)
-                    .map_err(RuntimeDriveError::Environment)?;
-                crate::viewport::publish(environment);
-                let waiting = crate::dispatch::start_dispatches();
-                self.drain_pending_host_events()
-                    .map_err(RuntimeDriveError::HostEvent)?;
-                // Use the Host frame clock so idle, stationary pointers also
-                // reach the threshold without platform-specific recognizers.
-                let longpresses = self
-                    .activations
-                    .borrow_mut()
-                    .take_longpresses(timestamp_ms, surface.surface());
-                for event in longpresses {
-                    self.dispatch_input_active(&event, &[]).map_err(|error| {
-                        RuntimeDriveError::HostEvent(RuntimeEventError::Input(error))
-                    })?;
-                }
-                surface.begin_mutation_batch();
-                crate::anim_hook::step(timestamp_ms);
-                run_tasks(waiting);
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .and_then(|()| surface.send_view_operations())
-                    .map_err(RuntimeDriveError::Binding)?;
-                let reactive_end = now_if(start.is_some());
-                surface
-                    .step_motion(timestamp_ms)
-                    .map_err(RuntimeDriveError::Motion)?;
+        self.run(|| {
+            surface
+                .update_environment(environment)
+                .map_err(RuntimeDriveError::Environment)?;
+            crate::viewport::publish(environment);
+            let waiting = crate::dispatch::start_dispatches();
+            self.drain_pending_host_events()
+                .map_err(RuntimeDriveError::HostEvent)?;
+            // Use the Host frame clock so idle, stationary pointers also
+            // reach the threshold without platform-specific recognizers.
+            let longpresses = self
+                .activations
+                .borrow_mut()
+                .take_longpresses(timestamp_ms, surface.surface());
+            for event in longpresses {
+                self.dispatch_input_active(&event, &[]).map_err(|error| {
+                    RuntimeDriveError::HostEvent(RuntimeEventError::Input(error))
+                })?;
+            }
+            surface.begin_mutation_batch();
+            crate::anim_hook::step(timestamp_ms);
+            run_tasks(waiting);
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .and_then(|()| surface.send_view_operations())
+                .map_err(RuntimeDriveError::Binding)?;
+            let reactive_end = now_if(start.is_some());
+            surface
+                .step_motion(timestamp_ms)
+                .map_err(RuntimeDriveError::Motion)?;
 
-                let pending_text_queries = surface.step_text_queries(timestamp_ms);
-                let mut timing = FrameTiming::default();
-                let mut present = std::time::Duration::ZERO;
-                let render_start = now_if(start.is_some());
-                let frame = surface
-                    .render_frame_timed(
-                        LayoutSize::new(
-                            environment.viewport_width(),
-                            environment.viewport_height(),
-                        ),
-                        environment_epoch,
-                        viewport_epoch,
-                        &mut TimedProvider {
-                            inner: measurement_provider,
-                            timing: start.is_some().then_some(&mut timing),
-                        },
-                        frame_sink,
-                        options,
-                        start.is_some().then_some(&mut present),
-                    )
-                    .map_err(RuntimeDriveError::Frame)?;
-                let render_time = render_start.map(|render_start| render_start.elapsed());
-                let recovery = matches!(frame.presentation, Some(ApplyResult::NeedSnapshot { .. }));
-                let pending_frame_application =
-                    frame.layout.has_layout() && surface.has_pending_frame_application();
-                let drained_events = self
-                    .drain_pending_host_events()
-                    .map_err(RuntimeDriveError::HostEvent)?;
-                let timing = start.zip(reactive_end).zip(render_time).map(
-                    |((start, reactive_end), render_time)| FrameTiming {
-                        total: start.elapsed(),
-                        reactive: reactive_end - start,
-                        layout: render_time.saturating_sub(present),
-                        present,
-                        ..timing
+            let pending_text_queries = surface.step_text_queries(timestamp_ms);
+            let mut timing = FrameTiming::default();
+            let mut present = std::time::Duration::ZERO;
+            let render_start = now_if(start.is_some());
+            let frame = surface
+                .render_frame_timed(
+                    LayoutSize::new(environment.viewport_width(), environment.viewport_height()),
+                    environment_epoch,
+                    viewport_epoch,
+                    &mut TimedProvider {
+                        inner: measurement_provider,
+                        timing: start.is_some().then_some(&mut timing),
                     },
-                );
-                Ok(RuntimeDrive {
-                    timing,
-                    frame,
-                    needs_frame: recovery
-                        || pending_frame_application
-                        || pending_text_queries
-                        || self.activations.borrow().has_pending_longpress()
-                        || drained_events > 0
-                        || reactive::has_pending_work()
-                        || surface.has_active_motion()
-                        || !self.pending_host_events.borrow().is_empty(),
-                })
+                    frame_sink,
+                    options,
+                    start.is_some().then_some(&mut present),
+                )
+                .map_err(RuntimeDriveError::Frame)?;
+            let render_time = render_start.map(|render_start| render_start.elapsed());
+            let recovery = matches!(frame.presentation, Some(ApplyResult::NeedSnapshot { .. }));
+            let pending_frame_application =
+                frame.layout.has_layout() && surface.has_pending_frame_application();
+            let drained_events = self
+                .drain_pending_host_events()
+                .map_err(RuntimeDriveError::HostEvent)?;
+            let timing = start.zip(reactive_end).zip(render_time).map(
+                |((start, reactive_end), render_time)| FrameTiming {
+                    total: start.elapsed(),
+                    reactive: reactive_end - start,
+                    layout: render_time.saturating_sub(present),
+                    present,
+                    ..timing
+                },
+            );
+            Ok(RuntimeDrive {
+                timing,
+                frame,
+                needs_frame: recovery
+                    || pending_frame_application
+                    || pending_text_queries
+                    || self.activations.borrow().has_pending_longpress()
+                    || drained_events > 0
+                    || reactive::has_pending_work()
+                    || surface.has_active_motion()
+                    || !self.pending_host_events.borrow().is_empty(),
             })
         })
     }

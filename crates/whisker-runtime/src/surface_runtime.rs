@@ -448,7 +448,7 @@ impl SurfaceRuntime {
                 surface: SurfaceEngine::with_protocol(surface, protocol),
                 environment,
                 registry,
-                next_element: 0,
+                last_element: None,
                 elements: FxHashMap::default(),
                 node_elements: FxHashMap::default(),
                 text_layout_observed: FxHashSet::default(),
@@ -938,7 +938,7 @@ impl SurfaceRuntime {
     ) -> Result<(), RuntimeResourceError> {
         let mut state = self.state.borrow_mut();
         state.enqueue_resource_command(command, false)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -1471,7 +1471,7 @@ struct BindingState {
     surface: SurfaceEngine,
     environment: StyleEnvironment,
     registry: ElementRegistry,
-    next_element: u32,
+    last_element: Option<u32>,
     elements: FxHashMap<Element, BoundElement>,
     node_elements: FxHashMap<NodeId, Element>,
     text_queries: Rc<RefCell<crate::text_query::Queries>>,
@@ -1701,7 +1701,7 @@ impl BindingState {
 
     fn record(&mut self, result: Result<(), RuntimeBindingError>) {
         match result {
-            Ok(()) => crate::runtime_wake::wake_runtime(),
+            Ok(()) => crate::runtime_wake::wake_window(),
             Err(error) if self.error.is_none() => self.error = Some(error),
             Err(_) => {}
         }
@@ -1947,11 +1947,10 @@ impl BindingState {
         &mut self,
         registration: Option<ElementRegistration>,
     ) -> Result<Element, RuntimeBindingError> {
-        if self.next_element == u32::MAX {
-            return Err(RuntimeBindingError::ElementIdExhausted);
-        }
-        let handle = Element::from_raw(self.next_element);
-        self.next_element += 1;
+        let id = crate::window::next_element_id(self.last_element)
+            .ok_or(RuntimeBindingError::ElementIdExhausted)?;
+        self.last_element = Some(id);
+        let handle = Element::from_raw(id);
         let (kind, node, base_specified, resolved, text) = if let Some(registration) = registration
         {
             let base_specified = self.registry.base_style(&registration).clone();
@@ -3176,7 +3175,7 @@ mod layout_observer_tests {
 
         surface.reset_subtree_commit_count();
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3188,7 +3187,7 @@ mod layout_observer_tests {
         assert_eq!(rows.borrow().len(), 24);
         assert_eq!(surface.subtree_commit_count(), 1);
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3250,7 +3249,7 @@ mod layout_observer_tests {
                 }
             })
             .unwrap();
-        let result = runtime.with_context(|| {
+        let result = runtime.run(|| {
             surface.drive_layout(
                 LayoutSize::new(320.0, 480.0),
                 1,
@@ -3274,7 +3273,7 @@ mod layout_observer_tests {
             ));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3670,7 +3669,7 @@ mod layout_observer_tests {
 
         let mut provider = NoMeasurements;
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3686,7 +3685,7 @@ mod layout_observer_tests {
             set_specified_style(sibling.get().unwrap(), &absolute_box(30.0, 10.0));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3742,7 +3741,7 @@ mod layout_observer_tests {
 
         let mut provider = NoMeasurements;
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3767,7 +3766,7 @@ mod layout_observer_tests {
             set_specified_style(root_handle.get().unwrap(), &hidden);
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3786,7 +3785,7 @@ mod layout_observer_tests {
             set_specified_style(root_handle.get().unwrap(), &absolute_box(100.0, 100.0));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,

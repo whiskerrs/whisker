@@ -165,7 +165,7 @@ pub(crate) fn continue_dispatches(pending: usize) -> usize {
     let _rest = Rest(&dispatcher);
     for run in 1..=pending {
         match dispatcher.pop() {
-            Some(Dispatch::Run(callback)) => callback(),
+            Some(Dispatch::Run(callback)) => crate::window::run_outside(callback),
             Some(Dispatch::Tasks) => return pending - run,
             None => break,
         }

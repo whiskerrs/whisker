@@ -68,7 +68,7 @@ struct FocusState {
 }
 
 fn state() -> Rc<RefCell<FocusState>> {
-    whisker_runtime::runtime_local::state::<FocusState>()
+    whisker_runtime::runtime_local::window_state::<FocusState>()
 }
 
 /// Records that the field `reference` points at has the focus. It does nothing while the
@@ -93,7 +93,7 @@ pub fn note_blurred(reference: impl Into<ElementRef>) {
         .take_if(|(focused, _)| focused.reference == reference);
 }
 
-/// The field that has the focus.
+/// The field that has the focus in the window that the caller belongs to.
 pub fn focused() -> Option<Focused> {
     let state = state();
     let state = state.borrow();

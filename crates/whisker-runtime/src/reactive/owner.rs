@@ -29,6 +29,7 @@ use std::rc::Rc;
 use super::error::invariant;
 use super::runtime::{NodeId, Owner, Scope};
 use super::with_runtime;
+use crate::window::{Entered, Window};
 
 impl Owner {
     /// Create a new owner. If `parent` is `None` the current
@@ -51,12 +52,11 @@ impl Owner {
                     .is_none_or(|parent| rt.owners.get(parent).is_some_and(|owner| !owner.closing)),
                 "cannot create a child of a disposed owner"
             );
-            let parent_paused = parent
-                .and_then(|p| rt.owners.get(p))
-                .map(|o| o.paused)
-                .unwrap_or(false);
-            let mut scope = Scope::new(parent);
-            scope.paused = parent_paused;
+            let parent_scope = parent.and_then(|parent| rt.owners.get(parent));
+            let paused = parent_scope.is_some_and(|scope| scope.paused);
+            let window = parent_scope.map_or(&rt.window, |scope| &scope.window);
+            let mut scope = Scope::new(parent, window.clone());
+            scope.paused = paused;
             let id = rt.owners.insert(scope);
             if let Some(p) = parent
                 && let Some(parent_scope) = rt.owners.get_mut(p)
@@ -67,7 +67,8 @@ impl Owner {
         })
     }
 
-    /// Creates a parentless owner whose Copy handle does not dispose it on drop.
+    /// Creates a parentless owner whose Copy handle does not dispose it on drop. It belongs to the
+    /// window it is created in, which disposes it when it closes.
     /// Call `dispose` explicitly; use [`crate::runtime_local!`] for Runtime-owned caches.
     pub fn detached_root() -> Owner {
         with_runtime(|rt| {
@@ -75,7 +76,7 @@ impl Owner {
                 !rt.shutting_down,
                 "cannot create an owner during runtime shutdown"
             );
-            rt.owners.insert(Scope::new(None))
+            rt.insert_root()
         })
     }
 
@@ -84,7 +85,10 @@ impl Owner {
     /// view elements created via `render!`) allocated inside `f`
     /// will belong to this owner.
     pub fn with<R>(self, f: impl FnOnce() -> R) -> R {
-        with_runtime(|rt| rt.owner_stack.push(self));
+        let _window = Entered::new(|rt| {
+            rt.owner_stack.push(self);
+            rt.enter_window_of(self)
+        });
         struct Restore(Owner);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -99,11 +103,16 @@ impl Owner {
     }
 
     pub(crate) fn service() -> Self {
-        if let Some(owner) = with_runtime(|rt| rt.service_owner) {
+        Self::of_window(&with_runtime(|rt| rt.outside.clone()))
+    }
+
+    /// The parent of the values that `window` keeps in `window_local!`.
+    pub(crate) fn of_window(window: &Rc<Window>) -> Self {
+        if let Some(owner) = window.owner.get() {
             return owner;
         }
-        let owner = Self::detached_root();
-        with_runtime(|rt| rt.service_owner = Some(owner));
+        let owner = window.run(Self::detached_root);
+        window.owner.set(Some(owner));
         owner
     }
 
@@ -136,9 +145,15 @@ impl Owner {
         let keeper = Self::keeper()?;
         let owner = Self::new(Some(keeper));
         with_runtime(|rt| {
+            let window = parent
+                .and_then(|parent| rt.owners.get(parent))
+                .map(|parent| parent.window.clone());
             let scope = rt.owners.get_mut(owner).expect("it was just created");
             scope.keeper = Some(keeper);
             scope.parent = parent;
+            if let Some(window) = window {
+                scope.window = window;
+            }
         });
         Some(owner)
     }
@@ -231,9 +246,11 @@ impl Owner {
         let mount_fn;
         let elements;
         let registrations;
+        let window;
         {
             let removed = with_runtime(|rt| rt.owners.remove(self));
             let Some(o) = removed else { return };
+            window = o.window;
             children = o.children;
             nodes = o.nodes;
             cleanups = o.cleanups;
@@ -297,6 +314,8 @@ impl Owner {
         for child in children {
             child.dispose_now(report_to);
         }
+
+        let _window = Entered::new(|rt| rt.enter_window(&window));
 
         // Cleanups run before this owner's nodes are freed, so an
         // `on_cleanup` can still read and write the signals it closed
