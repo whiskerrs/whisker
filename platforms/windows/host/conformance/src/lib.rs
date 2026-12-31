@@ -19,7 +19,6 @@ pub struct WhiskerWindowsAppOptions {
     pub title: *const u8,
     pub title_len: usize,
     pub background_rgb: [u8; 3],
-    pub end: Option<extern "C" fn()>,
 }
 
 unsafe extern "C" {

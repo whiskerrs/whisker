@@ -18,6 +18,10 @@ window_local! {
 }
 
 fn open(name: &'static str, width: f32, height: f32) -> Window {
+    open_with(name, width, height, || {})
+}
+
+fn open_with(name: &'static str, width: f32, height: f32, setup: impl Fn() + 'static) -> Window {
     let options = WindowOptions::new(name).size(width, height);
     window::open(options, move || {
         NAME.with(|own| own.set(name));
@@ -27,6 +31,7 @@ fn open(name: &'static str, width: f32, height: f32) -> Window {
             viewport.width, viewport.height
         ));
         on_cleanup(|| log(format!("close {}", NAME.with(Cell::get))));
+        setup();
         render! { View(style: css!(width: percent(100), height: percent(100))) }
     })
     .unwrap()
@@ -51,7 +56,14 @@ fn app() {
     let first = open("first", 300.0, 200.0);
     whisker::task::spawn_local(async move {
         until(|| has_size("first", (300, 200))).await;
-        let second = open("second", 240.0, 180.0);
+        let changed = RwSignal::new(false);
+        let second = open_with("second", 240.0, 180.0, move || {
+            effect(move || {
+                if changed.get() {
+                    log("effect");
+                }
+            });
+        });
         second.focus();
         until(|| has_size("second", (240, 180))).await;
 
@@ -66,9 +78,12 @@ fn app() {
         shown.minimize();
         until(|| shown.content_size() != (240, 180)).await;
         whisker::time::sleep(Duration::from_millis(100)).await;
+        changed.set(true);
+        whisker::time::sleep(Duration::from_millis(100)).await;
         log("minimized");
         shown.restore();
         until(|| shown.content_size() == (240, 180)).await;
+        logged("effect").await;
         shown.close();
         logged("close second").await;
         log("no window");
@@ -101,6 +116,7 @@ fn an_app_opens_and_closes_windows_until_it_exits() {
             "asked",
             "close first",
             "minimized",
+            "effect",
             "close second",
             "no window",
             "open last 300x200",

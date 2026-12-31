@@ -11,8 +11,6 @@ typedef struct WhiskerWindowsAppOptions {
   const char* title;
   uintptr_t title_len;
   uint8_t background_rgb[3];
-  // Ends the Rust side, on the UI thread once every window has closed. Can be null.
-  void (*end)(void);
 } WhiskerWindowsAppOptions;
 
 // Initializes the Windows App Runtime and runs the app that `#[whisker::main]` exports until it ends;

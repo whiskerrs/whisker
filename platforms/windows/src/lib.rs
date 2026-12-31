@@ -10,7 +10,7 @@
 use std::error::Error;
 use std::fmt;
 
-use whisker::__driver_runtime::{end_after_current_work, run_next, use_event_loop};
+use whisker::__driver_runtime::{run_next, use_event_loop};
 use whisker::__main_runtime::Application;
 use whisker::Element;
 
@@ -54,7 +54,6 @@ struct WhiskerWindowsAppOptions {
     title: *const u8,
     title_len: usize,
     background_rgb: [u8; 3],
-    end: extern "C" fn(),
 }
 
 unsafe extern "C" {
@@ -95,7 +94,6 @@ pub fn __run(
         title: config.title.as_ptr(),
         title_len: config.title.len(),
         background_rgb: config.background_rgb,
-        end: end_after_current_work,
     };
     // SAFETY: `options` and the title it borrows outlive the call, which blocks until the app ends.
     let result = unsafe { whisker_windows_run(&options) };

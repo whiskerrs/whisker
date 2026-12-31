@@ -527,6 +527,12 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             ::whisker::__driver_runtime::start_app(__WHISKER_APP)
         }
 
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_end() {
+            ::whisker::__driver_runtime::end_app()
+        }
+
         #[cfg(target_os = "macos")]
         #[unsafe(no_mangle)]
         pub extern "C" fn whisker_app_reopen() -> bool {

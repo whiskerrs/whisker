@@ -50,7 +50,7 @@ pub fn end_shared_runtime() {
 }
 
 /// Like [`end_shared_runtime`], but after the current work when Rust is running. For the Host.
-pub extern "C" fn end_after_current_work() {
+pub fn end_after_current_work() {
     let runtime = RUNTIME.with_borrow(|runtime| runtime.as_deref().cloned());
     match runtime {
         Some(runtime) if runtime.is_entered() => runtime.after_leaving(end_shared_runtime),

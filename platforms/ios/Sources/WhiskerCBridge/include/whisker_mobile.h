@@ -1002,6 +1002,11 @@ extern void whisker_app_set_host(const struct WhiskerMobileAppHost *host);
 extern bool whisker_app_start(void);
 
 /**
+ * Ends the runtime, on the UI thread after every view was destroyed. Only on Windows.
+ */
+extern void whisker_app_end(void);
+
+/**
  * Tells the app that the user started it again. Returns `false` when it does not handle that.
  * Runs on the UI thread. Only on macOS.
  */

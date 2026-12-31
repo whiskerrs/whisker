@@ -390,7 +390,7 @@ pub mod __driver_runtime {
     #[cfg(target_os = "windows")]
     pub use whisker_driver::{
         host_loop::{run_next, use_event_loop},
-        shared_runtime::end_after_current_work,
+        shared_runtime::end_after_current_work as end_app,
     };
 }
 

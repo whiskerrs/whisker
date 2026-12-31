@@ -21,6 +21,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
 #include "event_loop.h"
+#include "view_access.h"
 #include "whisker/whisker_app.h"
 #include "whisker/whisker_view.h"
 #include "whisker_mobile.h"
@@ -59,8 +60,8 @@ void Later(Work work) {
 }
 
 struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
-  App(std::wstring title, winrt::Windows::UI::Color background, void (*end)())
-      : title_(std::move(title)), background_(background), end_(end) {}
+  App(std::wstring title, winrt::Windows::UI::Color background)
+      : title_(std::move(title)), background_(background) {}
 
   void OnLaunched(LaunchActivatedEventArgs const&) {
     Resources().MergedDictionaries().Append(Controls::XamlControlsResources());
@@ -116,7 +117,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     window.VisibilityChanged([weak = get_weak()](auto const& window, auto const& change) {
       auto self = weak.get();
       auto opened = self ? self->Find(window.template as<Window>()) : nullptr;
-      if (opened) opened->view->SetVisible(change.Visible());
+      if (opened) whisker::ViewAccess::SetVisible(*opened->view, change.Visible());
     });
     windows_.push_back({window, std::make_unique<whisker::WhiskerView>(root)});
     return windows_.back();
@@ -135,9 +136,9 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
                                  static_cast<int32_t>(std::lround(options.height * scale))});
       }
       auto size = app_window.ClientSize();
-      if (opened.view->Start(size.Width / scale, size.Height / scale, scale)) {
+      if (whisker::ViewAccess::Start(*opened.view, size.Width / scale, size.Height / scale, scale)) {
         // Rust builds the content after its current work.
-        LaterWith(opened.view->Id(), [](Window const& window) { window.Activate(); });
+        LaterWith(whisker::ViewAccess::Id(*opened.view), [](Window const& window) { window.Activate(); });
         return true;
       }
     } catch (hresult_error const&) {
@@ -160,7 +161,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
   template <typename Work>
   void LaterWith(void* id, Work work) {
     auto opened = std::find_if(windows_.begin(), windows_.end(),
-                               [&](Opened const& opened) { return opened.view->Id() == id; });
+                               [&](Opened const& opened) { return whisker::ViewAccess::Id(*opened.view) == id; });
     if (opened == windows_.end()) return;
     Later([weak = get_weak(), window = opened->window, work] {
       auto self = weak.get();
@@ -195,7 +196,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     }
     if (exiting_) return;
     exiting_ = true;
-    if (end_) end_();
+    whisker_app_end();
     Exit();
   }
 
@@ -203,7 +204,6 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
   winrt::Windows::UI::Color background_;
   XamlTypeInfo::XamlControlsXamlMetaDataProvider provider_;
   std::vector<Opened> windows_;
-  void (*end_)();
   bool ends_with_last_window_ = false;
   bool exiting_ = false;
 };
@@ -226,7 +226,7 @@ extern "C" int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options) 
     Application::Start([&](auto&&) {
       whisker::SetEventLoop(
           winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread());
-      make<App>(title, background, options->end);
+      make<App>(title, background);
     });
   } catch (winrt::hresult_error const& error) {
     hr = error.code();

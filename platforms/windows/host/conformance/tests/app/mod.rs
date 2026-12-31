@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::io::Write;
 use std::time::Duration;
 
-use whisker::__driver_runtime::{end_after_current_work, run_next, use_event_loop};
+use whisker::__driver_runtime::{run_next, use_event_loop};
 use whisker_windows_host_conformance::{
     WhiskerWindowsAppOptions, whisker_windows_post, whisker_windows_run,
 };
@@ -37,7 +37,6 @@ pub fn run(title: &str) -> Vec<String> {
         title: title.as_ptr(),
         title_len: title.len(),
         background_rgb: [255; 3],
-        end: Some(end_after_current_work),
     };
     // SAFETY: `options` and the title outlive the call.
     let result = unsafe { whisker_windows_run(&options) };

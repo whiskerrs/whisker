@@ -23,6 +23,7 @@
 #include "capabilities.h"
 #include "graphics.h"
 #include "host_scene.h"
+#include "view_access.h"
 
 namespace whisker {
 
@@ -190,7 +191,10 @@ struct WhiskerView::Impl : std::enable_shared_from_this<WhiskerView::Impl> {
   }
 
   void Tick() {
-    if (!visible) return;
+    if (!visible) {
+      if (handle) DispatchModuleEvents();
+      return;
+    }
     float w = static_cast<float>(host.ActualWidth());
     float h = static_cast<float>(host.ActualHeight());
     if (w <= 0 || h <= 0) return;
@@ -387,16 +391,17 @@ WhiskerView::WhiskerView(xaml::Controls::Panel const& host) : impl_(std::make_sh
 
 WhiskerView::~WhiskerView() { impl_->Close(); }
 
-bool WhiskerView::Start(float width, float height, float scale) {
-  impl_->width = width;
-  impl_->height = height;
-  impl_->scale = scale;
-  impl_->scene->SetScale(scale);
-  return impl_->Start();
+bool ViewAccess::Start(WhiskerView& view, float width, float height, float scale) {
+  auto& impl = *view.impl_;
+  impl.width = width;
+  impl.height = height;
+  impl.scale = scale;
+  impl.scene->SetScale(scale);
+  return impl.Start();
 }
 
-void WhiskerView::SetVisible(bool visible) { impl_->SetVisible(visible); }
+void ViewAccess::SetVisible(WhiskerView& view, bool visible) { view.impl_->SetVisible(visible); }
 
-void* WhiskerView::Id() const { return impl_.get(); }
+void* ViewAccess::Id(WhiskerView const& view) { return view.impl_.get(); }
 
 }  // namespace whisker
