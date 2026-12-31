@@ -6992,6 +6992,7 @@ dependencies = [
  "tokio-tungstenite 0.21.0",
  "whisker-dev-protocol",
  "whisker-dev-server",
+ "whisker-engine",
  "whisker-runtime",
  "whisker-subsecond",
 ]

@@ -33,6 +33,7 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static DEMO: RefCell<Option<ModuleSubscription>> = const { RefCell::new(None) };
     static NODE: Cell<u64> = const { Cell::new(0) };
+    static REFUSED: Cell<bool> = const { Cell::new(false) };
     static STARTED: RefCell<Vec<Finish>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -61,7 +62,7 @@ extern "C" fn request_frame(_: *mut c_void) {
 }
 
 extern "C" fn bootstrap(_: *mut c_void, _: *const MobileBootstrap) -> bool {
-    true
+    !REFUSED.get()
 }
 
 extern "C" fn measure(
@@ -790,6 +791,23 @@ fn a_window_can_open_and_close_while_another_one_runs() {
         finish(HANDLE.get());
         assert_eq!(windows(), 0);
     }
+}
+
+#[test]
+fn a_window_that_cannot_start_while_another_one_runs_stays_empty() {
+    let failed = Rc::new(Cell::new(std::ptr::null_mut()));
+    let opened = failed.clone();
+    run(During::Method, move |_| {
+        REFUSED.set(true);
+        opened.set(open());
+    });
+    REFUSED.set(false);
+    draw(failed.get());
+    assert!(!take_log().contains(&"present".to_owned()));
+    // SAFETY: nothing uses the handle afterwards.
+    unsafe { destroy(failed.get()) };
+    assert_eq!(windows(), 1);
+    finish(HANDLE.get());
 }
 
 fn windows() -> usize {
