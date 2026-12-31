@@ -1421,7 +1421,7 @@ final class HostConformanceTests: XCTestCase {
                 )
                 return withUnsafePointer(to: &command) { pointer in
                     whiskerIOSResourceCommand(
-                        Unmanaged.passUnretained(view).toOpaque(),
+                        hostData(view),
                         pointer
                     )
                 }
@@ -1966,7 +1966,7 @@ private final class Driver {
         let accepted = withUnsafePointer(to: &request) { requestPointer in
             withUnsafeMutablePointer(to: &response) { responsePointer in
                 whiskerIOSMeasure(
-                    Unmanaged.passUnretained(view).toOpaque(),
+                    hostData(view),
                     requestPointer,
                     1,
                     responsePointer
@@ -2119,7 +2119,7 @@ private final class Driver {
         raw.resource = UInt64(try number(command, "id"))
         raw.generation = UInt64(try number(command, "generation"))
         let accepted = withUnsafePointer(to: &raw) { pointer in
-            whiskerIOSResourceCommand(Unmanaged.passUnretained(view).toOpaque(), pointer)
+            whiskerIOSResourceCommand(hostData(view), pointer)
         }
         guard accepted else {
             throw Failure("release raster resource")
@@ -2855,7 +2855,7 @@ private func dispatchResourceLoad(
                 len: dataBuffer.count
             )
             return withUnsafePointer(to: &raw) { pointer in
-                whiskerIOSResourceCommand(Unmanaged.passUnretained(view).toOpaque(), pointer)
+                whiskerIOSResourceCommand(hostData(view), pointer)
             }
         }
     }

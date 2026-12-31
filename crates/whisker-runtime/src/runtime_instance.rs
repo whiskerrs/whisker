@@ -12,7 +12,7 @@ use crate::RuntimeContext;
 use crate::frame_timing::{FrameTiming, TimedProvider, now_if};
 use crate::module::{ModuleHost, with_module_host};
 use crate::reactive::{self, Owner};
-use crate::runtime_wake::RuntimeWakeHandle;
+use crate::runtime_wake::{RuntimeWake, RuntimeWakeHandle};
 use crate::view::{self, Element};
 use crate::window::{self, Window};
 use crate::{
@@ -68,7 +68,7 @@ mod tests {
         );
         let wake_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake = std::sync::Arc::clone(&wake_count);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface,
             RuntimeWakeHandle::new(move || {
                 wake.fetch_add(1, Ordering::Relaxed);
@@ -131,7 +131,7 @@ mod tests {
         );
         let wake_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake = std::sync::Arc::clone(&wake_count);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface,
             RuntimeWakeHandle::new(move || {
                 wake.fetch_add(1, Ordering::Relaxed);
@@ -161,7 +161,7 @@ mod tests {
             SurfaceId::new(77).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -216,7 +216,7 @@ mod tests {
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
         surface.reset_subtree_commit_count();
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -245,7 +245,7 @@ mod tests {
             SurfaceId::new(77).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -294,8 +294,8 @@ mod tests {
             SurfaceId::new(78).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut first = RuntimeInstance::new(first_surface, RuntimeWakeHandle::new(|| {}));
-        let mut second = RuntimeInstance::new(second_surface, RuntimeWakeHandle::new(|| {}));
+        let first = RuntimeInstance::new(first_surface, RuntimeWakeHandle::new(|| {}));
+        let second = RuntimeInstance::new(second_surface, RuntimeWakeHandle::new(|| {}));
         let first_host = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
         let second_host = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
         let first_observed = Rc::new(Cell::new(0));
@@ -375,7 +375,7 @@ mod tests {
             SurfaceId::new(81).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
         let order = Arc::new(std::sync::Mutex::new(Vec::new()));
         runtime.context.enter(|| {
@@ -421,7 +421,7 @@ mod tests {
         );
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake_count = Arc::clone(&wakes);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface.clone(),
             RuntimeWakeHandle::new(move || {
                 wake_count.fetch_add(1, Ordering::Relaxed);
@@ -498,7 +498,7 @@ mod tests {
             SurfaceId::new(81).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
         let ready = MeasurementReady {
             key: MeasurementKey::new(1).unwrap(),
@@ -542,7 +542,7 @@ mod tests {
             SurfaceId::new(82).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
 
         let dispatch = runtime
@@ -566,7 +566,7 @@ mod tests {
             SurfaceId::new(83).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let child = Rc::new(Cell::new(None));
         runtime
@@ -642,7 +642,7 @@ mod tests {
             SurfaceId::new(84).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let pressed = Rc::new(Cell::new(None));
         let captured = Rc::new(Cell::new(None));
@@ -747,7 +747,7 @@ mod tests {
             SurfaceId::new(85).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let pressed = Rc::new(Cell::new(None));
         runtime
@@ -844,7 +844,7 @@ mod tests {
         );
         let wake_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake_observer = Arc::clone(&wake_count);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface.clone(),
             RuntimeWakeHandle::new(move || {
                 wake_observer.fetch_add(1, Ordering::Relaxed);
@@ -989,7 +989,7 @@ enum PendingHostEvent {
 }
 
 /// Runs effects and ready tasks, and the `waiting` posted closures that come after them.
-fn run_tasks(mut waiting: usize) {
+pub(crate) fn run_tasks(mut waiting: usize) {
     loop {
         reactive::flush();
         crate::task::run_until_stalled();
@@ -1231,9 +1231,22 @@ const LONGPRESS_TIMEOUT_MS: f64 = 500.0;
 
 impl Drop for RuntimeInstance {
     fn drop(&mut self) {
-        if !self.owns_context && !self.context.is_shut_down() {
-            self.context.enter(|| window::close(&self.window));
+        if self.owns_context || self.context.is_shut_down() {
+            return;
         }
+        let context = self.context.clone();
+        let window = self.window.clone();
+        let close = move || {
+            if !context.is_shut_down() {
+                context.enter(|| window::close(&window));
+            }
+        };
+        if self.context.is_entered() {
+            self.context.after_leaving(close);
+        } else {
+            close();
+        }
+        self.leave_screen();
     }
 }
 
@@ -1270,7 +1283,7 @@ impl RuntimeInstance {
         let owns_context = shared.is_none();
         let context = shared.unwrap_or_else(|| Rc::new(RuntimeContext::new(wake.clone())));
         let window = Window::open(surface.clone(), wake.clone());
-        context.enter(|| window::add(&window));
+        context.enter_or_stay(|| window::add(&window));
         Self {
             context,
             owns_context,
@@ -1297,6 +1310,24 @@ impl RuntimeInstance {
         self.context.enter(|| window::close(&self.window));
         if self.owns_context {
             self.context.shutdown();
+        }
+        self.leave_screen();
+    }
+
+    /// Lets this window drive the runtime.
+    fn come_on_screen(&self) {
+        self.wake_enabled.store(true, Ordering::Release);
+        if let Some(drivers) = self.context.drivers() {
+            drivers.add(Rc::as_ptr(&self.window) as usize, self.wake.clone());
+        }
+    }
+
+    /// Leaves the runtime to the other windows, or to the event loop.
+    fn leave_screen(&self) {
+        self.wake_enabled.store(false, Ordering::Release);
+        if let Some(drivers) = self.context.drivers() {
+            drivers.remove(Rc::as_ptr(&self.window) as usize);
+            drivers.wake();
         }
     }
 
@@ -1358,7 +1389,7 @@ impl RuntimeInstance {
 
     /// Runs application construction once and requests the initial frame.
     pub fn mount(
-        &mut self,
+        &self,
         application: impl FnOnce() -> Element,
     ) -> Result<Element, RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Created, "mount")?;
@@ -1380,7 +1411,7 @@ impl RuntimeInstance {
         });
         self.owner.set(Some(owner));
         self.lifecycle.set(RuntimeLifecycle::Running);
-        self.wake_enabled.store(true, Ordering::Release);
+        self.come_on_screen();
         self.wake.wake();
         Ok(root)
     }
@@ -1398,13 +1429,14 @@ impl RuntimeInstance {
             .expect("a running runtime has a root owner");
         self.run(|| owner.pause());
         self.lifecycle.set(RuntimeLifecycle::Paused);
+        self.leave_screen();
         Ok(())
     }
 
     /// Resumes a paused instance and requests a frame for deferred changes.
     pub fn resume(&self) -> Result<(), RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Paused, "resume")?;
-        self.wake_enabled.store(true, Ordering::Release);
+        self.come_on_screen();
         let owner = self.owner.get().expect("a paused runtime has a root owner");
         self.run(|| {
             crate::drain_runtime_dispatches();

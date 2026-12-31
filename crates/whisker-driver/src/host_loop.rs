@@ -24,12 +24,12 @@ static CONNECT: OnceLock<fn() -> Notify> = OnceLock::new();
 /// Starts bodies on an event loop. `connect` runs once, on the UI thread.
 pub fn use_event_loop(connect: fn() -> Notify) {
     let _ = CONNECT.set(connect);
-    whisker_runtime::module_object::set_host_spawner(spawn);
+    whisker_runtime::module_object::set_host_spawner(|body| drop(spawn(body)));
 }
 
-/// Queues a body on the calling thread, which is the UI thread.
-pub fn spawn(body: Body) {
-    HOST_LOOP.with(|host_loop| host_loop.spawn(body));
+/// Queues a body on the calling thread, which is the UI thread. Returns what lets it go on.
+pub fn spawn(body: Body) -> Waker {
+    HOST_LOOP.with(|host_loop| host_loop.spawn(body))
 }
 
 /// Starts bodies on the UI thread's looper or run loop.
@@ -126,22 +126,24 @@ impl HostLoop {
         }
     }
 
-    fn spawn(&self, body: Body) {
+    fn spawn(&self, body: Body) -> Waker {
         let mut bodies = self.bodies.borrow_mut();
         bodies.last += 1;
         let number = bodies.last;
+        let wake = Arc::new(WakeBody {
+            body: number,
+            queued: AtomicBool::new(true),
+            ready: self.ready.clone(),
+        });
         let running = Running {
             body: Some(body),
-            wake: Arc::new(WakeBody {
-                body: number,
-                queued: AtomicBool::new(true),
-                ready: self.ready.clone(),
-            }),
+            wake: wake.clone(),
             woken_on_stack: false,
         };
         bodies.running.insert(number, running);
         drop(bodies);
         self.ready.push(number);
+        Waker::from(wake)
     }
 
     fn run_next(&self) {
@@ -180,4 +182,4 @@ impl HostLoop {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

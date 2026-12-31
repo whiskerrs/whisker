@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use crate::dispatch::RuntimeDispatcher;
 use crate::reactive::runtime::ReactiveRuntime;
-use crate::runtime_wake::RuntimeWakeHandle;
+use crate::runtime_wake::{Drivers, RuntimeWakeHandle};
 use crate::task::TaskState;
 use crate::view::renderer::ViewRuntimeState;
 use crate::{dispatch, reactive, runtime_wake, task, view, window};
@@ -51,6 +51,7 @@ impl ContextState {
 /// application code panics.
 pub struct RuntimeContext {
     inner: Rc<ContextInner>,
+    drivers: Option<Drivers>,
 }
 
 struct ContextInner {
@@ -138,7 +139,20 @@ impl ContextInner {
 impl RuntimeContext {
     /// Creates an isolated context connected to one any-thread Host wake-up.
     pub fn new(wake: RuntimeWakeHandle) -> Self {
+        Self::create(wake, None)
+    }
+
+    /// Creates a context for windows that come and go. The Host of a window on screen drives it.
+    /// While there is none, `event_loop` has to call [`Self::drive_without_window`].
+    #[doc(hidden)]
+    pub fn shared(event_loop: RuntimeWakeHandle) -> Self {
+        let drivers = Drivers::new(event_loop);
+        Self::create(RuntimeWakeHandle::new(drivers.clone()), Some(drivers))
+    }
+
+    fn create(wake: RuntimeWakeHandle, drivers: Option<Drivers>) -> Self {
         Self {
+            drivers,
             inner: Rc::new(ContextInner {
                 state: RefCell::new(ContextState::new(wake)),
                 entered: Cell::new(false),
@@ -153,17 +167,49 @@ impl RuntimeContext {
         ContextInner::enter(&self.inner, f)
     }
 
+    /// As [`Self::enter`], or directly when the context is already entered.
+    pub(crate) fn enter_or_stay<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.is_entered() {
+            f()
+        } else {
+            self.enter(f)
+        }
+    }
+
+    pub(crate) fn drivers(&self) -> Option<&Drivers> {
+        self.drivers.as_ref()
+    }
+
+    /// Runs posted closures, tasks, and effects. Animations wait for the frame of a window.
+    #[doc(hidden)]
+    pub fn drive_without_window(&self) {
+        self.enter(|| {
+            window::run_outside(|| {
+                crate::runtime_instance::run_tasks(dispatch::start_dispatches());
+                reactive::flush_mounts();
+            });
+        });
+    }
+
+    /// How many windows are open.
+    #[doc(hidden)]
+    pub fn windows(&self) -> usize {
+        self.enter_or_stay(|| reactive::with_runtime(|rt| rt.windows.len()))
+    }
+
     /// Returns whether this context is already executing on the current UI lane.
     pub fn is_entered(&self) -> bool {
         self.inner.entered.get()
     }
 
-    pub(crate) fn is_shut_down(&self) -> bool {
+    #[doc(hidden)]
+    pub fn is_shut_down(&self) -> bool {
         self.inner.closed.get()
     }
 
     /// Runs `work` once the context that is entered now has been left.
-    pub(crate) fn after_leaving(&self, work: impl FnOnce() + 'static) {
+    #[doc(hidden)]
+    pub fn after_leaving(&self, work: impl FnOnce() + 'static) {
         debug_assert!(self.is_entered());
         self.inner.waiting.borrow_mut().push(Box::new(work));
     }

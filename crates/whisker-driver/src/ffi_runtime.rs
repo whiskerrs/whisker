@@ -5,11 +5,11 @@ use std::cell::RefCell;
 use std::ffi::CString;
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::abi::*;
 use crate::ffi_module::module_host;
+use crate::shared_runtime::shared_runtime;
 use crate::value_codec::{RawValueArena, decode_value};
 use whisker_driver_sys::{InvokeModuleCallback, ObserveModuleCallback};
 use whisker_engine::whisker_protocol::{
@@ -90,19 +90,27 @@ struct MobileRuntime {
 
 /// Whether the Host still exists. Its callbacks must not be called afterwards.
 #[derive(Clone)]
-struct HostConnection(Arc<AtomicBool>);
+struct HostConnection(Arc<RwLock<bool>>);
 
 impl HostConnection {
     fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(true)))
+        Self(Arc::new(RwLock::new(true)))
     }
 
     fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `call` from any thread unless the Host is gone. [`Self::close`] waits for it.
+    fn call(&self, call: impl FnOnce()) {
+        let is_open = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        if *is_open {
+            call();
+        }
     }
 
     fn close(&self) {
-        self.0.store(false, Ordering::Release);
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = false;
     }
 }
 
@@ -209,8 +217,9 @@ fn decode_host_capabilities(
     .map_err(MobileCapabilityError::Protocol)
 }
 
-/// Mounts Rust, negotiates all element registrations with the Host, then
-/// enables measurement and frame production. All callbacks run on the caller.
+/// Opens a window in the runtime of the process. Mounts Rust, negotiates all element registrations
+/// with the Host, then enables measurement and frame production. All callbacks run on the caller,
+/// after the current work when Rust is running.
 ///
 /// # Safety
 ///
@@ -262,9 +271,7 @@ pub unsafe fn create(
     let wake = {
         let host = host.clone();
         RuntimeWakeHandle::new(move || {
-            if host.is_open() {
-                request_frame(wake_data as *mut c_void);
-            }
+            host.call(|| request_frame(wake_data as *mut c_void));
         })
     };
     let registry = match ElementRegistry::standard_with_linked_providers() {
@@ -282,22 +289,10 @@ pub unsafe fn create(
         registry,
         capabilities.protocol(),
     );
-    let mut runtime = RuntimeInstance::new(surface, wake.clone());
-    let modules = module_host(module_data, invoke_module, observe_module);
-    if let Err(error) = with_module_host(&modules, || runtime.mount(application)) {
-        mobile_error(format_args!("Whisker mobile mount failed: {error}"));
-        return std::ptr::null_mut();
-    }
-    let registrations = runtime.surface().element_registrations();
-    let owned_bootstrap = MobileBootstrapOwned::new(&registrations);
-    if !bootstrap(bootstrap_data, &owned_bootstrap.value) {
-        let _ = with_module_host(&modules, || runtime.unmount());
-        return std::ptr::null_mut();
-    }
     let mobile = Rc::new(MobileRuntime {
-        runtime,
+        runtime: RuntimeInstance::with_shared_context(&shared_runtime(), surface, wake.clone()),
         hot_reload: RefCell::new(MobileHotReload::new(wake, application, application_hash)),
-        modules,
+        modules: module_host(module_data, invoke_module, observe_module),
         resources: MobileResourceHost {
             callback: resource_command,
             data: resource_data,
@@ -322,8 +317,25 @@ pub unsafe fn create(
         }),
         host,
     });
-    mobile.drain_resource_commands();
-    request_frame(request_data);
+    let start = {
+        let mobile = mobile.clone();
+        move || {
+            let started = mobile.start(application, |registrations| {
+                bootstrap(bootstrap_data, registrations)
+            });
+            if started {
+                request_frame(request_data);
+            }
+            started
+        }
+    };
+    if mobile.runtime.is_running() {
+        mobile.runtime.after_current_work(move || {
+            start();
+        });
+    } else if !start() {
+        return std::ptr::null_mut();
+    }
     Rc::into_raw(mobile).cast_mut().cast()
 }
 
@@ -419,7 +431,7 @@ pub unsafe fn resume(handle: *mut c_void) -> bool {
     mobile.resume()
 }
 
-/// Ends the runtime. No callback of the Host is called after this returns, even when Rust is still
+/// Closes the window. No callback of the Host is called after this returns, even when Rust is still
 /// running below the caller and the application ends only after that.
 ///
 /// # Safety
@@ -741,6 +753,27 @@ pub unsafe fn dispatch_resource_event(
 }
 
 impl MobileRuntime {
+    fn start(
+        &self,
+        application: fn() -> Element,
+        bootstrap: impl FnOnce(&MobileBootstrap) -> bool,
+    ) -> bool {
+        if !self.host.is_open() {
+            return false;
+        }
+        if let Err(error) = with_module_host(&self.modules, || self.runtime.mount(application)) {
+            mobile_error(format_args!("Whisker mobile mount failed: {error}"));
+            return false;
+        }
+        let registrations = self.runtime.surface().element_registrations();
+        if !bootstrap(&MobileBootstrapOwned::new(&registrations).value) {
+            self.unmount();
+            return false;
+        }
+        self.drain_resource_commands();
+        true
+    }
+
     fn tick(&self, timestamp_ms: f64, viewport: Viewport) -> bool {
         if let Err(error) = with_module_host(&self.modules, || {
             self.hot_reload.borrow_mut().apply(&self.runtime)
@@ -824,6 +857,11 @@ impl MobileRuntime {
 
     fn unmount(&self) {
         let _ = with_module_host(&self.modules, || self.runtime.unmount());
+        // The Host ends the application with its last window.
+        #[cfg(target_os = "windows")]
+        if shared_runtime().windows() == 0 {
+            crate::shared_runtime::end_shared_runtime();
+        }
     }
 
     fn drain_resource_commands(&self) {

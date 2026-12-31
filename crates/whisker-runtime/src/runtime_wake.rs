@@ -49,6 +49,50 @@ impl RuntimeWakeHandle {
     }
 }
 
+/// Wakes whoever drives a runtime that windows share: the Host of the window that came on screen
+/// last, or the event loop while there is none.
+///
+/// A wake that a window took must not be lost when it leaves the screen, so whoever removes a
+/// window wakes the runtime again.
+#[derive(Clone)]
+pub(crate) struct Drivers(Arc<DriverList>);
+
+struct DriverList {
+    on_screen: Mutex<Vec<(usize, RuntimeWakeHandle)>>,
+    event_loop: RuntimeWakeHandle,
+}
+
+impl Drivers {
+    pub(crate) fn new(event_loop: RuntimeWakeHandle) -> Self {
+        Self(Arc::new(DriverList {
+            on_screen: Mutex::default(),
+            event_loop,
+        }))
+    }
+
+    pub(crate) fn add(&self, window: usize, wake: RuntimeWakeHandle) {
+        self.lock().push((window, wake));
+    }
+
+    pub(crate) fn remove(&self, window: usize) {
+        self.lock().retain(|(other, _)| *other != window);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(usize, RuntimeWakeHandle)>> {
+        self.0
+            .on_screen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl RuntimeWake for Drivers {
+    fn wake(&self) {
+        let newest = self.lock().last().map(|(_, wake)| wake.clone());
+        newest.as_ref().unwrap_or(&self.0.event_loop).wake();
+    }
+}
+
 /// "Wake the host" callback. The host registers one of these during
 /// init via [`set_request_frame_callback`]; whenever the runtime
 /// transitions from idle to "we have pending work", it fires the

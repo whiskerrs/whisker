@@ -75,7 +75,7 @@ pub fn run_with_application_hash(
     if mounted().is_ok() {
         return Err(WebError("a Web application is already mounted".into()));
     }
-    let mut host = WebApplication::new(config)?;
+    let host = WebApplication::new(config)?;
     host.runtime
         .mount(application)
         .map_err(|error| WebError(format!("mount Whisker application: {error}")))?;

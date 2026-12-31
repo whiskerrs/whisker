@@ -83,7 +83,7 @@ struct App {
 impl App {
     fn mount(elements: usize) -> Self {
         let surface = SurfaceRuntime::new(SurfaceId::new(1).unwrap(), ENVIRONMENT);
-        let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
         runtime.mount(move || screen(elements)).unwrap();
         let mut app = Self {
             runtime,

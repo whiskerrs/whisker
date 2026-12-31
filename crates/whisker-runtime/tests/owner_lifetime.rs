@@ -75,7 +75,7 @@ fn input_dispatch_skips_listener_after_capture_unmounts_target() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
     );
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let hits = Rc::new(Cell::new(0));
     let captured_hits = hits.clone();
     runtime
@@ -405,7 +405,7 @@ fn explicit_element_release_cancels_already_planned_bubble_callbacks() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
     );
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(|| {
             let element = create_element(ElementTag::View);

@@ -334,7 +334,7 @@ final class TextMeasurementTests: XCTestCase {
                     withUnsafePointer(to: &payload) { paragraph in
                         request.text = WhiskerStringRef(ptr: text.baseAddress, len: text.count)
                         request.paragraph = fixture.1 == nil ? nil : paragraph
-                        return whiskerIOSMeasure(Unmanaged.passUnretained(view).toOpaque(), &request, 1, &response)
+                        return whiskerIOSMeasure(hostData(view), &request, 1, &response)
                     }
                 }
             }

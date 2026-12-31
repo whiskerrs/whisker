@@ -70,7 +70,7 @@ impl Host {
         let wakes = Arc::new(AtomicUsize::new(0));
         let count = wakes.clone();
         let environment = StyleEnvironment::new(width, 400.0, 1.0, 14.0);
-        let mut runtime = RuntimeInstance::with_shared_context(
+        let runtime = RuntimeInstance::with_shared_context(
             app,
             SurfaceRuntime::new(id, environment),
             RuntimeWakeHandle::new(move || {
