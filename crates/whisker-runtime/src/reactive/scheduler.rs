@@ -171,7 +171,9 @@ fn run_node_if_alive(node: NodeId) {
             NodeData::Computed { compute, .. } => (compute.clone(), ErrorPhase::Computed),
             NodeData::Signal { .. } => return None,
         };
-        let paused = rt.owners.get(owner).map(|o| o.paused).unwrap_or(false);
+        let (paused, is_elsewhere) = rt.owners.get(owner).map_or((false, false), |scope| {
+            (scope.paused, !Rc::ptr_eq(&scope.window, &rt.window))
+        });
         if paused {
             if !rt.deferred.contains(&node) {
                 rt.deferred.push(node);
@@ -197,13 +199,8 @@ fn run_node_if_alive(node: NodeId) {
             .unwrap_or_default();
         rt.current_tracker = Some(node);
         rt.owner_stack.push(owner);
-        Some((
-            compute,
-            phase,
-            owner,
-            arc_sources,
-            rt.enter_window_of(owner),
-        ))
+        let before = is_elsewhere.then(|| rt.enter_window_of(owner)).flatten();
+        Some((compute, phase, owner, arc_sources, before))
     });
 
     let Some((compute, phase, owner, arc_sources, before)) = prep else {

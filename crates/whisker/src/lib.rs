@@ -103,7 +103,7 @@ pub use whisker_runtime::{NativeSurface, SurfaceHandle};
 #[doc(hidden)]
 pub use whisker_runtime::module_object as __module;
 
-#[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
+#[cfg(all(any(test, feature = "test-util"), not(target_arch = "wasm32")))]
 pub mod test;
 
 pub mod back;

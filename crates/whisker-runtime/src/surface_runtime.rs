@@ -1196,14 +1196,16 @@ impl SurfaceRuntime {
                 Vec::new()
             };
         drop(state);
-        with_installed_renderer(self.renderer(), || {
-            for (callback, revision) in applied_callbacks {
-                callback(revision);
-            }
-            for (callback, body) in notifications {
-                callback(body);
-            }
-        });
+        if !applied_callbacks.is_empty() || !notifications.is_empty() {
+            with_installed_renderer(self.renderer(), || {
+                for (callback, revision) in applied_callbacks {
+                    callback(revision);
+                }
+                for (callback, body) in notifications {
+                    callback(body);
+                }
+            });
+        }
         Ok(presentation)
     }
 

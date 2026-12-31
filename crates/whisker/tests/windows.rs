@@ -11,7 +11,11 @@ use whisker::animation::{AnimConfig, AnimationController};
 use whisker::prelude::*;
 use whisker::runtime::reactive::remount_components_for;
 use whisker::runtime::view::Element;
-use whisker::{Owner, RuntimeInstance, SurfaceRuntime, back, focus, viewport};
+use whisker::test::set_host;
+use whisker::{
+    Handlers, ModuleContext, ModuleError, Owner, RuntimeInstance, SurfaceRuntime, back, focus,
+    viewport,
+};
 use whisker_engine::whisker_protocol::{
     MeasuredSize, MeasurementMetrics, MeasurementPayload, MeasurementRequest, MeasurementResponse,
     SurfaceId,
@@ -432,4 +436,151 @@ fn a_reference_works_from_another_window() {
     assert!(b.run(move || element.is_bound()));
     a.close();
     assert!(!b.run(move || element.is_bound()));
+}
+
+#[test]
+fn a_task_stays_in_its_window_when_another_window_runs_it() {
+    let app = app();
+    let (seen, push) = log();
+    let answered = Arc::new(AtomicUsize::new(0));
+    let waker = Arc::new(Mutex::new(None::<Waker>));
+    let a = Host::open(&app, 100.0, empty);
+    let _b = Host::open(&app, 200.0, {
+        let (answered, waker) = (answered.clone(), waker.clone());
+        move || {
+            whisker::task::spawn_local(async move {
+                std::future::poll_fn(|cx| {
+                    *waker.lock().unwrap() = Some(cx.waker().clone());
+                    match answered.load(Ordering::Relaxed) {
+                        0 => Poll::Pending,
+                        _ => Poll::Ready(()),
+                    }
+                })
+                .await;
+                push(&format!("task {}", width()));
+            });
+            empty()
+        }
+    });
+    a.run(|| ());
+    assert!(seen.borrow().is_empty());
+    answered.store(1, Ordering::Relaxed);
+    waker.lock().unwrap().take().unwrap().wake();
+    a.run(|| ());
+    assert_eq!(seen.take(), ["task 200"]);
+}
+
+#[test]
+fn a_component_that_another_window_removes_is_cleaned_up_in_its_own() {
+    let app = app();
+    let (seen, push) = log();
+    let a = Host::open(&app, 100.0, empty);
+    let mut b = Host::open(&app, 200.0, move || {
+        let shared = SHARED.with(|shared| *shared);
+        let push: Rc<dyn Fn(&str)> = Rc::new(push);
+        render! {
+            View {
+                Show(when: move || shared.get() == 0) {
+                    Leaving(push: push.clone())
+                }
+            }
+        }
+    });
+    let frames = b.frames();
+    a.run(|| SHARED.with(|shared| shared.set(1)));
+    assert_eq!(seen.take(), ["cleanup 200"]);
+    assert!(b.was_woken());
+    b.frame();
+    assert_eq!(b.frames(), frames + 1);
+}
+
+#[component]
+fn leaving(push: Rc<dyn Fn(&str)>) -> Element {
+    let push = push.clone();
+    on_cleanup(move || push(&format!("cleanup {}", width())));
+    render! { Text(value: "here") }
+}
+
+#[whisker::module]
+struct Bell {
+    width: RwSignal<f32>,
+}
+
+#[whisker::methods(Bell)]
+trait BellSpec {
+    fn new() -> Result<Self, ModuleError>;
+}
+
+#[whisker::handlers]
+impl Bell {
+    fn on_ring(&self) {
+        self.width.set(width());
+    }
+}
+
+struct FakeBell(Handlers<Bell>);
+
+impl BellSpec for FakeBell {
+    fn new(context: ModuleContext<Bell>) -> Result<Self, ModuleError> {
+        Ok(Self(context.handlers))
+    }
+}
+
+#[test]
+fn a_handler_runs_in_the_window_that_made_the_object() {
+    let app = app();
+    let bells = app.enter(set_host::<Bell, FakeBell>);
+    let heard: Rc<Cell<Option<RwSignal<f32>>>> = Rc::default();
+    let keep = heard.clone();
+    let a = Host::open(&app, 100.0, empty);
+    let _b = Host::open(&app, 200.0, move || {
+        keep.set(Some(Bell::new().unwrap().width));
+        empty()
+    });
+    a.run(|| bells.alive()[0].0.on_ring());
+    assert_eq!(a.run(|| heard.get().unwrap().get_untracked()), 200.0);
+}
+
+whisker::runtime_local! {
+    static CONTROLLER: AnimationController = AnimationController::new(AnimConfig::linear(64));
+}
+
+#[test]
+fn an_animation_without_a_window_runs_on_the_frames_of_any() {
+    let app = app();
+    let mut a = Host::open(&app, 100.0, empty);
+    let b = Host::open(&app, 200.0, empty);
+    a.frame();
+    a.run(|| CONTROLLER.with(AnimationController::forward));
+    assert!(a.was_woken() && b.was_woken());
+    a.frame();
+    a.frame();
+    let value = a.run(|| CONTROLLER.with(|controller| controller.value().get_untracked()));
+    assert!(value > 0.0);
+}
+
+#[test]
+fn back_and_focus_cannot_be_used_outside_a_window() {
+    let app = app();
+    let _a = Host::open(&app, 100.0, empty);
+    for ask in [|| drop(back::on_back(|| {})), || drop(focus::focused())] {
+        let panicked = app
+            .enter(|| std::panic::catch_unwind(ask))
+            .expect_err("it belongs to no window");
+        let message = panicked.downcast_ref::<String>().unwrap();
+        assert!(message.contains("has one value for each window"));
+    }
+}
+
+#[test]
+fn leaving_the_app_works_without_a_window() {
+    let app = app();
+    let left = Rc::new(Cell::new(0));
+    let count = left.clone();
+    let _a = Host::open(&app, 100.0, move || {
+        back::set_exit_impl(move || count.set(count.get() + 1));
+        empty()
+    });
+    app.enter(back::exit_app);
+    assert_eq!(left.get(), 1);
 }

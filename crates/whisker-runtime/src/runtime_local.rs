@@ -171,6 +171,17 @@ impl<T: 'static> WindowLocalKey<T> {
         );
         f(&self.0.get(&window, "window_local"))
     }
+
+    /// Borrows the value if the current window has one already.
+    #[doc(hidden)]
+    pub fn with_existing<R>(&'static self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let window = Window::current();
+        let value = match window.locals.borrow().values.get(&(self.0.id)())? {
+            Value::Ready { value, .. } => value.downcast_ref::<Rc<T>>()?.clone(),
+            Value::Initializing => return None,
+        };
+        Some(f(&value))
+    }
 }
 
 /// Declares lazily initialized Runtime-local values with independent keys.
