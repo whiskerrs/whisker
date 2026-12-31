@@ -88,18 +88,16 @@ final class MessagingEvents: NSObject, AppEvents, MessagingDelegate, @unchecked 
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         let aps = userInfo["aps"] as? [String: Any]
-        let alert = aps?["alert"] as? [String: Any]
-        let title = alert?["title"] as? String
-        let body = alert?["body"] as? String ?? aps?["alert"] as? String
-        guard let message = message(userInfo, title: title ?? "", body: body ?? "") else {
+        // iOS shows one with an alert itself, or reports it to `willPresent`.
+        guard aps?["alert"] == nil, let message = message(userInfo) else {
             return completionHandler(.noData)
         }
         if application.applicationState == .background {
             Task { @MainActor in completionHandler(await handleInBackground(message)) }
             return
         }
-        // iOS also reports one that it can present to `willPresent`.
-        if !["alert", "sound", "badge"].contains(where: { aps?[$0] != nil }) {
+        // `willPresent` also gets one with a sound or a badge.
+        if aps?["sound"] == nil, aps?["badge"] == nil {
             messages.forEach { $0.onMessage(message) }
         }
         completionHandler(.newData)
@@ -138,7 +136,9 @@ private func message(_ content: UNNotificationContent) -> MessageData? {
 }
 
 /// `nil` for a notification that is not from Firebase.
-private func message(_ userInfo: [AnyHashable: Any], title: String, body: String) -> MessageData? {
+private func message(
+    _ userInfo: [AnyHashable: Any], title: String = "", body: String = ""
+) -> MessageData? {
     guard let id = userInfo["gcm.message_id"] as? String else { return nil }
     var data: [String: String] = [:]
     for (key, value) in userInfo {
