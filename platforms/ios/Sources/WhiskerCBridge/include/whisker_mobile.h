@@ -991,16 +991,20 @@ extern bool whisker_view_dispatch_resource_event(void *handle,
                                                  const struct WhiskerMobileResourceEvent *event);
 
 /**
- * Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS or
- * Windows.
+ * Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS.
  */
 extern void whisker_app_set_host(const struct WhiskerMobileAppHost *host);
 
 /**
  * Starts the app on the UI thread, once. Returns whether the Host has to open the first window
- * and end the app with the last one. Only on macOS.
+ * and end the app with the last one. Only on macOS and Windows.
  */
 extern bool whisker_app_start(void);
+
+/**
+ * Ends the runtime, on the UI thread after every view was destroyed. Only on Windows.
+ */
+extern void whisker_app_end(void);
 
 /**
  * Tells the app that the user started it again. Returns `false` when it does not handle that.

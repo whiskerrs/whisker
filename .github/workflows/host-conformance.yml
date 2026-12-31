@@ -134,7 +134,12 @@ jobs:
           nuget restore packages.config -PackagesDirectory packages -NonInteractive
           $msix = Resolve-Path packages/Microsoft.WindowsAppSDK.Runtime.*/tools/MSIX/win10-x64
           foreach ($name in 'Microsoft.WindowsAppRuntime.2.msix', 'Microsoft.WindowsAppRuntime.Main.2.msix', 'Microsoft.WindowsAppRuntime.Singleton.2.msix', 'Microsoft.WindowsAppRuntime.DDLM.2.msix') {
-            Add-AppxPackage -Path (Join-Path $msix $name)
+            try {
+              Add-AppxPackage -Path (Join-Path $msix $name) -ErrorAction Stop
+            } catch {
+              # Some runners already have a newer version, which works too.
+              if ($_.Exception.Message -notmatch '0x80073D06') { throw }
+            }
           }
       - run: cargo xtask host-conformance windows
       - name: Build the Host with Hot Reload

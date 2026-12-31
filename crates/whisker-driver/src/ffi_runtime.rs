@@ -871,11 +871,6 @@ impl MobileRuntime {
 
     fn unmount(&self) {
         let _ = with_module_host(&self.modules, || self.runtime.unmount());
-        // The Host ends the application with its last window.
-        #[cfg(target_os = "windows")]
-        if shared_runtime().windows() == 0 {
-            crate::shared_runtime::end_shared_runtime();
-        }
     }
 
     fn drain_resource_commands(&self) {

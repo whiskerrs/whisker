@@ -15,8 +15,10 @@ class WhiskerView {
   WhiskerView& operator=(WhiskerView const&) = delete;
 
  private:
+  friend struct ViewAccess;
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  // Rust can close the view from an event that the view still handles.
+  std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace whisker

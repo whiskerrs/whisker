@@ -11,9 +11,10 @@ use std::error::Error;
 use std::fmt;
 
 use whisker::__driver_runtime::{run_next, use_event_loop};
+use whisker::__main_runtime::Application;
 use whisker::Element;
 
-/// Configuration for one standalone Windows window.
+/// Configuration of the app and of its first window.
 #[derive(Clone, Debug)]
 pub struct WindowsAppConfig {
     title: String,
@@ -60,7 +61,7 @@ unsafe extern "C" {
     fn whisker_windows_post(work: extern "C" fn());
 }
 
-/// Runs the Whisker application in a WinUI window until the window closes.
+/// Runs the Whisker application in a WinUI window until the last window closes.
 ///
 /// The Host reaches the application through the C ABI that
 /// `#[whisker::main]` exports, so `application` only fixes which crate links.
@@ -71,7 +72,17 @@ pub fn run(config: WindowsAppConfig, application: fn() -> Element) -> Result<(),
 /// Runs a Whisker application; the hash is reserved for Hot Reload.
 pub fn run_with_application_hash(
     config: WindowsAppConfig,
-    _application: fn() -> Element,
+    application: fn() -> Element,
+    application_hash: fn() -> u64,
+) -> Result<(), WindowsError> {
+    __run(config, Application::Window(application), application_hash)
+}
+
+/// The entry point of generated apps, for both forms of `app()`.
+#[doc(hidden)]
+pub fn __run(
+    config: WindowsAppConfig,
+    _application: Application,
     _application_hash: fn() -> u64,
 ) -> Result<(), WindowsError> {
     whisker::__module::use_rust_hosts();
@@ -84,7 +95,7 @@ pub fn run_with_application_hash(
         title_len: config.title.len(),
         background_rgb: config.background_rgb,
     };
-    // SAFETY: `options` and the title it borrows outlive the call, which blocks until the window closes.
+    // SAFETY: `options` and the title it borrows outlive the call, which blocks until the app ends.
     let result = unsafe { whisker_windows_run(&options) };
     if result < 0 {
         Err(WindowsError(result))

@@ -9,7 +9,7 @@
 > other Hosts they do not have it yet. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar, and on
 > Android, with `onActivityPreCreated`. `window::open` and an `app()` that returns
-> nothing work on macOS and Linux, and `app::on_reopen` on macOS.
+> nothing work on macOS, Linux, and Windows, and `app::on_reopen` on macOS.
 > Which kind of API a module should offer is described in
 > [`module-api-design.md`](module-api-design.md). The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
