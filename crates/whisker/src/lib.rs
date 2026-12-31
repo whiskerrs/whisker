@@ -356,8 +356,9 @@ pub mod __main_runtime {
 ))]
 pub mod __driver_runtime {
     pub use whisker_driver::ffi_object::{
-        ask_module, ask_module_named, ask_module_with_surface, finish_module_call, notify_module,
-        set_module_resolver,
+        ask_class, ask_module, ask_module_named, ask_module_with_surface, cancel_class_request,
+        finish_module_call, notify_class, notify_module, request_class, set_module_resolver,
+        start_runtime,
     };
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,

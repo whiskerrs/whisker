@@ -390,6 +390,7 @@ pub fn render_register_all_swift(modules: &[&ResolvedModule]) -> String {
     out.push_str("        defer { lock.unlock() }\n");
     out.push_str("        if registered { return }\n");
     out.push_str("        registered = true\n");
+    out.push_str("        WhiskerRust.connect()\n");
     out.push_str("        WhiskerBuiltInElements.install()\n");
     if modules.is_empty() {
         out.push_str("        // (no Whisker module dependencies)\n");

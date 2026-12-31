@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::future::poll_fn;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Poll, Waker};
 
-use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
+use whisker_runtime::{RuntimeContext, RuntimeDispatcher, RuntimeWakeHandle, runtime_dispatcher};
 
 use crate::host_loop;
 
@@ -16,6 +16,19 @@ use crate::host_loop;
 thread_local!(static RUNTIME: RefCell<Option<ManuallyDrop<Rc<RuntimeContext>>>> =
     const { RefCell::new(None) });
 
+/// That of [`RUNTIME`], for other threads.
+static DISPATCHER: Mutex<Option<RuntimeDispatcher>> = Mutex::new(None);
+
+fn set_dispatcher(dispatcher: Option<RuntimeDispatcher>) {
+    *DISPATCHER.lock().unwrap_or_else(PoisonError::into_inner) = dispatcher;
+}
+
+/// Posts to the shared runtime from any thread. `None` before it exists.
+pub fn shared_dispatcher() -> Option<RuntimeDispatcher> {
+    let dispatcher = DISPATCHER.lock().unwrap_or_else(PoisonError::into_inner);
+    dispatcher.clone()
+}
+
 /// The runtime of this process. Whoever needs it first creates it, on the UI thread and after an
 /// event loop was connected.
 pub fn shared_runtime() -> Rc<RuntimeContext> {
@@ -23,6 +36,7 @@ pub fn shared_runtime() -> Rc<RuntimeContext> {
         return runtime;
     }
     let runtime = start();
+    set_dispatcher(runtime.enter(runtime_dispatcher));
     RUNTIME.set(Some(ManuallyDrop::new(runtime.clone())));
     runtime
 }
@@ -30,6 +44,7 @@ pub fn shared_runtime() -> Rc<RuntimeContext> {
 /// Ends the runtime with everything in it. The next [`shared_runtime`] creates a new one.
 pub fn end_shared_runtime() {
     if let Some(runtime) = RUNTIME.take() {
+        set_dispatcher(None);
         runtime.shutdown();
     }
 }

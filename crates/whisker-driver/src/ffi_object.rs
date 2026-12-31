@@ -8,11 +8,15 @@ use whisker_driver_sys::{
     CallModuleCallback, MODULE_ANSWER_BYTES, MODULE_ANSWER_NONE, MODULE_ANSWER_UTF8,
     MODULE_ANSWER_UTF16, MODULE_ARGUMENT_BOOL, MODULE_ARGUMENT_BORROWED, MODULE_ARGUMENT_BYTES,
     MODULE_ARGUMENT_NUMBER, MODULE_ARGUMENT_OBJECT, MODULE_ARGUMENT_TEXT, MODULE_ARGUMENT_WINDOW,
-    MobileModuleAnswer, MobileModuleArgument, MobileModuleClass, ModuleResultCallback,
-    ResolveModuleCallback, WhiskerStringRef, WhiskerValueRaw,
+    MobileModuleAnswer, MobileModuleArgument, MobileModuleClass, ModuleReplyCallback,
+    ModuleResultCallback, ResolveModuleCallback, WhiskerStringRef, WhiskerValueRaw,
 };
-use whisker_runtime::module_object::{Answer, Argument, ModuleError, NativeClass, Thrown};
+use whisker_runtime::RuntimeDispatcher;
+use whisker_runtime::module_object::{
+    Answer, Argument, ClassHandler, ModuleError, NativeClass, Thrown, cancel_request,
+};
 
+use crate::shared_runtime::{shared_dispatcher, shared_runtime};
 use crate::value_codec::{RawValueArena, decode_value};
 
 #[path = "native_surface.rs"]
@@ -195,6 +199,119 @@ pub unsafe fn ask_module_with_surface(
     // SAFETY: the caller guarantees that it is valid.
     let surface = unsafe { native_surface::retain(surface) };
     whisker_runtime::module_object::ask_packed(object, handler, arguments, Some(&surface), |_| ());
+}
+
+/// Creates the runtime unless it exists, on the UI thread.
+pub fn start_runtime() {
+    shared_runtime();
+}
+
+/// Works from any thread, so it needs a runtime that exists.
+fn dispatcher() -> RuntimeDispatcher {
+    shared_dispatcher().expect("the Host starts the runtime first")
+}
+
+/// # Safety
+///
+/// `module` holds `module_len` bytes.
+unsafe fn class_handler(
+    module: *const u8,
+    module_len: usize,
+    check: u64,
+    handler: u32,
+) -> ClassHandler {
+    // SAFETY: the caller guarantees the readable bytes.
+    let module = std::str::from_utf8(unsafe { bytes(module, module_len) });
+    ClassHandler::find(module.expect("the Host passes UTF-8"), check, handler)
+}
+
+/// Queues a call of a handler without `&self`, from any thread.
+///
+/// # Safety
+///
+/// `module` holds `module_len` bytes and `arguments` holds `count`.
+pub unsafe fn notify_class(
+    module: *const u8,
+    module_len: usize,
+    check: u64,
+    handler: u32,
+    arguments: *const u8,
+    count: usize,
+) {
+    // SAFETY: the caller guarantees the readable bytes.
+    let (handler, arguments) = unsafe {
+        (
+            class_handler(module, module_len, check, handler),
+            bytes(arguments, count),
+        )
+    };
+    handler.notify(&dispatcher(), arguments.to_vec());
+}
+
+/// Calls a handler without `&self`, on the UI thread. As [`ask_module`], but null means that Rust
+/// is already running.
+///
+/// # Safety
+///
+/// As [`notify_class`], and `answered` can be written.
+pub unsafe fn ask_class(
+    module: *const u8,
+    module_len: usize,
+    check: u64,
+    handler: u32,
+    arguments: *const u8,
+    count: usize,
+    answered: *mut usize,
+) -> *const u8 {
+    // SAFETY: the caller guarantees the readable bytes.
+    let (handler, arguments) = unsafe {
+        (
+            class_handler(module, module_len, check, handler),
+            bytes(arguments, count),
+        )
+    };
+    let answer = handler.ask(&shared_runtime(), arguments, |answer| {
+        (answer.as_ptr(), answer.len())
+    });
+    let (data, length) = answer.unwrap_or((std::ptr::null(), 0));
+    // SAFETY: the caller guarantees that it can be written.
+    unsafe { *answered = length };
+    data
+}
+
+/// Starts an `async` handler, from any thread.
+///
+/// # Safety
+///
+/// As [`notify_class`].
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn request_class(
+    module: *const u8,
+    module_len: usize,
+    check: u64,
+    handler: u32,
+    arguments: *const u8,
+    count: usize,
+    call: i64,
+    reply: ModuleReplyCallback,
+) {
+    // SAFETY: the caller guarantees the readable bytes.
+    let (handler, arguments) = unsafe {
+        (
+            class_handler(module, module_len, check, handler),
+            bytes(arguments, count),
+        )
+    };
+    let reply = move |answer: Option<&[u8]>| match answer {
+        Some(answer) => reply(call, answer.as_ptr(), answer.len()),
+        None => reply(call, std::ptr::null(), 0),
+    };
+    handler.request(&dispatcher(), call, arguments.to_vec(), Box::new(reply));
+}
+
+/// Drops the work of an `async` handler, from any thread.
+pub fn cancel_class_request(call: i64) {
+    cancel_request(&dispatcher(), call);
 }
 
 /// Calls a handler with an answer for a View written in C++, on the UI thread. Calls `result` with

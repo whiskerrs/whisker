@@ -127,6 +127,7 @@ fn declarations(contract: &Contract) -> Result<String> {
                     "  /** `undefined` when the Rust object is gone. */\n",
                     format!("{} | undefined", typescript_type(ty)),
                 ),
+                Answer::Future { .. } => unreachable!("the parser rejects `async` with `&self`"),
             };
             writeln!(
                 out,
@@ -186,6 +187,7 @@ fn base_classes(contract: &Contract) -> Result<String> {
                     "return $.ask",
                     format!(", (reader) => {}", read_value("", ty)),
                 ),
+                Answer::Future { .. } => unreachable!("the parser rejects `async` with `&self`"),
             };
             writeln!(
                 out,
@@ -671,7 +673,7 @@ fn type_from(module: &str, ty: &Type) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{clip, notes, paint};
+    use super::super::tests::{clip, inbox, notes, paint};
     use super::*;
 
     #[test]
@@ -919,6 +921,14 @@ mod tests {
                 "missing {expected:?} in\n{}",
                 files[file]
             );
+        }
+    }
+    #[test]
+    fn leaves_out_handlers_without_self() {
+        for (_, text) in render(&inbox(), "a-inbox").unwrap() {
+            for absent in ["onMessage", "count(", "flush", "save(", "forget"] {
+                assert!(!text.contains(absent), "{absent:?} in\n{text}");
+            }
         }
     }
 }

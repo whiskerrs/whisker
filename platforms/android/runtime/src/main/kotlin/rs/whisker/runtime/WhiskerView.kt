@@ -418,6 +418,7 @@ class WhiskerView(context: Context) :
             }
             nativeHandle = created
             if (nativeHandle != 0L) {
+                ModuleGlue.runtimeStarted()
                 runtimePaused = false
                 requestFrameFromNative()
                 // Module channels this runtime joined after another surface only reach it on the next inset dispatch.

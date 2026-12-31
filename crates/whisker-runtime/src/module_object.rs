@@ -31,9 +31,11 @@ pub use whisker_value::WhiskerValue;
 mod measure;
 mod style;
 mod view;
+mod without_self;
 pub use measure::*;
 pub use style::*;
 pub use view::*;
+pub use without_self::*;
 
 /// Why a call to a module's Host implementation gave no value.
 #[derive(Clone, Debug, PartialEq)]
@@ -1553,7 +1555,7 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub fn new(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
             surface: None,

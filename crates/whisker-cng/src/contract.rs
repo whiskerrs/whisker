@@ -43,9 +43,19 @@ impl Object {
         self.methods.constructor.is_none()
     }
 
-    fn handlers(&self) -> impl Iterator<Item = (u32, &Handler)> {
+    fn all_handlers(&self) -> impl Iterator<Item = (u32, &Handler)> {
         let handlers = self.handlers.iter().flat_map(|handlers| &handlers.handlers);
         (0..).zip(handlers)
+    }
+
+    /// Those that the base class calls for its object.
+    fn handlers(&self) -> impl Iterator<Item = (u32, &Handler)> {
+        self.all_handlers().filter(|(_, handler)| handler.has_self)
+    }
+
+    /// Those that the Host calls with no object.
+    fn handlers_without_self(&self) -> impl Iterator<Item = (u32, &Handler)> {
+        self.all_handlers().filter(|(_, handler)| !handler.has_self)
     }
 }
 
@@ -102,11 +112,15 @@ impl Contract {
             .iter()
             .filter_map(|it| it.methods.measure.as_ref());
         waiting.extend(measures.flat_map(measured).map(|(_, ty)| ty));
-        let handlers = self.objects.iter().flat_map(Object::handlers);
-        waiting.extend(handlers.filter_map(|(_, handler)| match &handler.answer {
-            Answer::Value(ty) => Some(ty),
+        let handlers = self.objects.iter().flat_map(Object::all_handlers);
+        let answers: Vec<_> = handlers.map(|(_, handler)| &handler.answer).collect();
+        waiting.extend(answers.iter().filter_map(|answer| match answer {
+            Answer::Value(value) | Answer::Future { value, .. } => Some(value),
             _ => None,
         }));
+        let errors = answers.iter().filter_map(|answer| answer.error());
+        let errors: Vec<_> = errors.map(|error| Type::Data(error.clone())).collect();
+        waiting.extend(&errors);
         let mut names = std::collections::BTreeSet::new();
         while let Some(ty) = waiting.pop() {
             match ty {
@@ -339,7 +353,12 @@ impl Reader {
         let methods = objects.iter().map(|object| &object.methods);
         let methods = methods.flat_map(|it| it.constructor.iter().chain(&it.methods));
         let mut errors = BTreeMap::new();
-        for error in methods.filter_map(|method| method.error.as_ref()) {
+        let answers = objects.iter().flat_map(Object::all_handlers);
+        let answers = answers.filter_map(|(_, handler)| handler.answer.error());
+        for error in methods
+            .filter_map(|method| method.error.as_ref())
+            .chain(answers)
+        {
             let name = error.unraw().to_string();
             let check = syntax::check_value(&by_name[&name].parts(), &by_name)
                 .map_err(|message| anyhow!(message))?;
@@ -470,7 +489,7 @@ impl Contract {
                     .methods
                     .iter()
                     .map(|method| &method.name)
-                    .chain(object.handlers().map(|(_, handler)| &handler.name)),
+                    .chain(object.all_handlers().map(|(_, handler)| &handler.name)),
             )?;
         }
         Ok(())
@@ -552,6 +571,25 @@ mod tests {
         #[whisker::data] struct Note { title: String, sub_title: Option<String>, author: Author }
         #[whisker::data] struct Author { r#class: String, known: Option<bool> }
     ";
+
+    pub(super) fn inbox() -> Contract {
+        let source = "
+            #[whisker::module] pub struct Inbox {}
+            #[whisker::methods(Inbox)] trait InboxSpec { fn new() -> Result<Self, ModuleError>; }
+            #[whisker::handlers] impl Inbox {
+                fn on_opened(&self) {}
+                fn on_message(message: Message, r#in: bool) {}
+                fn count(add: i32) -> Option<i32> { None }
+                fn flush() -> Done { Done }
+                async fn save(message: Message) -> Result<i64, SaveError> { Ok(1) }
+                async fn check() -> Result<(), SaveError> { Ok(()) }
+                async fn forget(id: i32) {}
+            }
+            #[whisker::data] struct Message { id: i32 }
+            #[whisker::data] enum SaveError { Refused { reason: String }, Failed }
+        ";
+        read(&[("lib.rs", source)]).unwrap().unwrap()
+    }
 
     pub(super) fn clip() -> Contract {
         let source = "

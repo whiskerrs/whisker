@@ -231,6 +231,10 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
     );
     for (path, template) in [
         (activity.as_str(), MAIN_ACTIVITY_KT),
+        (
+            "app/src/main/kotlin/rs/whisker/runtime/generated/AppRustLibrary.kt",
+            APP_RUST_LIBRARY_KT,
+        ),
         ("app/src/main/res/values/colors.xml", COLORS_XML),
         ("app/src/main/res/values/styles.xml", STYLES_XML),
         ("app/src/main/res/values-v31/styles.xml", STYLES_V31_XML),

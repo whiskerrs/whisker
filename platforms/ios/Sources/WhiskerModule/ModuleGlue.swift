@@ -498,7 +498,7 @@ public struct ModuleReader {
     fileprivate let packed: UnsafeRawBufferPointer
     fileprivate var offset = 0
 
-    fileprivate init(bytes: UnsafeRawBufferPointer) { packed = bytes }
+    init(bytes: UnsafeRawBufferPointer) { packed = bytes }
 
     fileprivate mutating func read<T: FixedWidthInteger>() -> T {
         defer { offset += MemoryLayout<T>.size }
@@ -584,7 +584,7 @@ public struct ModuleReader {
 
 /// Packs values for Rust. Used by generated code.
 public struct ModuleWriter {
-    fileprivate var bytes: [UInt8] = []
+    var bytes: [UInt8] = []
 
     public init() {}
 
