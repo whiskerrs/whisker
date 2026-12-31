@@ -22,4 +22,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             application, didReceiveRemoteNotification: userInfo,
             fetchCompletionHandler: completionHandler)
     }
+
+    /// UIKit warns about the method above in an app without this background mode.
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(application(_:didReceiveRemoteNotification:fetchCompletionHandler:)) {
+            let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+            return modes?.contains("remote-notification") == true
+        }
+        return super.responds(to: selector)
+    }
 }

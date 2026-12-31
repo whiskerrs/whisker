@@ -119,7 +119,10 @@ final class MessagingEvents: NSObject, AppEvents, MessagingDelegate, @unchecked 
             NSLog("[whisker] a background message was not handled: the app has no background_handler!")
             return .noData
         } catch {
-            NSLog("[whisker] a background message was not handled: %@", String(describing: error))
+            let problem =
+                error is CancellationError
+                ? "background_handler! did not finish within 25 seconds" : String(describing: error)
+            NSLog("[whisker] a background message was not handled: %@", problem)
             return .failed
         }
     }
