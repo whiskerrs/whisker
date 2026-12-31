@@ -41,7 +41,7 @@ struct HotReload;
 impl HotReload {
     fn new(
         _wake: RuntimeWakeHandle,
-        _application: fn() -> Element,
+        _application: Rc<dyn Fn() -> Element>,
         _application_hash: fn() -> u64,
     ) -> Self {
         Self
@@ -214,7 +214,7 @@ impl LinuxApplication {
             feedback: frames.feedback(),
             surface,
             runtime: RuntimeInstance::new(runtime_surface, wake.clone()),
-            hot_reload: RefCell::new(HotReload::new(wake, application, application_hash)),
+            hot_reload: RefCell::new(HotReload::new(wake, Rc::new(application), application_hash)),
             frame: RefCell::new(FrameState {
                 measurements,
                 frames,

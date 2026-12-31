@@ -36,7 +36,8 @@ public enum WhiskerWindows {
             },
             focus_window: { data in
                 WhiskerWindows.later(data) { window in
-                    window?.makeKeyAndOrderFront(nil)
+                    guard let window else { return }
+                    window.makeKeyAndOrderFront(nil)
                     NSApp.activate(ignoringOtherApps: true)
                 }
             },

@@ -11,12 +11,22 @@ use whisker_runtime::app_host;
 /// one, Whisker brings the open window to the front.
 ///
 /// ```ignore
+/// runtime_local!(static MAIN: Cell<Option<Window>> = const { Cell::new(None) });
+///
 /// #[whisker::main]
 /// fn app() {
-///     let shown = Rc::new(Cell::new(None::<Window>));
-///     app::on_reopen(move || match shown.get().filter(|window| window.is_open()) {
-///         Some(window) => window.focus(),
-///         None => shown.set(window::open(WindowOptions::new("Notes"), || render! { Home() }).ok()),
+///     app::on_reopen(show_main);
+///     show_main();
+/// }
+///
+/// fn show_main() {
+///     if let Some(window) = MAIN.with(Cell::get) {
+///         return window.focus();
+///     }
+///     let _ = window::open(WindowOptions::new("Notes"), || {
+///         MAIN.with(|main| main.set(Some(window::current())));
+///         on_cleanup(|| MAIN.with(|main| main.set(None)));
+///         render! { Home() }
 ///     });
 /// }
 /// ```
