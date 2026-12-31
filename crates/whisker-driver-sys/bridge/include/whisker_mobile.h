@@ -1039,7 +1039,7 @@ extern const uint8_t *whisker_module_ask_class(const uint8_t *module,
 
 /**
  * Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
- * on the UI thread, while Rust is not running.
+ * while Rust is not running, on the UI thread unless the runtime has ended.
  */
 extern void whisker_module_request(const uint8_t *module,
                                    size_t module_len,

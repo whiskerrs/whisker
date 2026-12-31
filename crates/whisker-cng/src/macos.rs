@@ -107,7 +107,7 @@ pub fn inputs_from(
         user_crate_path,
         workspace_root,
         minimum_system_version,
-        template_version: 16,
+        template_version: 17,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

@@ -815,7 +815,7 @@ unsafe extern "C" {
         answered: *mut usize,
     ) -> *const u8;
     /// Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
-    /// on the UI thread, while Rust is not running.
+    /// while Rust is not running, on the UI thread unless the runtime has ended.
     pub fn whisker_module_request(
         module: *const u8,
         module_len: usize,

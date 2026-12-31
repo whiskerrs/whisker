@@ -118,13 +118,10 @@ impl ClassHandler {
         Self { class, number }
     }
 
-    /// `None` when it panicked and an error boundary took the panic.
-    fn run(self, owner: &CallOwner, arguments: &[u8], answer: &mut Vec<u8>) -> Option<Outcome> {
+    fn run(self, owner: &CallOwner, arguments: &[u8], answer: &mut Vec<u8>) -> Outcome {
         let mut reader = Reader::new(arguments);
-        catch(Some(owner.0), ErrorPhase::Callback, || {
-            let call = || (self.class.call)(self.number, &mut reader, answer);
-            owner.0.with(|| untrack(call))
-        })
+        let call = || (self.class.call)(self.number, &mut reader, answer);
+        owner.0.with(|| untrack(call))
     }
 
     /// Queues it, from any thread.
@@ -148,13 +145,13 @@ impl ClassHandler {
         }
         let mut answer = ANSWER.take();
         answer.clear();
-        let outcome = runtime.enter(|| {
+        runtime.enter(|| {
             let _execution = Execution::enter();
-            self.run(&CallOwner::new(), arguments, &mut answer)
+            self.run(&CallOwner::new(), arguments, &mut answer);
         });
-        let read = outcome.map(|_| read(&answer));
+        let read = read(&answer);
         ANSWER.set(answer);
-        read
+        Some(read)
     }
 
     /// Starts an `async` one, from any thread. The Host chooses `call` for [`cancel_request`].
@@ -170,7 +167,7 @@ impl ClassHandler {
             let _execution = Execution::enter();
             let owner = CallOwner::new();
             let outcome = self.run(&owner, &arguments, &mut Vec::new());
-            let Some(Outcome::Running(body)) = outcome else {
+            let Outcome::Running(body) = outcome else {
                 return;
             };
             let dispatcher = crate::runtime_dispatcher().expect("a runtime runs this");

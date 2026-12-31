@@ -1192,6 +1192,7 @@ Task { try await Messaging.onBackgroundMessage(message) }
 - **Each call has its own Owner, which is cleaned up when the handler ends.** What
   must stay goes into `runtime_local!`. The window functions, such as
   `viewport()`, panic.
+- No error boundary is above it, so a panic stops the app.
 - It can return nothing, a value, or `Done`, or be an `async fn`. Only an
   `async fn` can return a `Result`, whose error is a `#[whisker::data]` type and is
   thrown on the Host. If the runtime ends first, the Host gets

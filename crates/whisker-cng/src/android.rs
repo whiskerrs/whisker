@@ -327,7 +327,7 @@ pub fn inputs_from(
             &app_config.orientations,
         )
         .map(str::to_owned),
-        template_version: 52,
+        template_version: 53,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

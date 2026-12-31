@@ -98,6 +98,14 @@ impl Inbox {
         log("forget");
     }
 
+    async fn fail() {
+        log("before");
+        if let Some(gate) = GATE.take() {
+            let _ = gate.await;
+        }
+        panic!("failed later");
+    }
+
     fn of_a_window() {
         PER_WINDOW.with(|value| assert_eq!(*value, 0));
     }
@@ -109,7 +117,8 @@ const FLUSH: u32 = 3;
 const LAST: u32 = 4;
 const SAVE: u32 = 5;
 const FORGET: u32 = 6;
-const OF_A_WINDOW: u32 = 7;
+const FAIL: u32 = 7;
+const OF_A_WINDOW: u32 = 8;
 
 fn handler(number: u32) -> ClassHandler {
     ClassHandler::find("whisker:Inbox", Inbox::CHECK, number)
@@ -267,6 +276,26 @@ fn the_host_can_call_rust_from_the_reply() {
 fn it_has_no_window() {
     let (runtime, _) = runtime();
     handler(OF_A_WINDOW).ask(&runtime, &[], |_| ());
+}
+
+#[test]
+fn a_panic_reaches_the_host_loop() {
+    let (runtime, dispatcher) = runtime();
+    let (open, gate) = oneshot::channel();
+    GATE.set(Some(gate));
+    let reply = request(&dispatcher, 1, FAIL, Vec::new());
+    runtime.drive_without_window();
+    open.send(()).unwrap();
+    let drive = || {
+        for _ in 0..5 {
+            runtime.drive_without_window();
+        }
+    };
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(drive)).unwrap_err();
+    assert_eq!(panic.downcast_ref(), Some(&"failed later"));
+    assert_eq!(logged(), ["before"]);
+    drop(runtime);
+    assert_eq!(reply.try_recv().unwrap(), None);
 }
 
 #[test]
