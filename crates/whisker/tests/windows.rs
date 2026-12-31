@@ -383,6 +383,32 @@ fn back_and_focus_are_for_each_window() {
 }
 
 #[test]
+fn leaving_the_app_starts_from_the_current_window() {
+    let app = app();
+    let (seen, push) = log();
+    let mut hosts = [("a", 1), ("b", 2)].map(|(name, host)| {
+        let push = push.clone();
+        let owner = Rc::new(Cell::new(None));
+        let root = owner.clone();
+        let opened = Host::open(&app, 100.0, move || {
+            root.set(Owner::current());
+            empty()
+        });
+        opened
+            .runtime()
+            .set_host(std::ptr::without_provenance_mut(host));
+        let leave = || back::set_exit_impl(move || push(name));
+        opened.run(|| owner.take().unwrap().with(leave));
+        opened
+    });
+    hosts[0].run(back::exit_app);
+    app.enter(back::exit_app);
+    hosts[1].close();
+    app.enter(back::exit_app);
+    assert_eq!(seen.take(), ["a", "b", "a"]);
+}
+
+#[test]
 fn an_error_is_shown_in_the_window_it_happened_in() {
     let app = app();
     let mut a = Host::open(&app, 100.0, empty);

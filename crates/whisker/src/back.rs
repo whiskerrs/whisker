@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use whisker_runtime::reactive::{Owner, RwSignal, on_cleanup};
+use whisker_runtime::window_host;
 
 struct Entry {
     id: u64,
@@ -45,6 +46,12 @@ struct BackState {
     revision: RwSignal<u64>,
 }
 
+#[derive(Clone)]
+struct Exit {
+    window: *mut std::ffi::c_void,
+    leave: Rc<dyn Fn()>,
+}
+
 type SharedBackState = Rc<RefCell<BackState>>;
 
 whisker_runtime::window_local! {
@@ -57,7 +64,7 @@ whisker_runtime::window_local! {
 
 whisker_runtime::runtime_local! {
     /// One for each window that can leave the app, from the oldest to the newest.
-    static EXIT_APP: RefCell<Vec<Rc<dyn Fn()>>> = RefCell::default();
+    static EXIT_APP: RefCell<Vec<Exit>> = RefCell::default();
 }
 
 fn state() -> SharedBackState {
@@ -151,19 +158,32 @@ pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
 /// handler once the user confirms leaving. No-op where no platform
 /// exit is wired (iOS, or no router mounted).
 pub fn exit_app() {
-    let f = EXIT_APP.with(|exit| exit.borrow().last().cloned());
-    if let Some(f) = f {
-        f();
+    let here = window_host();
+    let exit = EXIT_APP.with(|exits| {
+        let exits = exits.borrow();
+        let own = exits.iter().rfind(|exit| exit.window == here);
+        own.or(exits.last()).cloned()
+    });
+    if let Some(exit) = exit {
+        (exit.leave)();
     }
 }
 
 /// Framework wiring: install the platform exit implementation
 /// [`exit_app`] calls. Registered by the platform gesture component.
 pub fn set_exit_impl(f: impl Fn() + 'static) {
-    let f: Rc<dyn Fn()> = Rc::new(f);
-    EXIT_APP.with(|exit| exit.borrow_mut().push(f.clone()));
+    let leave: Rc<dyn Fn()> = Rc::new(f);
+    let exit = Exit {
+        window: window_host(),
+        leave: leave.clone(),
+    };
+    EXIT_APP.with(|exits| exits.borrow_mut().push(exit));
     on_cleanup(move || {
-        EXIT_APP.with(|exit| exit.borrow_mut().retain(|kept| !Rc::ptr_eq(kept, &f)));
+        EXIT_APP.with(|exits| {
+            exits
+                .borrow_mut()
+                .retain(|exit| !Rc::ptr_eq(&exit.leave, &leave))
+        });
     });
 }
 
