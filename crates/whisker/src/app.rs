@@ -35,7 +35,7 @@ use whisker_runtime::app_host;
 ///
 /// Outside Whisker's runtime.
 pub fn on_reopen(handler: impl Fn() + 'static) {
-    app_host::on_reopen(Rc::new(handler));
+    app_host::on_reopen(Rc::new(move || crate::__hot::call(&handler)));
 }
 
 /// Leaves the app, without asking anyone.

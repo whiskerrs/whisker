@@ -608,7 +608,8 @@ impl AppHost for Platform {
         let content = runtime.content(Application::Startup(|| {})).unwrap();
         windows.push(window);
         self.ask(&format!("open {} {number}", options.__title()));
-        Ok(drop(content))
+        drop(content);
+        Ok(())
     }
 
     fn focus_window(&self, window: *mut c_void) {
@@ -765,7 +766,7 @@ fn an_app_without_a_window_runs_and_hears_that_it_was_started_again() {
     assert!(reopen(&platform.app));
     platform.show();
     assert!(reopen(&platform.app));
-    let _ = platform.run(1, || window::current().close());
+    platform.run(1, || window::current().close());
     assert!(reopen(&platform.app));
     platform.show();
     platform.windows.borrow()[1]

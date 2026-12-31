@@ -311,7 +311,7 @@ pub mod __main_runtime {
     #[inline(always)]
     pub fn call_user_startup(f: fn()) {
         init_tokio_runtime();
-        crate::__hot::call(move || f());
+        f();
     }
 
     /// Builds the content of a window from [`window::open`](crate::window::open).
