@@ -60,7 +60,7 @@ impl SurfaceRuntime {
         state
             .invoke_command(handle, "textQuery", &arguments)
             .map_err(|error| TextQueryError::Host(error.to_string()))?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(future)
     }
 
@@ -83,7 +83,7 @@ impl SurfaceRuntime {
                 &arguments,
             )
             .map_err(|error| TextQueryError::Host(error.to_string()))?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 }

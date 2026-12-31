@@ -47,4 +47,5 @@ gloo-timers = { version = "0.3", features = ["futures"] }
 whisker-secure-store = { path = "../../packages/whisker-secure-store" }
 
 [dev-dependencies]
+whisker = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }

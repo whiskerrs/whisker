@@ -16,6 +16,8 @@
 use super::error::ErrorPhase;
 use super::runtime::{NodeData, NodeId};
 use super::with_runtime;
+use crate::window::Window;
+use std::rc::Rc;
 
 /// Safety cap on how many drain iterations [`flush`] will run before
 /// logging a warning and bailing out. Each iteration processes one
@@ -169,7 +171,9 @@ fn run_node_if_alive(node: NodeId) {
             NodeData::Computed { compute, .. } => (compute.clone(), ErrorPhase::Computed),
             NodeData::Signal { .. } => return None,
         };
-        let paused = rt.owners.get(owner).map(|o| o.paused).unwrap_or(false);
+        let (paused, is_elsewhere) = rt.owners.get(owner).map_or((false, false), |scope| {
+            (scope.paused, !Rc::ptr_eq(&scope.window, &rt.window))
+        });
         if paused {
             if !rt.deferred.contains(&node) {
                 rt.deferred.push(node);
@@ -195,10 +199,11 @@ fn run_node_if_alive(node: NodeId) {
             .unwrap_or_default();
         rt.current_tracker = Some(node);
         rt.owner_stack.push(owner);
-        Some((compute, phase, owner, arc_sources))
+        let before = is_elsewhere.then(|| rt.enter_window_of(owner)).flatten();
+        Some((compute, phase, owner, arc_sources, before))
     });
 
-    let Some((compute, phase, owner, arc_sources)) = prep else {
+    let Some((compute, phase, owner, arc_sources, before)) = prep else {
         return;
     };
 
@@ -212,17 +217,20 @@ fn run_node_if_alive(node: NodeId) {
     // disposed node and a stale owner on `owner_stack` — that corrupts
     // dependency tracking and owner scoping for every later reactive
     // operation.
-    struct RunGuard;
+    struct RunGuard(Option<Rc<Window>>);
     impl Drop for RunGuard {
         fn drop(&mut self) {
             with_runtime(|rt| {
                 rt.owner_stack.pop();
                 rt.current_tracker = None;
+                if let Some(window) = self.0.take() {
+                    rt.window = window;
+                }
             });
         }
     }
     let _execution = crate::lifetime::Execution::enter();
-    let _run_guard = RunGuard;
+    let _run_guard = RunGuard(before);
 
     // The runtime is unborrowed here, so the compute body is free to
     // enter `with_runtime`.

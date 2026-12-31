@@ -28,9 +28,8 @@ use crate::render::transition::RouteTransition;
 /// Run `f` under a fresh runtime + a live owner (so `computed` reads have
 /// somewhere to allocate), then tear it down.
 fn with_runtime<F: FnOnce() -> T, T>(f: F) -> T {
-    let runtime =
-        whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
-    runtime.enter(|| {
+    whisker::test::__in_window(|| {
+        whisker::runtime::view::uninstall_renderer(None);
         let owner = Owner::new(None);
         let out = owner.with(f);
         owner.dispose();

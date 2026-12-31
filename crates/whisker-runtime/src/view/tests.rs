@@ -624,8 +624,6 @@ mod reentrancy {
     fn reentrant_renderer_op_during_remove_does_not_panic() {
         let (renderer, log) = ReentrantRenderer::new();
         *renderer.on_remove_hook.borrow_mut() = Some(Box::new(|| {
-            // This goes through `with_renderer` again — a NESTED shared
-            // borrow of CURRENT_RENDERER. Must be granted, not aborted.
             set_attribute(Element::from_raw(99), "reentrant", "1");
         }));
 
@@ -743,36 +741,6 @@ mod reentrancy {
             "re-entrant append while outer remove on stack: {log:?}"
         );
         assert!(log.iter().any(|l| l == "remove 2 from 1"));
-    }
-
-    /// Nested `with_renderer` (shared borrow) is allowed, but a mut
-    /// swap of the renderer slot *during* an outstanding shared borrow
-    /// is still rejected — sanity that we didn't accidentally make the
-    /// slot permissive to concurrent shared+exclusive access.
-    #[test]
-    fn mut_swap_during_dispatch_is_rejected() {
-        let (renderer, _log) = ReentrantRenderer::new();
-        // The hook attempts to swap the renderer slot (an exclusive
-        // borrow) while the outer op holds a shared borrow → must
-        // panic. We catch it so the test asserts on the rejection
-        // rather than aborting.
-        *renderer.on_remove_hook.borrow_mut() = Some(Box::new(|| {
-            let result = std::panic::catch_unwind(|| {
-                // `install_renderer` uses `with_borrow_mut`.
-                let _ = install_renderer(Box::new(RecordingRenderer::default()));
-            });
-            assert!(
-                result.is_err(),
-                "swapping the renderer slot during a shared borrow must be rejected"
-            );
-        }));
-
-        with_installed_renderer(Box::new(renderer), || {
-            let parent = create_element(ElementTag::View);
-            let child = create_element(ElementTag::View);
-            append_child(parent, child);
-            remove_child(parent, child);
-        });
     }
 
     /// Nested shared `with_renderer` borrows stack arbitrarily deep

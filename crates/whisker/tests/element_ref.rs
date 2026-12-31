@@ -42,13 +42,13 @@ impl DynRenderer for Elements {
 }
 
 fn with_test_env<R>(f: impl FnOnce() -> R) -> R {
-    __reset_for_tests();
-    let prev = install_renderer(Box::new(Elements::default()));
-    let owner = Owner::new(None);
-    let out = owner.with(f);
-    owner.dispose();
-    uninstall_renderer(prev);
-    out
+    whisker::test::__in_window(|| {
+        install_renderer(Box::new(Elements::default()));
+        let owner = Owner::new(None);
+        let out = owner.with(f);
+        owner.dispose();
+        out
+    })
 }
 
 // ---- A component with a reference -----------------------------------------

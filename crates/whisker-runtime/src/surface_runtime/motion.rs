@@ -1489,7 +1489,7 @@ impl BindingState {
         entry.pending_motion_events.extend(canceled);
         entry.animations = animations;
         if needs_frame {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1659,7 +1659,7 @@ impl BindingState {
             entry.layout_transitions = None;
         }
         if started {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1733,7 +1733,7 @@ impl BindingState {
             start_emitted: false,
         }));
         self.surface.set_opacity(node, previous_current)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -1838,7 +1838,7 @@ impl BindingState {
         }
         self.surface.set_box_paint(node, current)?;
         if started {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1902,7 +1902,7 @@ impl BindingState {
             current_progress: 0.0,
             start_emitted: false,
         }));
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -1994,7 +1994,7 @@ impl BindingState {
             .current
             .clone();
         Self::apply_transform_update(node, &current, &mut self.surface)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 }

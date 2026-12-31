@@ -26,6 +26,7 @@ use super::handle::Element;
 use crate::element::ElementTag;
 use crate::module_object::{ViewMeasure, ViewStyles};
 use crate::value::WhiskerValue;
+use crate::window::{self, Window};
 use whisker_engine::whisker_layout::LayoutParticipation;
 use whisker_protocol::{Accessibility, LayoutGeometry};
 use whisker_style::SpecifiedStyle;
@@ -308,16 +309,7 @@ pub trait DynRenderer {
 }
 
 thread_local! {
-    static VIEW_OPERATIONS: RefCell<Vec<ViewOperation>> = const { RefCell::new(Vec::new()) };
     static ELEMENT_CALLBACKS: RefCell<FxHashMap<Element, Vec<crate::lifetime::Cancellation>>> = RefCell::new(FxHashMap::default());
-    /// The active renderer for this thread. `None` outside any mount.
-    ///
-    /// Wrapped in `RefCell<Option<Box<dyn>>>` rather than holding the
-    /// renderer directly so [`install_renderer`] can swap one out for
-    /// another atomically and tests can run with no renderer installed
-    /// (where dispatch functions silently no-op + warn).
-    static CURRENT_RENDERER: RefCell<Option<Box<dyn DynRenderer>>> = const { RefCell::new(None) };
-
     /// Whisker-side mirror of every parent → ordered-children
     /// relationship the runtime has emitted. Maintained by
     /// [`append_child`] / [`remove_child`].
@@ -354,10 +346,10 @@ thread_local! {
 }
 
 /// The element, the number of the operation, and its arguments.
-type ViewOperation = (Element, u32, WhiskerValue);
+pub(crate) type ViewOperation = (Element, u32, WhiskerValue);
 
 pub(crate) fn take_view_operations() -> Vec<ViewOperation> {
-    VIEW_OPERATIONS.take()
+    Window::current().operations.take()
 }
 
 pub(crate) struct ViewRuntimeState {
@@ -366,7 +358,6 @@ pub(crate) struct ViewRuntimeState {
     parents: FxHashMap<Element, Element>,
     phantoms: FxHashSet<Element>,
     next_phantom_id: u32,
-    view_operations: Vec<ViewOperation>,
 }
 
 impl ViewRuntimeState {
@@ -377,7 +368,6 @@ impl ViewRuntimeState {
             parents: FxHashMap::default(),
             phantoms: FxHashSet::default(),
             next_phantom_id: PHANTOM_BASE,
-            view_operations: Vec::new(),
         }
     }
 }
@@ -391,7 +381,6 @@ pub(crate) fn swap_runtime_state(state: &mut ViewRuntimeState) {
         let current = active.replace(state.next_phantom_id);
         state.next_phantom_id = current;
     });
-    VIEW_OPERATIONS.with_borrow_mut(|active| std::mem::swap(active, &mut state.view_operations));
 }
 
 /// Phantom IDs occupy the high half of `u32`; real IDs start at 0
@@ -399,22 +388,22 @@ pub(crate) fn swap_runtime_state(state: &mut ViewRuntimeState) {
 /// disjoint without coordination.
 pub const PHANTOM_BASE: u32 = 1 << 31;
 
-/// Install `r` as the current renderer for this thread, returning
+/// Install `r` as the renderer of the current window, returning
 /// whatever renderer was installed before (so the caller can restore
 /// it later if needed).
 ///
 /// Most production callers install exactly once and never restore.
 /// Tests use the returned previous value to reset between cases.
-pub fn install_renderer(r: Box<dyn DynRenderer>) -> Option<Box<dyn DynRenderer>> {
-    CURRENT_RENDERER.with_borrow_mut(|slot| slot.replace(r))
+pub fn install_renderer(r: Box<dyn DynRenderer>) -> Option<Rc<dyn DynRenderer>> {
+    Window::current().renderer.replace(Some(r.into()))
 }
 
 /// Restore `prev` (typically what [`install_renderer`] handed back) as
 /// the current renderer, dropping whatever is installed now. Passing
 /// `None` leaves the slot empty, after which dispatch calls warn (in
 /// debug) and no-op.
-pub fn uninstall_renderer(prev: Option<Box<dyn DynRenderer>>) {
-    CURRENT_RENDERER.with_borrow_mut(|slot| *slot = prev);
+pub fn uninstall_renderer(prev: Option<Rc<dyn DynRenderer>>) {
+    Window::current().renderer.replace(prev);
 }
 
 /// Run `f` with `r` temporarily installed as the current renderer.
@@ -423,16 +412,13 @@ pub fn uninstall_renderer(prev: Option<Box<dyn DynRenderer>>) {
 /// rendering.
 pub fn with_installed_renderer<R>(r: Box<dyn DynRenderer>, f: impl FnOnce() -> R) -> R {
     let prev = install_renderer(r);
-    struct Restore(Option<Option<Box<dyn DynRenderer>>>);
+    struct Restore(Option<Rc<dyn DynRenderer>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            let _current = CURRENT_RENDERER.with_borrow_mut(|slot| slot.take());
-            if let Some(previous) = self.0.take().flatten() {
-                let _ = install_renderer(previous);
-            }
+            uninstall_renderer(self.0.take());
         }
     }
-    let _restore = Restore(Some(prev));
+    let _restore = Restore(prev);
     f()
 }
 
@@ -440,30 +426,34 @@ pub fn with_installed_renderer<R>(r: Box<dyn DynRenderer>, f: impl FnOnce() -> R
 /// distinguishes "renderer panicked" from "no renderer in this
 /// scope" in tests.
 pub fn current_renderer_id() -> Option<&'static str> {
-    CURRENT_RENDERER.with_borrow(|slot| slot.as_ref().map(|_| "installed"))
+    Window::current()
+        .renderer
+        .borrow()
+        .as_ref()
+        .map(|_| "installed")
 }
 
-/// Run `f` against the installed renderer under a **shared** borrow of
-/// the [`CURRENT_RENDERER`] slot.
-///
-/// The borrow must stay shared: if `f` (e.g. a `remove_child` that
-/// synchronously tears down native views) causes a native callback to
-/// re-enter Whisker through [`dispatch_event`] → another
-/// `with_renderer`, `RefCell` grants the nested shared borrow instead
-/// of aborting with "already borrowed".
-///
-/// Slot *swapping* ([`install_renderer`] / [`uninstall_renderer`]) uses
-/// `with_borrow_mut`; those are never called during dispatch, so they
-/// can't conflict with an outstanding shared borrow.
+/// Runs `f` against the renderer of the current window. No borrow is held, because `f` can remove
+/// a native view whose callback re-enters Whisker.
 fn with_renderer<R>(f: impl FnOnce(&dyn DynRenderer) -> R, default: R) -> R {
-    CURRENT_RENDERER.with_borrow(|slot| match slot.as_ref() {
-        Some(r) => f(r.as_ref()),
+    let window = Window::current();
+    let renderer = window.renderer.borrow().clone();
+    match renderer {
+        Some(renderer) => {
+            window.before_change();
+            f(&*renderer)
+        }
         None => {
             #[cfg(debug_assertions)]
             eprintln!("whisker-view: renderer call outside any installed renderer; ignored");
             default
         }
-    })
+    }
+}
+
+/// [`with_renderer`] for what an `ElementRef` can do, which also works from another window.
+fn with_renderer_of<R>(handle: Element, f: impl FnOnce(&dyn DynRenderer) -> R, default: R) -> R {
+    window::of(handle).run(|| with_renderer(f, default))
 }
 
 // Free-function dispatch — what the `render!` macro and reactive
@@ -1057,7 +1047,8 @@ pub fn set_pointer_capture(handle: Element, pointer: i64) -> bool {
     if is_phantom(handle) {
         return false;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.set_pointer_capture(handle, pointer),
         false,
     )
@@ -1068,7 +1059,8 @@ pub fn release_pointer_capture(handle: Element, pointer: i64) {
     if is_phantom(handle) {
         return;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.release_pointer_capture(handle, pointer),
         (),
     );
@@ -1111,7 +1103,7 @@ pub(crate) fn request_list_layout() {
 
 #[doc(hidden)]
 pub fn enable_text_geometry(handle: Element) {
-    with_renderer(|renderer| renderer.enable_text_geometry(handle), ())
+    with_renderer_of(handle, |renderer| renderer.enable_text_geometry(handle), ())
 }
 
 #[doc(hidden)]
@@ -1119,7 +1111,8 @@ pub fn request_text_query(
     handle: Element,
     query: crate::text_query::TextQuery,
 ) -> crate::text_query::TextQueryFuture {
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.request_text_query(handle, query),
         crate::text_query::TextQueryFuture::failed(crate::text_query::TextQueryError::NotBound),
     )
@@ -1130,7 +1123,8 @@ pub fn set_text_selection(
     handle: Element,
     range: Option<whisker_protocol::TextRange>,
 ) -> Result<(), crate::text_query::TextQueryError> {
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.set_text_selection(handle, range),
         Err(crate::text_query::TextQueryError::NotBound),
     )
@@ -1147,7 +1141,8 @@ pub fn try_invoke_element_command(
     if is_phantom(handle) {
         return None;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.invoke_element_command(handle, command, parameters),
         None,
     )
@@ -1181,12 +1176,14 @@ pub fn set_view_content(handle: Element, content: WhiskerValue) {
 /// scene is being presented.
 #[doc(hidden)]
 pub fn run_view_member(handle: Element, member: u32, value: WhiskerValue) {
-    let is_first = VIEW_OPERATIONS.with_borrow_mut(|waiting| {
+    let window = window::of(handle);
+    let is_first = {
+        let mut waiting = window.operations.borrow_mut();
         waiting.push((handle, member, value));
         waiting.len() == 1
-    });
+    };
     if is_first {
-        crate::runtime_wake::wake_runtime();
+        window.wake();
     }
 }
 

@@ -36,7 +36,7 @@ use whisker::task::spawn_local;
 /// keyboard-dismiss tail. Matches RN's 100ms guard.
 const KEYBOARD_FLASH_GUARD: Duration = Duration::from_millis(100);
 
-whisker::runtime_local! {
+whisker::window_local! {
     static GENERATION: Cell<u64> = Cell::new(0);
     /// The field focused when the current back gesture began — restored
     /// on cancel, dropped on commit.
@@ -115,7 +115,6 @@ pub(crate) mod tests {
     use super::*;
     use whisker::focus::{Focusable, note_focused};
     use whisker::prelude::*;
-    use whisker::runtime::{RuntimeContext, RuntimeWakeHandle};
     use whisker::test::{Fakes, mount, set_host, settled};
     use whisker::{Owner, ViewContext};
 
@@ -224,8 +223,7 @@ pub(crate) mod tests {
     #[test]
     fn gesture_completion_ignores_a_disposed_input() {
         for commit in [false, true] {
-            let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-            runtime.enter(|| {
+            whisker::test::__in_window(|| {
                 let owner = Owner::new(None);
                 focused_field(owner);
                 on_page_change_start();
@@ -242,22 +240,5 @@ pub(crate) mod tests {
                 assert!(STARTED_AT.with(Cell::get).is_none());
             });
         }
-    }
-
-    #[test]
-    fn keyboard_gesture_state_is_isolated_between_runtimes() {
-        let first = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let second = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        first.enter(|| {
-            focused_field(Owner::new(None));
-            on_page_change_start();
-        });
-        second.enter(|| {
-            assert!(REMEMBERED.with(|r| r.borrow().is_none()));
-            focused_field(Owner::new(None));
-            on_page_change_start();
-            assert!(REMEMBERED.with(RefCell::take).is_some());
-        });
-        first.enter(|| assert!(REMEMBERED.with(|r| r.borrow().is_some())));
     }
 }

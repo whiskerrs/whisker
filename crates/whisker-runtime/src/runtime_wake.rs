@@ -115,6 +115,11 @@ pub fn wake_runtime() {
     }
 }
 
+/// Asks the Host of the current window for a frame.
+pub(crate) fn wake_window() {
+    crate::window::Window::current().wake();
+}
+
 /// (Test only) clear the registered callback.
 #[doc(hidden)]
 pub fn __reset_for_tests() {

@@ -108,18 +108,27 @@ struct Wake {
     changed: Condvar,
 }
 
+const ENVIRONMENT: StyleEnvironment = StyleEnvironment::new(390.0, 844.0, 1.0, 14.0);
+
+fn window(wake: RuntimeWakeHandle) -> RuntimeInstance {
+    let id = SurfaceId::new(1).expect("a nonzero id");
+    RuntimeInstance::new(SurfaceRuntime::new(id, ENVIRONMENT), wake)
+}
+
+/// Runs `f` in a new window, without frames.
+#[doc(hidden)]
+pub fn __in_window<R>(f: impl FnOnce() -> R) -> R {
+    window(RuntimeWakeHandle::new(|| {})).run(f)
+}
+
 #[doc(hidden)]
 pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
     let wake = Arc::new(Wake::default());
     let request = wake.clone();
-    let environment = StyleEnvironment::new(390.0, 844.0, 1.0, 14.0);
-    let mut runtime = RuntimeInstance::new(
-        SurfaceRuntime::new(SurfaceId::new(1).expect("a nonzero id"), environment),
-        RuntimeWakeHandle::new(move || {
-            *request.requested.lock().unwrap() = true;
-            request.changed.notify_one();
-        }),
-    );
+    let mut runtime = window(RuntimeWakeHandle::new(move || {
+        *request.requested.lock().unwrap() = true;
+        request.changed.notify_one();
+    }));
     let output = Rc::new(RefCell::new(None));
     let finished = output.clone();
     runtime
@@ -144,7 +153,7 @@ pub fn __run<T: 'static>(body: impl Future<Output = T> + 'static) -> T {
         if SCREEN.get().is_some_and(|screen| screen.is_used) {
             let drive = runtime.drive_frame(
                 start.elapsed().as_secs_f64() * 1000.0,
-                environment,
+                ENVIRONMENT,
                 1,
                 1,
                 &mut NoSizes,

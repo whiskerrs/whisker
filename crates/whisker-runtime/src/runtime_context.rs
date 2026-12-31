@@ -3,24 +3,20 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use crate::anim_hook::AnimationState;
 use crate::dispatch::RuntimeDispatcher;
 use crate::reactive::runtime::ReactiveRuntime;
-use crate::runtime_local::RuntimeLocalState;
 use crate::runtime_wake::RuntimeWakeHandle;
 use crate::task::TaskState;
 use crate::view::renderer::ViewRuntimeState;
-use crate::{anim_hook, dispatch, reactive, runtime_wake, task, view};
+use crate::{dispatch, reactive, runtime_wake, task, view, window};
 
 struct ContextState {
     reactive: ReactiveRuntime,
     view: ViewRuntimeState,
     tasks: TaskState,
-    animation: AnimationState,
     pending_mounts: reactive::component::PendingMounts,
     wake: Option<RuntimeWakeHandle>,
     dispatcher: Option<RuntimeDispatcher>,
-    runtime_local: RuntimeLocalState,
 }
 
 impl ContextState {
@@ -30,11 +26,9 @@ impl ContextState {
             reactive: ReactiveRuntime::new(),
             view: ViewRuntimeState::new(),
             tasks: TaskState::new(),
-            animation: AnimationState::new(),
             pending_mounts: Vec::new(),
             wake: Some(wake),
             dispatcher: Some(dispatcher),
-            runtime_local: RuntimeLocalState::new(),
         }
     }
 
@@ -43,14 +37,12 @@ impl ContextState {
         view::renderer::swap_runtime_state(&mut self.view);
         reactive::component::swap_pending_mounts(&mut self.pending_mounts);
         task::swap_state(&mut self.tasks);
-        anim_hook::swap_state(&mut self.animation);
         runtime_wake::swap_active_wake(&mut self.wake);
         dispatch::swap_active(&mut self.dispatcher);
-        crate::runtime_local::swap_state(&mut self.runtime_local);
     }
 }
 
-/// Isolated single-threaded state for one mounted Whisker runtime.
+/// Isolated single-threaded state for one Whisker runtime, which its windows share.
 ///
 /// A context owns reactive nodes, view bookkeeping, local async tasks,
 /// animation state, and typed subsystem-local state while the Host is not
@@ -126,6 +118,7 @@ impl ContextInner {
         struct Restore<'a>(&'a ContextInner, Option<Weak<ContextInner>>);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
+                window::finish_changes();
                 ACTIVE_CONTEXT.with_borrow_mut(|active| *active = self.1.take());
                 self.0.state.borrow_mut().swap_active();
                 self.0.entered.set(false);
@@ -165,6 +158,10 @@ impl RuntimeContext {
         self.inner.entered.get()
     }
 
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.inner.closed.get()
+    }
+
     /// Runs `work` once the context that is entered now has been left.
     pub(crate) fn after_leaving(&self, work: impl FnOnce() + 'static) {
         debug_assert!(self.is_entered());
@@ -188,33 +185,11 @@ impl RuntimeContext {
             if let Some(dispatcher) = crate::runtime_dispatcher() {
                 dispatcher.close();
             }
-            let owners = crate::reactive::with_runtime(|rt| {
-                rt.owners
-                    .iter()
-                    .filter_map(|(owner, scope)| {
-                        let root = scope.parent.is_none() && scope.keeper.is_none();
-                        (root && Some(owner) != rt.service_owner).then_some(owner)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for owner in owners {
-                owner.dispose();
-            }
-            task::clear();
-            crate::runtime_local::dispose_caches();
-            if let Some(owner) = crate::reactive::with_runtime(|rt| rt.service_owner) {
-                owner.dispose();
-            }
-            crate::runtime_local::clear();
-            let mut animation = AnimationState::new();
-            anim_hook::swap_state(&mut animation);
-            drop(animation);
+            window::shut_down();
         });
         self.inner.closed.set(true);
         let mut state = self.inner.state.borrow_mut();
         state.view = ViewRuntimeState::new();
-        state.animation = AnimationState::new();
-        state.runtime_local = RuntimeLocalState::new();
         state.reactive = ReactiveRuntime::new();
         state.pending_mounts = Vec::new();
     }

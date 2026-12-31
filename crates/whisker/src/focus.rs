@@ -60,25 +60,24 @@ impl Focused {
     }
 }
 
-#[derive(Default)]
-struct FocusState {
+whisker_runtime::window_local! {
     /// Paired with the element that took focus, because a ref can be rebound
     /// to a replacement element that never had it.
-    focused: RefCell<Option<(Focused, Element)>>,
-}
-
-fn state() -> Rc<RefCell<FocusState>> {
-    whisker_runtime::runtime_local::state::<FocusState>()
+    static FOCUSED_FIELD: RefCell<Option<(Focused, Element)>> = RefCell::default();
 }
 
 /// Records that the field `reference` points at has the focus. It does nothing while the
 /// reference points at no element.
+///
+/// # Panics
+///
+/// Outside a window.
 pub fn note_focused<T: Focusable + Named>(reference: ElementRef<T>) {
     let target = Rc::new(reference.__value());
     let reference: ElementRef = reference.into();
     if let Some(element) = reference.element() {
         let focused = Focused { reference, target };
-        state().borrow().focused.replace(Some((focused, element)));
+        FOCUSED_FIELD.with(|current| current.replace(Some((focused, element))));
     }
 }
 
@@ -86,26 +85,29 @@ pub fn note_focused<T: Focusable + Named>(reference: ElementRef<T>) {
 /// field already has it.
 pub fn note_blurred(reference: impl Into<ElementRef>) {
     let reference = reference.into();
-    state()
-        .borrow()
-        .focused
-        .borrow_mut()
-        .take_if(|(focused, _)| focused.reference == reference);
+    FOCUSED_FIELD.with_existing(|current| {
+        current
+            .borrow_mut()
+            .take_if(|(focused, _)| focused.reference == reference)
+    });
 }
 
-/// The field that has the focus.
+/// The field that has the focus in the window that the caller belongs to.
+///
+/// # Panics
+///
+/// Outside a window, for example in a value of `runtime_local!`.
 pub fn focused() -> Option<Focused> {
-    let state = state();
-    let state = state.borrow();
-    let mut focused = state.focused.borrow_mut();
-    focused.take_if(|(focused, element)| focused.reference.element() != Some(*element));
-    focused.as_ref().map(|(focused, _)| focused.clone())
+    FOCUSED_FIELD.with(|current| {
+        let mut current = current.borrow_mut();
+        current.take_if(|(focused, element)| focused.reference.element() != Some(*element));
+        current.as_ref().map(|(focused, _)| focused.clone())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
     #[derive(Clone, Copy)]
     struct Field;
@@ -132,28 +134,12 @@ mod tests {
     }
 
     fn is_empty() -> bool {
-        state().borrow().focused.borrow().is_none()
-    }
-
-    #[test]
-    fn focused_element_is_isolated_between_runtime_contexts() {
-        let first = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let second = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let first_ref = first.enter(bound_ref);
-        let second_ref = second.enter(bound_ref);
-
-        first.enter(|| note_focused(first_ref));
-        second.enter(|| note_focused(second_ref));
-        first.enter(|| note_blurred(first_ref));
-
-        assert_eq!(first.enter(focused_element), None);
-        assert_eq!(second.enter(focused_element), Some(second_ref.into()));
+        FOCUSED_FIELD.with(|current| current.borrow().is_none())
     }
 
     #[test]
     fn unmounting_old_input_preserves_new_focus() {
-        let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        runtime.enter(|| {
+        crate::test::__in_window(|| {
             let owner = whisker_runtime::reactive::Owner::new(None);
             owner.with(|| {
                 let old = bound_ref();
@@ -174,8 +160,7 @@ mod tests {
 
     #[test]
     fn disposed_input_is_removed_even_without_an_unmount_notification() {
-        let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        runtime.enter(|| {
+        crate::test::__in_window(|| {
             let owner = whisker_runtime::reactive::Owner::new(None);
             let input = owner.with(bound_ref);
             note_focused(input);
