@@ -1,6 +1,6 @@
 //! The GTK application, and what the app asks of it outside every window.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use whisker::runtime::app_host::{self, AppHost, Application, WindowOptions};
 use whisker_driver::shared_runtime::{end_shared_runtime, shared_runtime};
 use whisker_driver::{ffi_app, host_loop};
 
-use crate::window::{LinuxWindow, close_all_windows, window_of};
+use crate::window::{LinuxWindow, close_all_windows, frontmost_window, push_view_frame, window_of};
 use crate::{LinuxAppConfig, LinuxError};
 
 /// What every window of the app has in common.
@@ -23,11 +23,15 @@ pub(crate) struct AppParts {
     pub(crate) application_hash: fn() -> u64,
 }
 
-pub(crate) fn run_application(
+/// Runs the app, or tells the process that runs it already about this launch when `app_id` is given.
+pub(crate) fn run(
     config: LinuxAppConfig,
+    app_id: Option<&str>,
     application: Application,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
+    whisker::__module::use_rust_hosts();
+    whisker::__module::set_view_frames(push_view_frame);
     gtk::init().map_err(|error| LinuxError(format!("initialize GTK: {error}")))?;
     host_loop::use_event_loop(|| {
         Box::new(|| {
@@ -38,19 +42,42 @@ pub(crate) fn run_application(
         })
     });
     let app = gtk::Application::builder()
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    if let Some(app_id) = app_id {
+        // An installed copy of the app does not take the place of one under development.
+        let suffix = if cfg!(feature = "hot-reload") {
+            ".dev"
+        } else {
+            ""
+        };
+        let app_id = format!("{app_id}{suffix}");
+        if gio::Application::id_is_valid(&app_id) {
+            app.set_application_id(Some(&app_id));
+        } else {
+            eprintln!("whisker: Linux does not accept the ID {app_id}, so the app can run twice");
+        }
+    }
+    app.connect_command_line(|app, _| {
+        app.activate();
+        glib::ExitCode::SUCCESS
+    });
     let failure = Rc::new(RefCell::new(None));
     {
         let failure = Rc::clone(&failure);
+        let started = Cell::new(false);
         app.connect_activate(move |app| {
+            if started.replace(true) {
+                return reopen();
+            }
             if let Err(error) = activate(app, &config, application, application_hash) {
                 *failure.borrow_mut() = Some(error);
                 app.quit();
             }
         });
     }
-    app.run_with_args::<&str>(&[]);
+    let arguments = std::env::args_os().map(|argument| argument.to_string_lossy().into_owned());
+    app.run_with_args(&arguments.collect::<Vec<_>>());
     close_all_windows();
     end_shared_runtime();
     match failure.borrow_mut().take() {
@@ -83,6 +110,16 @@ fn activate(
     // GTK ends an application without a window otherwise. `app::exit()` ends this one.
     std::mem::forget(app.hold());
     Ok(())
+}
+
+fn reopen() {
+    if ffi_app::reopen() {
+        return;
+    }
+    let window = frontmost_window().filter(|window| window.window.is_visible());
+    if let Some(window) = window {
+        later(move || window.window.present());
+    }
 }
 
 /// Runs `work` in a new turn of the event loop.

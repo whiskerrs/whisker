@@ -786,7 +786,7 @@ unsafe extern "C" {
     /// Ends the runtime, on the UI thread after every view was destroyed. Only on Windows.
     pub fn whisker_app_end();
     /// Tells the app that the user started it again. Returns `false` when it does not handle that.
-    /// Runs on the UI thread. Only on macOS.
+    /// Runs on the UI thread. Only on macOS and Windows.
     pub fn whisker_app_reopen() -> bool;
     /// Must run before the first `whisker_view_create`. Later calls do nothing.
     pub fn whisker_module_set_resolver(resolve: ResolveModuleCallback);

@@ -8,8 +8,8 @@
 > lists for Android, iOS, and macOS, except for `registerForResult`. On the
 > other Hosts they do not have it yet. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar, and on
-> Android, with `onActivityPreCreated`. `window::open` and an `app()` that returns
-> nothing work on macOS, Linux, and Windows, and `app::on_reopen` on macOS.
+> Android, with `onActivityPreCreated`. `window::open`, an `app()` that returns
+> nothing, and `app::on_reopen` work on macOS, Linux, and Windows.
 > Which kind of API a module should offer is described in
 > [`module-api-design.md`](module-api-design.md). The implementation plan,
 > the evidence behind this design, and the open questions are tracked in
@@ -1459,7 +1459,9 @@ sends.
 
 Opening a URL on these platforms normally starts another process. **By default an
 app therefore runs once:** a second process passes its arguments to the first and
-exits. The launch arrives at `app::on_reopen`. How a module reads the arguments is
+exits. The launch arrives at `app::on_reopen`. Linux tells apps apart by their
+bundle ID, and Windows by the path of the executable. An app that `whisker run`
+started runs beside an installed one. How a module reads the arguments is
 not decided yet. A plugin registers the URL scheme with the platform.
 
 ### Receiving events

@@ -80,17 +80,17 @@ pub fn run_with_application_hash(
     application: fn() -> Element,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
-    __run(config, Application::Window(application), application_hash)
+    let application = Application::Window(application);
+    app::run(config, None, application, application_hash)
 }
 
-/// The entry point of generated apps, for both forms of `app()`.
+/// The entry point of generated apps, for both forms of `app()`. An app runs once for each `app_id`.
 #[doc(hidden)]
 pub fn __run(
     config: LinuxAppConfig,
+    app_id: &str,
     application: Application,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
-    whisker::__module::use_rust_hosts();
-    whisker::__module::set_view_frames(window::push_view_frame);
-    app::run_application(config, application, application_hash)
+    app::run(config, Some(app_id), application, application_hash)
 }

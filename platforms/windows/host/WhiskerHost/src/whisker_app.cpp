@@ -3,6 +3,8 @@
 #undef GetCurrentTime
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -17,6 +19,7 @@
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
 #include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.Windows.AppLifecycle.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Xaml.Interop.h>
 
@@ -32,11 +35,18 @@ using namespace winrt;
 using namespace winrt::Microsoft::UI::Xaml;
 using winrt::Microsoft::UI::Windowing::OverlappedPresenter;
 using winrt::Microsoft::UI::Windowing::OverlappedPresenterState;
+using winrt::Microsoft::Windows::AppLifecycle::AppInstance;
+using winrt::Windows::Foundation::AsyncStatus;
 
 struct App;
 
 // Rust calls the Host without data, and a process has one application.
 App* running = nullptr;
+
+// How often other processes started the app since it last heard of that.
+std::atomic<int> launches = 0;
+
+void HandleLaunches();
 
 HWND WindowHandle(Window const& window) {
   HWND handle = nullptr;
@@ -57,6 +67,37 @@ template <typename Work>
 void Later(Work work) {
   winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().TryEnqueue(
       std::move(work));
+}
+
+// Returns whether this process is to run the app. Otherwise the one that runs it already knows about
+// this launch.
+bool RunsApp() try {
+  auto own = AppInstance::GetCurrent();
+  // A launch that nobody listens for is lost, so this comes before others can find the process.
+  own.Activated([](auto&&, auto&&) {
+    ++launches;
+    whisker_windows_post(HandleLaunches);
+  });
+  auto deadline = GetTickCount64() + 5000;
+  while (GetTickCount64() < deadline) {
+    auto runs = AppInstance::FindOrRegisterForKey(L"main");
+    if (runs && runs.IsCurrent()) return true;
+    if (runs) {
+      handle process(OpenProcess(SYNCHRONIZE, FALSE, runs.ProcessId()));
+      auto told = runs.RedirectActivationToAsync(own.GetActivatedEventArgs());
+      // It never completes when the other process ends first.
+      while (told.wait_for(std::chrono::milliseconds(50)) == AsyncStatus::Started) {
+        bool gives_up = process ? WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0
+                                : GetTickCount64() >= deadline;
+        if (gives_up) break;
+      }
+      if (told.Status() == AsyncStatus::Completed) return false;
+    }
+    Sleep(20);
+  }
+  return true;
+} catch (hresult_error const&) {
+  return true;
 }
 
 struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
@@ -85,6 +126,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     // Rust has to end while XAML still runs, which the default does not allow.
     DispatcherShutdownMode(winrt::Microsoft::UI::Xaml::DispatcherShutdownMode::OnExplicitShutdown);
     ends_with_last_window_ = whisker_app_start();
+    whisker_windows_post(HandleLaunches);
     if (!ends_with_last_window_) return;
     auto window = Open(title_).window;
     window.Activate();
@@ -98,6 +140,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
   }
   Markup::IXamlType GetXamlType(hstring const& name) { return provider_.GetXamlType(name); }
   com_array<Markup::XmlnsDefinition> GetXmlnsDefinitions() { return provider_.GetXmlnsDefinitions(); }
+
+  void Reopen() {
+    if (exiting_ || whisker_app_reopen() || windows_.empty()) return;
+    auto active = Find(active_);
+    Focus(active ? active->window : windows_.back().window);
+  }
 
  private:
   struct Opened {
@@ -113,6 +161,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     window.Content(root);
     window.Closed([weak = get_weak()](auto const& window, auto&&) {
       if (auto self = weak.get()) self->Forget(window.template as<Window>());
+    });
+    window.Activated([weak = get_weak()](auto const& window, auto const& change) {
+      auto self = weak.get();
+      if (self && change.WindowActivationState() != WindowActivationState::Deactivated) {
+        self->active_ = window.template as<Window>();
+      }
     });
     window.VisibilityChanged([weak = get_weak()](auto const& window, auto const& change) {
       auto self = weak.get();
@@ -181,6 +235,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     if (!opened) return;
     auto view = std::move(opened->view);
     windows_.erase(windows_.begin() + (opened - windows_.data()));
+    if (active_ == window) active_ = nullptr;
     if (!ends_with_last_window_ || !windows_.empty()) return;
     Later([weak = get_weak()] {
       auto self = weak.get();
@@ -196,6 +251,11 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     }
     if (exiting_) return;
     exiting_ = true;
+    try {
+      // From here on, a launch starts the app anew.
+      AppInstance::GetCurrent().UnregisterKey();
+    } catch (hresult_error const&) {
+    }
     whisker_app_end();
     Exit();
   }
@@ -204,9 +264,16 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
   winrt::Windows::UI::Color background_;
   XamlTypeInfo::XamlControlsXamlMetaDataProvider provider_;
   std::vector<Opened> windows_;
+  // The one that the user used last.
+  Window active_{nullptr};
   bool ends_with_last_window_ = false;
   bool exiting_ = false;
 };
+
+void HandleLaunches() {
+  if (!running) return;
+  for (int count = launches.exchange(0); count > 0; --count) running->Reopen();
+}
 
 }  // namespace
 
@@ -220,6 +287,7 @@ extern "C" int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options) 
                                        WINDOWSAPPSDK_RELEASE_VERSION_TAG_W, minimum,
                                        MddBootstrapInitializeOptions_OnNoMatch_ShowUI);
   if (FAILED(hr)) return hr;
+  if (!RunsApp()) return S_OK;
   std::wstring title = Widen(options->title, options->title_len);
   winrt::Windows::UI::Color background{255, options->background_rgb[0], options->background_rgb[1],
                                        options->background_rgb[2]};

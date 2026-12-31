@@ -81,7 +81,7 @@ fn several_windows() {
 fn an_app_opens_and_closes_windows_until_it_exits() {
     gtk::test_synced(|| {
         let config = LinuxAppConfig::new("windows");
-        crate::__run(config, Application::Startup(several_windows), || 0).unwrap();
+        run(config, None, Application::Startup(several_windows), || 0).unwrap();
         assert_eq!(
             LOG.take(),
             [
@@ -162,9 +162,60 @@ fn windows_wait_for_the_dialog_that_rust_shows() {
 
     gtk::test_synced(|| {
         let config = LinuxAppConfig::new("dialog");
-        crate::__run(config, Application::Startup(dialog), || 0).unwrap();
+        run(config, None, Application::Startup(dialog), || 0).unwrap();
         let log = LOG.take();
         assert_eq!(log[..2], ["open first", "dialog closes"]);
         assert_eq!(log.len(), 5, "{log:?}");
+    });
+}
+
+/// Starts this test in another process, as a second launch of the app.
+fn launch_again(test: &str) -> std::process::Child {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test])
+        .env("WHISKER_TEST_LAUNCH", "2");
+    command.spawn().unwrap()
+}
+
+#[test]
+fn a_second_launch_reaches_the_app_that_runs() {
+    fn app() {
+        if std::env::var_os("WHISKER_TEST_LAUNCH").is_some() {
+            eprintln!("the second launch did not find the first, which takes a D-Bus session");
+            std::process::exit(1);
+        }
+        log("start");
+        app::on_reopen(|| log("reopen"));
+        whisker::task::spawn_local(async {
+            let mut second =
+                launch_again("app::window_tests::a_second_launch_reaches_the_app_that_runs");
+            let status = loop {
+                match second.try_wait().unwrap() {
+                    Some(status) => break status,
+                    None => whisker::time::sleep(Duration::from_millis(10)).await,
+                }
+            };
+            if status.success() {
+                logged("reopen").await;
+            }
+            app::exit();
+        });
+    }
+
+    gtk::test_synced(|| {
+        let config = LinuxAppConfig::new("once");
+        run(
+            config,
+            Some("rs.whisker.once"),
+            Application::Startup(app),
+            || 0,
+        )
+        .unwrap();
+        let expected: &[&str] = match std::env::var_os("WHISKER_TEST_LAUNCH") {
+            Some(_) => &[],
+            None => &["start", "reopen"],
+        };
+        assert_eq!(LOG.take(), expected);
     });
 }
