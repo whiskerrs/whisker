@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::SurfaceRuntime;
 use crate::anim_hook::AnimationState;
@@ -16,7 +17,8 @@ use crate::view::renderer::{DynRenderer, ViewOperation};
 
 /// One window, or the place outside every window, where the contents of `runtime_local!` live.
 pub(crate) struct Window {
-    is_outside: bool,
+    /// 0 outside every window.
+    pub(crate) id: u64,
     closed: Cell<bool>,
     surface: Option<SurfaceRuntime>,
     wake: Option<RuntimeWakeHandle>,
@@ -35,7 +37,7 @@ pub(crate) struct Window {
 impl Window {
     pub(crate) fn outside() -> Rc<Self> {
         Rc::new(Self {
-            is_outside: true,
+            id: 0,
             closed: Cell::new(false),
             surface: None,
             wake: None,
@@ -49,9 +51,9 @@ impl Window {
         })
     }
 
-    pub(crate) fn open(surface: SurfaceRuntime, wake: RuntimeWakeHandle) -> Rc<Self> {
+    pub(crate) fn open(id: u64, surface: SurfaceRuntime, wake: RuntimeWakeHandle) -> Rc<Self> {
         Rc::new(Self {
-            is_outside: false,
+            id,
             wake: Some(wake),
             renderer: RefCell::new(Some(surface.renderer().into())),
             surface: Some(surface),
@@ -65,7 +67,7 @@ impl Window {
     }
 
     pub(crate) fn is_outside(&self) -> bool {
-        self.is_outside
+        self.id == 0
     }
 
     /// Runs `f` as code of this window.
@@ -155,6 +157,24 @@ impl Drop for Entered {
 #[doc(hidden)]
 pub fn window_host() -> *mut c_void {
     Window::current().host.get()
+}
+
+/// A number for one more window. Above 0, and never given out twice in a process.
+pub(crate) fn next_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+pub(crate) fn is_open(id: u64) -> bool {
+    with_runtime(|rt| rt.windows.iter().any(|window| window.id == id))
+}
+
+/// What the Host knows an open window by, or null.
+pub(crate) fn host_of(id: u64) -> *mut c_void {
+    with_runtime(|rt| {
+        let window = rt.windows.iter().find(|window| window.id == id);
+        window.map_or(std::ptr::null_mut(), |window| window.host.get())
+    })
 }
 
 /// Runs `f` as code outside every window.
@@ -287,6 +307,6 @@ pub(crate) fn next_element_id(last: Option<u32>) -> Option<u32> {
 pub(crate) fn of(element: Element) -> Rc<Window> {
     ELEMENT_BLOCKS
         .with_borrow(|blocks| blocks.get(&(element.id() / BLOCK))?.upgrade())
-        .filter(|window| !window.is_outside)
+        .filter(|window| !window.is_outside())
         .unwrap_or_else(Window::current)
 }

@@ -13,30 +13,19 @@ enum WhiskerApplication {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var window: NSWindow?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         WhiskerModuleBehaviors.registerAll()
         NSApp.mainMenu = mainMenu()
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "{{app_title_swift}}"
-        window.backgroundColor = NSColor(named: "WhiskerBackground") ?? .windowBackgroundColor
-        window.contentView = WhiskerView(frame: window.contentLayoutRect)
-        window.center()
-        window.setFrameAutosaveName("WhiskerMainWindow")
-        window.initialFirstResponder = window.contentView
-        window.makeKeyAndOrderFront(nil)
-        self.window = window
+        WhiskerWindows.start(title: "{{app_title_swift}}")
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        WhiskerWindows.endsWithLastWindow
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        WhiskerWindows.reopen()
     }
 
     private func mainMenu() -> NSMenu {

@@ -111,16 +111,23 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didChangeOcclusionStateNotification,
-            object: nil
-        )
+        let notifications = [
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+        ]
+        for name in notifications {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
         if let window {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(windowOcclusionChanged),
                 name: NSWindow.didChangeOcclusionStateNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowBecameKey),
+                name: NSWindow.didBecomeKeyNotification,
                 object: window
             )
             isWindowVisible = window.occlusionState.contains(.visible) || !window.isVisible
@@ -185,8 +192,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         )
         if runtimeHandle != nil {
             runtimePaused = false
-            driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
-            requestFrame()
+            drawNow()
         } else {
             Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
@@ -352,7 +358,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         return result
     }
 
-    private func unmount() {
+    func unmount() {
         let handle = runtimeHandle
         let ownedRuntime = handle != nil || hostToken != nil
         runtimeHandle = nil
@@ -379,6 +385,12 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             displayLink = link
         }
         displayLink?.isPaused = false
+    }
+
+    /// Draws a frame before the window is on screen.
+    func drawNow() {
+        driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
+        requestFrame()
     }
 
     @objc private func driveFrame(_ link: CADisplayLink) {
@@ -419,6 +431,9 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             Float(logicalBounds.width), Float(logicalBounds.height), Float(backingScale)
         )
     }
+
+    /// Makes this the frontmost window for the modules that belong to none.
+    @objc private func windowBecameKey() { WhiskerInsetsDispatcher.attach(self) }
 
     /// A covered or minimized window stops rendering; losing key focus does not.
     @objc private func windowOcclusionChanged() {

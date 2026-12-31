@@ -27,7 +27,8 @@ public enum WhiskerInsetsDispatcher {
     private static var views: [AttachedView] = []
     private static var listeners: [Registration] = []
 
-    /// The `WhiskerView` that was attached to a window last.
+    /// The `WhiskerView` that was attached to a window last. On macOS that of the key window, or of
+    /// the last one that was.
     static var current: WhiskerPlatformView? {
         lock.lock()
         defer { lock.unlock() }

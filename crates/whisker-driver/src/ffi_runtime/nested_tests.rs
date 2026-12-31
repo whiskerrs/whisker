@@ -386,7 +386,7 @@ fn open() -> *mut c_void {
             invoke,
             observe,
             HOST.get() as *mut c_void,
-            application,
+            Application::Window(application),
             || 0,
         )
     }

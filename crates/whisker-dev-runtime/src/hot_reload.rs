@@ -30,6 +30,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -93,7 +94,7 @@ pub struct NativeHotReloadRegistration {
 /// component reflection, and root fallback therefore have one implementation.
 pub struct NativeHotReload {
     registration: NativeHotReloadRegistration,
-    application: fn() -> Element,
+    content: Rc<dyn Fn() -> Element>,
     application_hash: fn() -> u64,
     mounted_hash: u64,
     seen_generation: u64,
@@ -115,14 +116,14 @@ impl NativeHotReload {
     /// Registers a mounted runtime with the process coordinator.
     pub fn new(
         wake: RuntimeWakeHandle,
-        application: fn() -> Element,
+        content: Rc<dyn Fn() -> Element>,
         application_hash: fn() -> u64,
     ) -> Self {
         let registration = register_native_runtime(wake);
         Self {
             seen_generation: registration.seen_generation(),
             registration,
-            application,
+            content,
             application_hash,
             mounted_hash: application_hash(),
         }
@@ -151,8 +152,9 @@ impl NativeHotReload {
             remount_root = REFLECTED.get().needs_root > self.seen_generation;
         }
         if remount_root {
+            let content = Rc::clone(&self.content);
             runtime
-                .remount_root(self.application)
+                .remount_root(move || content())
                 .map_err(|error| error.to_string())?;
         }
         self.mounted_hash = current_hash;
@@ -1046,7 +1048,7 @@ mod tests {
             runtime.mount(application).unwrap();
             let hot_reload = NativeHotReload {
                 registration: NativeHotReloadRegistration { id },
-                application,
+                content: Rc::new(application),
                 application_hash: || 0,
                 mounted_hash: 0,
                 seen_generation: 0,

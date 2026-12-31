@@ -8,7 +8,5 @@ export class SystemBack extends SystemBackSpec {
     return undefined;
   }
 
-  exitApp() {}
-
   close() {}
 }

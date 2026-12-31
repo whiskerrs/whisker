@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 38
+#define WHISKER_MOBILE_ABI_MINOR 39
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -624,6 +624,36 @@ typedef struct WhiskerMobileResourceEvent {
 } WhiskerMobileResourceEvent;
 
 /**
+ * How a window that Rust opens looks.
+ */
+typedef struct WhiskerMobileWindowOptions {
+  struct WhiskerStringRef title;
+  /**
+   * The size of the content in logical pixels, or 0 for the default.
+   */
+  float width;
+  float height;
+} WhiskerMobileWindowOptions;
+
+/**
+ * What the app can ask for outside every element. All run on the UI thread. A `window` is the
+ * `module_data` of a view. A null function is one that the platform does not have.
+ */
+typedef struct WhiskerMobileAppHost {
+  /**
+   * Creates a window and its view before it returns, while Rust is running. Returns `false`
+   * when it could not. `options` is borrowed.
+   */
+  bool (*open_window)(const struct WhiskerMobileWindowOptions *options);
+  void (*focus_window)(void *window);
+  void (*close_window)(void *window);
+  /**
+   * `window` is where the app asked for it, or null.
+   */
+  void (*exit)(void *window);
+} WhiskerMobileAppHost;
+
+/**
  * One argument of a call into generated module glue. `text` is UTF-8.
  */
 typedef struct WhiskerMobileModuleArgument {
@@ -959,6 +989,24 @@ extern bool whisker_view_dispatch_module_event(void *handle,
 
 extern bool whisker_view_dispatch_resource_event(void *handle,
                                                  const struct WhiskerMobileResourceEvent *event);
+
+/**
+ * Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS or
+ * Windows.
+ */
+extern void whisker_app_set_host(const struct WhiskerMobileAppHost *host);
+
+/**
+ * Starts the app on the UI thread, once. Returns whether the Host has to open the first window
+ * and end the app with the last one. Only on macOS.
+ */
+extern bool whisker_app_start(void);
+
+/**
+ * Tells the app that the user started it again. Returns `false` when it does not handle that.
+ * Runs on the UI thread. Only on macOS.
+ */
+extern bool whisker_app_reopen(void);
 
 /**
  * Must run before the first `whisker_view_create`. Later calls do nothing.

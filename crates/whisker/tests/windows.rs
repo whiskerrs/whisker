@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
+use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,9 +13,10 @@ use whisker::prelude::*;
 use whisker::runtime::reactive::remount_components_for;
 use whisker::runtime::view::{Element, run_view_member};
 use whisker::test::set_host;
+use whisker::window::{self, Window, WindowOptions};
 use whisker::{
-    Handlers, ModuleContext, ModuleError, Owner, RuntimeInstance, SurfaceRuntime, back, focus,
-    viewport,
+    Handlers, ModuleContext, ModuleError, Owner, RuntimeInstance, RuntimeLifecycle, SurfaceRuntime,
+    app, back, focus, runtime_local, viewport,
 };
 use whisker_engine::whisker_protocol::{
     MeasuredSize, MeasurementMetrics, MeasurementPayload, MeasurementRequest, MeasurementResponse,
@@ -22,11 +24,12 @@ use whisker_engine::whisker_protocol::{
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{LayoutOptions, MeasurementProvider, RecordingRenderer};
+use whisker_runtime::app_host::{AppHost, Application, reopen, set_app_host, start_app};
 use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
 
 /// The Host of one window. It keeps the texts that it was asked to measure.
 struct Host {
-    runtime: Option<RuntimeInstance>,
+    runtime: Option<Rc<RuntimeInstance>>,
     renderer: RecordingRenderer,
     texts: Texts,
     wakes: Arc<AtomicUsize>,
@@ -66,6 +69,13 @@ impl Host {
         width: f32,
         view: impl FnOnce() -> Element + 'static,
     ) -> Self {
+        let mut host = Self::create(app, width);
+        host.runtime().mount(view).unwrap();
+        host.frame();
+        host
+    }
+
+    fn create(app: &Rc<RuntimeContext>, width: f32) -> Self {
         let id = SurfaceId::new(1).unwrap();
         let wakes = Arc::new(AtomicUsize::new(0));
         let count = wakes.clone();
@@ -77,17 +87,14 @@ impl Host {
                 count.fetch_add(1, Ordering::Relaxed);
             }),
         );
-        runtime.mount(view).unwrap();
-        let mut host = Self {
-            runtime: Some(runtime),
+        Self {
+            runtime: Some(Rc::new(runtime)),
             renderer: RecordingRenderer::new(id),
             texts: Texts(Vec::new()),
             wakes,
             width,
             time: 0.0,
-        };
-        host.frame();
-        host
+        }
     }
 
     fn runtime(&self) -> &RuntimeInstance {
@@ -383,32 +390,6 @@ fn back_and_focus_are_for_each_window() {
 }
 
 #[test]
-fn leaving_the_app_starts_from_the_current_window() {
-    let app = app();
-    let (seen, push) = log();
-    let mut hosts = [("a", 1), ("b", 2)].map(|(name, host)| {
-        let push = push.clone();
-        let owner = Rc::new(Cell::new(None));
-        let root = owner.clone();
-        let opened = Host::open(&app, 100.0, move || {
-            root.set(Owner::current());
-            empty()
-        });
-        opened
-            .runtime()
-            .set_host(std::ptr::without_provenance_mut(host));
-        let leave = || back::set_exit_impl(move || push(name));
-        opened.run(|| owner.take().unwrap().with(leave));
-        opened
-    });
-    hosts[0].run(back::exit_app);
-    app.enter(back::exit_app);
-    hosts[1].close();
-    app.enter(back::exit_app);
-    assert_eq!(seen.take(), ["a", "b", "a"]);
-}
-
-#[test]
 fn an_error_is_shown_in_the_window_it_happened_in() {
     let app = app();
     let mut a = Host::open(&app, 100.0, empty);
@@ -600,15 +581,204 @@ fn back_and_focus_cannot_be_used_outside_a_window() {
     }
 }
 
+/// The platform of an app that opens its windows itself.
+struct Platform {
+    app: Rc<RuntimeContext>,
+    windows: RefCell<Vec<Host>>,
+    asked: RefCell<Vec<String>>,
+    refuses: Cell<bool>,
+    forgets: Cell<bool>,
+}
+
+impl AppHost for Platform {
+    fn open_window(&self, options: &WindowOptions) -> Result<(), ModuleError> {
+        if self.refuses.get() {
+            return Err(ModuleError::Host {
+                message: "no display".into(),
+            });
+        }
+        if self.forgets.get() {
+            return Ok(());
+        }
+        let window = Host::create(&self.app, options.__size().map_or(100.0, |size| size.0));
+        let mut windows = self.windows.borrow_mut();
+        let number = windows.len() + 1;
+        let runtime = window.runtime();
+        runtime.set_host(std::ptr::without_provenance_mut(number));
+        let content = runtime.content(Application::Startup(|| {})).unwrap();
+        windows.push(window);
+        self.ask(&format!("open {} {number}", options.__title()));
+        Ok(drop(content))
+    }
+
+    fn focus_window(&self, window: *mut c_void) {
+        self.ask(&format!("focus {}", window.addr()));
+    }
+
+    fn close_window(&self, window: *mut c_void) {
+        self.ask(&format!("close {}", window.addr()));
+        self.windows.borrow_mut()[window.addr() - 1].close();
+    }
+
+    fn exit(&self, window: *mut c_void) {
+        self.ask(&format!("exit {}", window.addr()));
+    }
+}
+
+impl Platform {
+    fn new() -> Rc<Self> {
+        let app = Rc::new(RuntimeContext::shared(RuntimeWakeHandle::new(|| {})));
+        let platform = Rc::new(Self {
+            app: app.clone(),
+            windows: RefCell::default(),
+            asked: RefCell::default(),
+            refuses: Cell::new(false),
+            forgets: Cell::new(false),
+        });
+        set_app_host(&app, platform.clone());
+        platform
+    }
+
+    fn ask(&self, what: &str) {
+        self.asked.borrow_mut().push(what.into());
+    }
+
+    /// Mounts the windows that were opened, as Hosts do after the current work, and gives the
+    /// texts of each.
+    fn show(&self) -> Vec<Vec<String>> {
+        let mut shown = Vec::new();
+        for window in self.windows.borrow_mut().iter_mut() {
+            let Some(runtime) = &window.runtime else {
+                continue;
+            };
+            if runtime.lifecycle() == RuntimeLifecycle::Created {
+                let content = runtime.content(Application::Startup(|| {})).unwrap();
+                runtime.mount(move || content()).unwrap();
+                shown.push(window.frame());
+            }
+        }
+        shown
+    }
+
+    fn run<R>(&self, window: usize, f: impl FnOnce() -> R) -> R {
+        let runtime = self.windows.borrow()[window - 1].runtime.clone().unwrap();
+        runtime.run(f)
+    }
+}
+
 #[test]
-fn leaving_the_app_works_without_a_window() {
-    let app = app();
-    let left = Rc::new(Cell::new(0));
-    let count = left.clone();
-    let _a = Host::open(&app, 100.0, move || {
-        back::set_exit_impl(move || count.set(count.get() + 1));
-        empty()
+fn an_app_opens_windows_with_their_own_content() {
+    let platform = Platform::new();
+    let (first, second) = platform.app.enter(|| {
+        let options = WindowOptions::new("a").size(300.0, 200.0);
+        let first = window::open(options, || render! { SharedText(name: "a") }).unwrap();
+        let second = window::open(WindowOptions::new("b"), || {
+            render! { Text(value: format!("b {}", width())) }
+        });
+        (first, second.unwrap())
     });
-    app.enter(back::exit_app);
-    assert_eq!(left.get(), 1);
+    assert_eq!(platform.show(), [["a 0"], ["b 100"]]);
+    assert_ne!(first, second);
+    assert_eq!(platform.asked.take(), ["open a 1", "open b 2"]);
+    assert_eq!(platform.run(1, window::current), first);
+    assert_eq!(platform.run(2, window::current), second);
+}
+
+#[test]
+fn the_platform_is_asked_after_the_current_work_and_only_about_open_windows() {
+    let platform = Platform::new();
+    let window = platform
+        .app
+        .enter(|| window::open(WindowOptions::new("a"), empty).unwrap());
+    platform.show();
+    platform.asked.take();
+    platform.run(1, || {
+        window.focus();
+        app::exit();
+        window::current().close();
+        window.focus();
+        platform.ask("done");
+    });
+    assert_eq!(
+        platform.asked.take(),
+        ["done", "focus 1", "exit 1", "close 1"]
+    );
+    platform.app.enter(|| {
+        window.focus();
+        window.close();
+        app::exit();
+    });
+    assert_eq!(platform.asked.take(), ["exit 0"]);
+}
+
+#[test]
+fn a_window_that_cannot_open_gives_an_error_and_leaves_nothing() {
+    let open = || window::open(WindowOptions::new("a"), empty);
+    let unavailable = app().enter(open);
+    assert_eq!(unavailable, Err(ModuleError::Unavailable));
+
+    let platform = Platform::new();
+    platform.refuses.set(true);
+    let message = |error| match error {
+        Err(ModuleError::Host { message }) => message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(message(platform.app.enter(open)), "no display");
+    platform.refuses.set(false);
+    platform.forgets.set(true);
+    let forgotten = message(platform.app.enter(open));
+    assert_eq!(forgotten, "the platform did not create the window");
+    let embedded = Host::create(&platform.app, 100.0);
+    let content = embedded.runtime().content(Application::Startup(|| {}));
+    assert!(content.is_none(), "it was meant for another window");
+}
+
+#[test]
+fn an_app_without_a_window_runs_and_hears_that_it_was_started_again() {
+    runtime_local! {
+        static MAIN: Cell<Option<Window>> = const { Cell::new(None) };
+        static TICKS: Cell<u32> = const { Cell::new(0) };
+    }
+    fn show_main() {
+        if let Some(window) = MAIN.with(Cell::get) {
+            return window.focus();
+        }
+        window::open(WindowOptions::new("main"), || {
+            MAIN.with(|main| main.set(Some(window::current())));
+            on_cleanup(|| MAIN.with(|main| main.set(None)));
+            empty()
+        })
+        .unwrap();
+    }
+
+    let platform = Platform::new();
+    start_app(&platform.app, || {
+        assert!(std::panic::catch_unwind(window::current).is_err());
+        app::on_reopen(|| panic!("it was replaced"));
+        app::on_reopen(show_main);
+        whisker::task::spawn_local(async { TICKS.with(|ticks| ticks.set(1)) });
+    });
+    platform.app.drive_without_window();
+    assert_eq!(platform.app.enter(|| TICKS.with(Cell::get)), 1);
+    assert!(platform.asked.borrow().is_empty());
+
+    assert!(reopen(&platform.app));
+    platform.show();
+    assert!(reopen(&platform.app));
+    let _ = platform.run(1, || window::current().close());
+    assert!(reopen(&platform.app));
+    platform.show();
+    platform.windows.borrow()[1]
+        .runtime()
+        .remount_root(empty)
+        .unwrap();
+    assert_eq!(
+        platform.asked.take(),
+        ["open main 1", "focus 1", "close 1", "open main 2"]
+    );
+}
+
+#[test]
+fn without_a_handler_starting_again_is_left_to_the_platform() {
+    assert!(!reopen(&app()));
 }

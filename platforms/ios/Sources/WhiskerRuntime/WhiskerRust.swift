@@ -7,6 +7,9 @@ public enum WhiskerRust {
     public static func connect() { _ = connected }
 
     private static let connected: Void = {
+        #if !canImport(UIKit)
+        MainActor.assumeIsolated { WhiskerWindows.connect() }
+        #endif
         ModuleGlue.connect(
             { whisker_module_set_resolver($0) },
             finish: whisker_module_finish,

@@ -106,9 +106,11 @@ pub use whisker_runtime::module_object as __module;
 #[cfg(all(any(test, feature = "test-util"), not(target_arch = "wasm32")))]
 pub mod test;
 
+pub mod app;
 pub mod back;
 mod element_ref;
 pub mod focus;
+pub mod window;
 
 /// Internal entry points of [`view`](macro@crate::view) expansions.
 #[doc(hidden)]
@@ -266,6 +268,8 @@ pub mod __main_runtime {
     ///   not pulled in at all.
     use whisker_runtime::view::Element;
 
+    pub use whisker_runtime::app_host::Application;
+
     #[cfg(feature = "hot-reload")]
     #[inline(always)]
     pub fn call_user_app(f: fn() -> Element) -> Element {
@@ -301,6 +305,22 @@ pub mod __main_runtime {
     pub fn call_user_app(f: fn() -> Element) -> Element {
         init_tokio_runtime();
         f()
+    }
+
+    /// [`call_user_app`] for an `app` that returns nothing.
+    #[inline(always)]
+    pub fn call_user_startup(f: fn()) {
+        init_tokio_runtime();
+        crate::__hot::call(move || f());
+    }
+
+    /// Builds the content of a window from [`window::open`](crate::window::open).
+    #[inline(always)]
+    pub(crate) fn call_window_content(content: &impl Fn() -> Element) -> Element {
+        let root = crate::__hot::call(content);
+        #[cfg(feature = "hot-reload")]
+        let root = with_dev_indicator(root);
+        root
     }
 
     #[cfg(all(feature = "tokio", not(target_arch = "wasm32")))]
@@ -355,6 +375,7 @@ pub mod __main_runtime {
     target_os = "windows"
 ))]
 pub mod __driver_runtime {
+    pub use whisker_driver::ffi_app::{reopen as reopen_app, set_app_host, start as start_app};
     pub use whisker_driver::ffi_object::{
         ask_class, ask_module, ask_module_named, ask_module_with_surface, cancel_class_request,
         finish_module_call, notify_class, notify_module, request_class, set_module_resolver,

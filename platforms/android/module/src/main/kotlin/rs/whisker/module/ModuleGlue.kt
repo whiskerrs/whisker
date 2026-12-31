@@ -1,6 +1,9 @@
 package rs.whisker.module
 
+import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.View
 import java.lang.ref.WeakReference
@@ -573,6 +576,18 @@ public object ModuleGlue {
 
     @JvmStatic
     private external fun nativeFinish(call: Long, failed: Boolean, integer: Long, value: Any?)
+
+    /** Leaves the app from the window of [view], or from the frontmost one. */
+    @JvmStatic
+    @JvmName("exit")
+    internal fun exit(view: View?): Unit = orCrash {
+        val context = context(view)
+        Handler(Looper.getMainLooper()).post { context.currentActivity?.let(::nativeLeave) }
+    }
+
+    /** Lets Android itself handle back. */
+    @JvmStatic
+    private external fun nativeLeave(activity: Activity)
 
     /** For methods that cannot report an error. */
     public inline fun orCrash(body: () -> Unit) {

@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "../../Sources/WhiskerCBridge/include/whisker_mobile.h"
 #include "include/WhiskerHostConformanceStubs.h"
 
@@ -154,6 +156,26 @@ bool whisker_view_dispatch_resource_event(
   (void)event;
   return true;
 }
+
+static WhiskerMobileAppHost app_host;
+bool whisker_stub_app_opens_window;
+bool whisker_stub_app_reopens;
+
+void whisker_app_set_host(const WhiskerMobileAppHost *host) { app_host = *host; }
+
+bool whisker_stub_open_window(const char *title, float width, float height) {
+  WhiskerMobileWindowOptions options = {
+      .title = {.ptr = title, .len = strlen(title)}, .width = width, .height = height};
+  return app_host.open_window(&options);
+}
+
+void whisker_stub_focus_window(void *window) { app_host.focus_window(window); }
+
+void whisker_stub_close_window(void *window) { app_host.close_window(window); }
+
+bool whisker_app_start(void) { return whisker_stub_app_opens_window; }
+
+bool whisker_app_reopen(void) { return whisker_stub_app_reopens; }
 
 void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve) { (void)resolve; }
 
