@@ -14,6 +14,14 @@ pub struct WhiskerHostConformance {
     _opaque: [u8; 0],
 }
 
+#[repr(C)]
+pub struct WhiskerWindowsAppOptions {
+    pub title: *const u8,
+    pub title_len: usize,
+    pub background_rgb: [u8; 3],
+    pub end: Option<extern "C" fn()>,
+}
+
 unsafe extern "C" {
     pub fn whisker_host_conformance_create() -> *mut WhiskerHostConformance;
     pub fn whisker_host_conformance_destroy(host: *mut WhiskerHostConformance);
@@ -56,5 +64,6 @@ unsafe extern "C" {
     ) -> bool;
     pub fn whisker_host_conformance_use_event_loop();
     pub fn whisker_host_conformance_turn_event_loop();
+    pub fn whisker_windows_run(options: *const WhiskerWindowsAppOptions) -> i32;
     pub fn whisker_windows_post(work: extern "C" fn());
 }

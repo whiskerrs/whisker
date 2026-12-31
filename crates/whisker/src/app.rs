@@ -40,7 +40,7 @@ pub fn on_reopen(handler: impl Fn() + 'static) {
 
 /// Leaves the app, without asking anyone.
 ///
-/// On macOS and Linux the process ends. On Android the app closes as it does when nothing handles the back
+/// On macOS, Linux, and Windows the process ends. On Android the app closes as it does when nothing handles the back
 /// button. iOS and the Web have no such thing, so it does nothing there. The current code runs to
 /// its end first.
 ///

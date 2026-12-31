@@ -778,11 +778,10 @@ unsafe extern "C" {
         handle: *mut c_void,
         event: *const MobileResourceEvent,
     ) -> bool;
-    /// Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS or
-    /// Windows.
+    /// Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS.
     pub fn whisker_app_set_host(host: *const MobileAppHost);
     /// Starts the app on the UI thread, once. Returns whether the Host has to open the first window
-    /// and end the app with the last one. Only on macOS.
+    /// and end the app with the last one. Only on macOS and Windows.
     pub fn whisker_app_start() -> bool;
     /// Tells the app that the user started it again. Returns `false` when it does not handle that.
     /// Runs on the UI thread. Only on macOS.

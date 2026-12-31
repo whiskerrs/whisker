@@ -77,7 +77,7 @@ double Now() { return static_cast<double>(GetTickCount64()); }
 
 }  // namespace
 
-struct WhiskerView::Impl {
+struct WhiskerView::Impl : std::enable_shared_from_this<WhiskerView::Impl> {
   xaml::Controls::Panel host;
   TextEngine text;
   ResourceService resources;
@@ -90,6 +90,7 @@ struct WhiskerView::Impl {
   std::optional<ModuleServices> services;
   void* handle = nullptr;
   bool creating = false;
+  bool visible = true;
   bool frame_requested = true;
   float width = 0;
   float height = 0;
@@ -114,55 +115,82 @@ struct WhiskerView::Impl {
         std::lock_guard lock(module_events_mutex);
         module_events.emplace_back(std::move(module), std::move(event), std::move(payload));
       }
-      queue.TryEnqueue([this] { frame_requested = true; });
+      queue.TryEnqueue(Guarded([](Impl& self) { self.frame_requested = true; }));
     });
     // Events go out from the next tick so they never re-enter the runtime mid-command.
     resources.SetEventSink([this](const WhiskerMobileResourceEvent& event) {
       resource_events.push_back(event);
       frame_requested = true;
     });
-    rendering = xaml::Media::CompositionTarget::Rendering(
-        [this](auto&&, auto&&) { Tick(); });
-    host.PointerPressed([this](auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
-      scene->ReleaseViewFocus();
-      host.CapturePointer(e.Pointer());
-      Pointer(e, WHISKER_POINTER_DOWN);
-    });
-    host.PointerMoved([this](auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
-      Pointer(e, WHISKER_POINTER_MOVE);
-    });
-    host.PointerReleased([this](auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
-      Pointer(e, WHISKER_POINTER_UP);
-      host.ReleasePointerCapture(e.Pointer());
-    });
-    host.PointerCanceled([this](auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
-      Pointer(e, WHISKER_POINTER_CANCEL);
-    });
-    host.PointerWheelChanged([this](auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
-      auto point = e.GetCurrentPoint(host);
-      auto properties = point.Properties();
-      float delta = -properties.MouseWheelDelta() / 120.0f * kWheelStep;
-      bool horizontal = properties.IsHorizontalMouseWheel();
-      auto position = point.Position();
-      float x = static_cast<float>(position.X);
-      float y = static_cast<float>(position.Y);
-      float dx = horizontal ? -delta : 0;
-      float dy = horizontal ? 0 : delta;
-      auto control = winrt::Windows::System::VirtualKeyModifiers::Control;
-      bool ctrl = (e.KeyModifiers() & control) == control;
-      if (Wheel(x, y, dx, dy, ctrl) || scene->ScrollAt(x, y, dx, dy)) {
-        frame_requested = true;
-        e.Handled(true);
-      }
+  }
+
+  // Runs `call` unless the view is gone by then, and keeps it until `call` returns.
+  template <typename Call>
+  auto Guarded(Call call) {
+    return [weak = weak_from_this(), call](auto const&... arguments) {
+      if (auto self = weak.lock()) call(*self, arguments...);
+    };
+  }
+
+  template <typename Call>
+  auto OnPointer(Call call) {
+    return Guarded([call](Impl& self, auto&&, xaml::Input::PointerRoutedEventArgs const& e) {
+      call(self, e);
     });
   }
 
-  ~Impl() {
+  void Connect() {
+    using Args = xaml::Input::PointerRoutedEventArgs;
+    rendering = xaml::Media::CompositionTarget::Rendering(
+        Guarded([](Impl& self, auto&&...) { self.Tick(); }));
+    host.PointerPressed(OnPointer([](Impl& self, Args const& e) {
+      self.scene->ReleaseViewFocus();
+      self.host.CapturePointer(e.Pointer());
+      self.Pointer(e, WHISKER_POINTER_DOWN);
+    }));
+    host.PointerMoved(
+        OnPointer([](Impl& self, Args const& e) { self.Pointer(e, WHISKER_POINTER_MOVE); }));
+    host.PointerReleased(OnPointer([](Impl& self, Args const& e) {
+      self.Pointer(e, WHISKER_POINTER_UP);
+      self.host.ReleasePointerCapture(e.Pointer());
+    }));
+    host.PointerCanceled(
+        OnPointer([](Impl& self, Args const& e) { self.Pointer(e, WHISKER_POINTER_CANCEL); }));
+    host.PointerWheelChanged(OnPointer([](Impl& self, Args const& e) { self.WheelChanged(e); }));
+  }
+
+  void Close() {
     xaml::Media::CompositionTarget::Rendering(rendering);
-    if (handle) whisker_view_destroy(handle);
+    if (handle) whisker_view_destroy(std::exchange(handle, nullptr));
+    visible = false;
+    services.reset();
+  }
+
+  bool Start() {
+    if (handle || creating) return handle != nullptr;
+    creating = true;
+    auto capabilities = HostCapabilities();
+    handle = whisker_view_create(width, height, scale, &capabilities, &OnRequestFrame, this,
+                                 &OnBootstrap, this, &OnMeasure, this, &OnPresent, this,
+                                 &OnResourceCommand, this, &OnInvokeModule, &OnObserveModule, this);
+    creating = false;
+    return handle != nullptr;
+  }
+
+  void SetVisible(bool value) {
+    if (visible == value) return;
+    visible = value;
+    if (!handle) return;
+    if (value) {
+      whisker_view_resume(handle);
+      frame_requested = true;
+    } else {
+      whisker_view_pause(handle);
+    }
   }
 
   void Tick() {
+    if (!visible) return;
     float w = static_cast<float>(host.ActualWidth());
     float h = static_cast<float>(host.ActualHeight());
     if (w <= 0 || h <= 0) return;
@@ -174,17 +202,7 @@ struct WhiskerView::Impl {
       scene->SetScale(s);
       frame_requested = true;
     }
-    if (creating) return;
-    if (!handle) {
-      creating = true;
-      auto capabilities = HostCapabilities();
-      handle = whisker_view_create(width, height, scale, &capabilities, &OnRequestFrame, this,
-                                   &OnBootstrap, this, &OnMeasure, this, &OnPresent, this,
-                                   &OnResourceCommand, this, &OnInvokeModule, &OnObserveModule,
-                                   this);
-      creating = false;
-      if (!handle) return;
-    }
+    if (!Start()) return;
     DispatchScrollEvents();
     DispatchModuleEvents();
     for (auto const& event : std::exchange(resource_events, {})) {
@@ -192,7 +210,7 @@ struct WhiskerView::Impl {
     }
     // View frames run first so what they publish, such as map marker positions, lands in this tick.
     scene->RunViewFrames(Now() / 1000.0);
-    if (frame_requested) {
+    if (frame_requested && handle) {
       frame_requested = false;
       whisker_view_tick(handle, Now(), width, height, scale);
       scene->DrawViews();
@@ -235,6 +253,24 @@ struct WhiskerView::Impl {
     whisker_view_dispatch_pointer(handle, Now(), event, id, kind, x, y, buttons, changed,
                                   nodes.data(), offsets.data(), nodes.size());
     e.Handled(true);
+  }
+
+  void WheelChanged(xaml::Input::PointerRoutedEventArgs const& e) {
+    auto point = e.GetCurrentPoint(host);
+    auto properties = point.Properties();
+    float delta = -properties.MouseWheelDelta() / 120.0f * kWheelStep;
+    bool horizontal = properties.IsHorizontalMouseWheel();
+    auto position = point.Position();
+    float x = static_cast<float>(position.X);
+    float y = static_cast<float>(position.Y);
+    float dx = horizontal ? -delta : 0;
+    float dy = horizontal ? 0 : delta;
+    auto control = winrt::Windows::System::VirtualKeyModifiers::Control;
+    bool ctrl = (e.KeyModifiers() & control) == control;
+    if (Wheel(x, y, dx, dy, ctrl) || scene->ScrollAt(x, y, dx, dy)) {
+      frame_requested = true;
+      e.Handled(true);
+    }
   }
 
   // Returns whether a catching listener took the wheel, which leaves native scrolling alone.
@@ -345,8 +381,22 @@ struct WhiskerView::Impl {
   static void OnObserveModule(void*, const uint8_t*, size_t, const uint8_t*, size_t, bool) {}
 };
 
-WhiskerView::WhiskerView(xaml::Controls::Panel const& host) : impl_(std::make_unique<Impl>(host)) {}
+WhiskerView::WhiskerView(xaml::Controls::Panel const& host) : impl_(std::make_shared<Impl>(host)) {
+  impl_->Connect();
+}
 
-WhiskerView::~WhiskerView() = default;
+WhiskerView::~WhiskerView() { impl_->Close(); }
+
+bool WhiskerView::Start(float width, float height, float scale) {
+  impl_->width = width;
+  impl_->height = height;
+  impl_->scale = scale;
+  impl_->scene->SetScale(scale);
+  return impl_->Start();
+}
+
+void WhiskerView::SetVisible(bool visible) { impl_->SetVisible(visible); }
+
+void* WhiskerView::Id() const { return impl_.get(); }
 
 }  // namespace whisker

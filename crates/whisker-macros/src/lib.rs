@@ -163,8 +163,9 @@ pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// A function that returns `whisker::Element` fills one window, and the app ends with the last
 /// window. A function that returns nothing opens no window, and the app runs until
-/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS and Linux
-/// have the second form, and the others need a function under `#[cfg]` that returns an `Element`.
+/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS, Linux, and
+/// Windows have the second form. The others need a function under `#[cfg]` that returns an
+/// `Element`.
 ///
 /// ```ignore
 /// use whisker::prelude::*;
@@ -220,7 +221,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let entry = if returns_nothing {
         quote! {
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             ::core::compile_error!(
                 "`app()` has to return an `Element` on this platform, which always has a window"
             );
@@ -512,7 +513,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
 
-        #[cfg(any(target_os = "android", target_os = "macos"))]
+        #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn whisker_app_set_host(
             host: *const ::whisker::__driver_abi::MobileAppHost,
@@ -520,7 +521,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             unsafe { ::whisker::__driver_runtime::set_app_host(host) }
         }
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         #[unsafe(no_mangle)]
         pub extern "C" fn whisker_app_start() -> bool {
             ::whisker::__driver_runtime::start_app(__WHISKER_APP)
