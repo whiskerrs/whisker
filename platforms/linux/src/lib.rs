@@ -9,11 +9,12 @@
 use std::error::Error;
 use std::fmt;
 
+use whisker::__main_runtime::Application;
 use whisker::Element;
 
-pub use app::request_view_frame;
 pub use gtk4;
 pub use view::LinuxView;
+pub use window::request_view_frame;
 
 mod app;
 mod color;
@@ -23,12 +24,13 @@ mod paint;
 mod scene;
 mod text;
 mod view;
+mod window;
 
 #[cfg(all(test, feature = "host-conformance"))]
 #[path = "../tests/host_conformance/mod.rs"]
 mod host_conformance_tests;
 
-/// Configuration for one standalone Linux window.
+/// Configuration of the app and of its first window.
 #[derive(Clone, Debug)]
 pub struct LinuxAppConfig {
     title: String,
@@ -78,10 +80,17 @@ pub fn run_with_application_hash(
     application: fn() -> Element,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
+    __run(config, Application::Window(application), application_hash)
+}
+
+/// The entry point of generated apps, for both forms of `app()`.
+#[doc(hidden)]
+pub fn __run(
+    config: LinuxAppConfig,
+    application: Application,
+    application_hash: fn() -> u64,
+) -> Result<(), LinuxError> {
     whisker::__module::use_rust_hosts();
-    whisker::__module::set_view_frames(app::push_view_frame);
-    whisker::__module::set_host_spawner(|body| {
-        gtk4::glib::MainContext::default().spawn_local(body);
-    });
+    whisker::__module::set_view_frames(window::push_view_frame);
     app::run_application(config, application, application_hash)
 }

@@ -76,7 +76,12 @@ fn application_features_and_metadata_are_lowered_for_both_platforms() {
         assert!(!dependencies.contains_key("whisker-desktop"));
         let main = text(&files, "src/main.rs");
         assert!(main.contains(".with_background_rgb(16, 32, 48)"));
-        assert!(main.contains("run_with_application_hash"));
+        let entry = if target == Target::Windows {
+            "whisker_windows::run_with_application_hash("
+        } else {
+            "whisker_linux::__run("
+        };
+        assert!(main.contains(entry));
         let out = app.0.join(target.as_str());
         assert!(sync_project(&out, &project).unwrap());
         assert!(!sync_project(&out, &project).unwrap());

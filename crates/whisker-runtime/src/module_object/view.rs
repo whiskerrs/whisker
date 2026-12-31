@@ -43,12 +43,24 @@ impl<T: 'static> ViewContext<T> {
     /// seconds, unless the View has ended by then. Does nothing in tests, which have no frames.
     pub fn request_frame(&self, callback: impl FnOnce(f64) + 'static) {
         let id = self.handlers.id;
-        if let Some(request) = REQUEST_FRAME.get() {
-            request(Box::new(move |time| {
-                if OBJECTS.with_borrow(|objects| objects.get(id).is_some()) {
-                    callback(time / 1000.0);
-                }
-            }));
+        let Some(request) = REQUEST_FRAME.get() else {
+            return;
+        };
+        let frame: ViewFrame = Box::new(move |time| {
+            if OBJECTS.with_borrow(|objects| objects.get(id).is_some()) {
+                callback(time / 1000.0);
+            }
+        });
+        let live = OBJECTS.with_borrow(|objects| {
+            let live = objects.get(id)?;
+            Some((live.owner, live.context.clone()))
+        });
+        // The Host asks the window that the View is in.
+        match live {
+            Some((owner, context)) => {
+                context.enter(|| owner.with(|| request(frame)));
+            }
+            None => request(frame),
         }
     }
 }

@@ -3,8 +3,8 @@
 //! Android and iOS link this crate at their native boundary. It owns the
 //! runtime instance behind an opaque C handle, translates borrowed ABI values,
 //! and adapts native callbacks to core's [`whisker_runtime`] Host interfaces.
-//! Rust-native Hosts such as Web and Desktop use those interfaces directly and
-//! do not depend on this crate.
+//! The Linux Host uses those interfaces directly and takes only the shared
+//! runtime and the event loop from here. The Web Host does not need this crate.
 
 #[doc(hidden)]
 pub mod abi;

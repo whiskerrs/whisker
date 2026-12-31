@@ -163,8 +163,8 @@ pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// A function that returns `whisker::Element` fills one window, and the app ends with the last
 /// window. A function that returns nothing opens no window, and the app runs until
-/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS has the
-/// second form, and the others need a function under `#[cfg]` that returns an `Element`.
+/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS and Linux
+/// have the second form, and the others need a function under `#[cfg]` that returns an `Element`.
 ///
 /// ```ignore
 /// use whisker::prelude::*;
@@ -220,12 +220,13 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let entry = if returns_nothing {
         quote! {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             ::core::compile_error!(
                 "`app()` has to return an `Element` on this platform, which always has a window"
             );
 
-            const __WHISKER_APP: ::whisker::__main_runtime::Application =
+            #[doc(hidden)]
+            pub const __WHISKER_APP: ::whisker::__main_runtime::Application =
                 ::whisker::__main_runtime::Application::Startup(|| {
                     ::whisker::__main_runtime::call_user_startup(#fn_name)
                 });
@@ -241,7 +242,8 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 ::whisker::__main_runtime::call_user_app(#fn_name)
             }
 
-            const __WHISKER_APP: ::whisker::__main_runtime::Application =
+            #[doc(hidden)]
+            pub const __WHISKER_APP: ::whisker::__main_runtime::Application =
                 ::whisker::__main_runtime::Application::Window(__whisker_app_dispatch);
 
             // Typed Rust entry used by the native Desktop composition root. The
