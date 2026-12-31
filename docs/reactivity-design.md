@@ -25,11 +25,13 @@ effects to the active surface).
 
 ## Primitives
 
-Each mounted `RuntimeInstance` owns an isolated `ReactiveRuntime` inside its
-`RuntimeContext`. Host callbacks temporarily activate that instance in a
-thread-local execution slot, allowing multiple surfaces to share one UI thread
-without sharing signals or owners. Every primitive funnels through the active
-slot. Public surface is re-exported from `whisker::prelude`.
+A `RuntimeContext` holds one `ReactiveRuntime`, and each window of the
+application is a `RuntimeInstance` that works in such a context. Host callbacks
+temporarily activate the context in a thread-local execution slot, and every
+primitive funnels through that slot. Signals belong to the runtime. An Owner
+also remembers its window, which stays the current one while the code of that
+Owner runs, whichever window caused it to run. Public surface is re-exported
+from `whisker::prelude`.
 
 ### Signal
 
