@@ -143,7 +143,7 @@ fn activate(
         .child(&surface)
         .build();
 
-    let mut host = LinuxApplication::new(surface.clone(), application, application_hash)?;
+    let host = LinuxApplication::new(surface.clone(), application, application_hash)?;
     host.runtime
         .mount(application)
         .map_err(|error| LinuxError(format!("mount Whisker application: {error}")))?;
