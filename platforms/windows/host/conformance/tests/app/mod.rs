@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::io::Write;
 use std::time::Duration;
 
 use whisker::__driver_runtime::{end_after_current_work, run_next, use_event_loop};
@@ -50,7 +51,17 @@ pub async fn until(done: impl Fn() -> bool) {
         }
         whisker::time::sleep(Duration::from_millis(10)).await;
     }
-    eprintln!("waited for 10 seconds after {:?}", LOG.take());
+    // Neither a panic nor captured output leaves the event loop.
+    let log = LOG.take();
+    let sizes = log.iter().filter_map(|line| {
+        let title = line.strip_prefix("open ")?.rsplit_once(' ')?.0;
+        Some((title.to_owned(), Shown::find(title)?.content_size()))
+    });
+    let sizes: Vec<_> = sizes.collect();
+    let _ = writeln!(
+        std::io::stderr(),
+        "waited for 10 seconds after {log:#?}, windows: {sizes:?}"
+    );
     std::process::exit(1);
 }
 
