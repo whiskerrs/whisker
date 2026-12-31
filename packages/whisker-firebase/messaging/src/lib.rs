@@ -30,7 +30,7 @@ pub use whisker_firebase_core::{FirebaseError, ListenerRegistration, Result, Tim
 pub mod __private {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::background::BACKGROUND_HANDLERS;
-    pub use crate::background::BackgroundHandler;
+    pub use crate::background::{BackgroundHandler, BoxedFuture};
     #[cfg(not(target_arch = "wasm32"))]
     pub use linkme;
     pub use whisker::__hot::call;

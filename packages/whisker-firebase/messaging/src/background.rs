@@ -7,8 +7,11 @@ use std::pin::Pin;
 #[derive(Clone, Copy)]
 pub struct BackgroundHandler {
     pub name: &'static str,
-    pub run: fn(RemoteMessage) -> Pin<Box<dyn Future<Output = ()>>>,
+    pub run: fn(RemoteMessage) -> BoxedFuture,
 }
+
+#[doc(hidden)]
+pub type BoxedFuture = Pin<Box<dyn Future<Output = ()>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[linkme::distributed_slice]
@@ -50,7 +53,8 @@ macro_rules! background_handler {
                     name: ::std::concat!(::std::module_path!(), "::", ::std::stringify!($handler)),
                     run: |message| {
                         let mut message = ::std::option::Option::Some(message);
-                        $crate::__private::call(move || {
+                        // Hot Reload replaces the closure, so it also chooses the vtable.
+                        $crate::__private::call(move || -> $crate::__private::BoxedFuture {
                             let message = message.take().expect("runs once");
                             ::std::boxed::Box::pin($handler(message))
                         })
