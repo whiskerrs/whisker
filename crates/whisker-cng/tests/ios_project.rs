@@ -338,10 +338,13 @@ fn application_adopts_single_scene_lifecycle_through_scene_delegate() {
     ] {
         assert!(scene.contains(expected), "{expected}");
     }
-    assert!(
-        text(&files, "Sources/AppDelegate.swift")
-            .contains("UNUserNotificationCenter.current().delegate = WhiskerApp.shared")
-    );
+    let delegate = text(&files, "Sources/AppDelegate.swift");
+    for expected in [
+        "UNUserNotificationCenter.current().delegate = WhiskerApp.shared",
+        "application, didReceiveRemoteNotification: userInfo",
+    ] {
+        assert!(delegate.contains(expected), "{expected}");
+    }
     assert!(
         text(&files, "NativeFixture.xcodeproj/project.pbxproj")
             .contains("SceneDelegate.swift in Sources")

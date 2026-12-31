@@ -37,6 +37,9 @@ whisker-plugin = { path = "../../../crates/whisker-plugin", version = "0.19.6" }
 serde = { workspace = true }
 anyhow = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+linkme = { workspace = true }
+
 [dev-dependencies]
 whisker = { path = "../../../crates/whisker", features = ["test-util"] }
 whisker-cng = { path = "../../../crates/whisker-cng", version = "0.19.6" }

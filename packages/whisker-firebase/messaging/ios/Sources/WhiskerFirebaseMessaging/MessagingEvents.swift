@@ -60,7 +60,7 @@ final class MessagingEvents: NSObject, AppEvents, MessagingDelegate, @unchecked 
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        guard let message = message(notification) else { return completionHandler([]) }
+        guard let message = message(notification.request.content) else { return completionHandler([]) }
         if FirebaseApp.app() != nil {
             Messaging.messaging().appDidReceiveMessage(notification.request.content.userInfo)
         }
@@ -74,11 +74,53 @@ final class MessagingEvents: NSObject, AppEvents, MessagingDelegate, @unchecked 
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         defer { completionHandler() }
-        guard let message = message(response.notification) else { return }
+        guard let message = message(response.notification.request.content) else { return }
         if isLaunching || taps.isEmpty {
             initialMessage = message
         } else {
             taps.forEach { $0.receive(message) }
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let aps = userInfo["aps"] as? [String: Any]
+        let alert = aps?["alert"] as? [String: Any]
+        let title = alert?["title"] as? String
+        let body = alert?["body"] as? String ?? aps?["alert"] as? String
+        guard let message = message(userInfo, title: title ?? "", body: body ?? "") else {
+            return completionHandler(.noData)
+        }
+        if application.applicationState == .background {
+            Task { @MainActor in completionHandler(await handleInBackground(message)) }
+            return
+        }
+        // iOS also reports one that it can present to `willPresent`.
+        if !["alert", "sound", "badge"].contains(where: { aps?[$0] != nil }) {
+            messages.forEach { $0.onMessage(message) }
+        }
+        completionHandler(.newData)
+    }
+
+    /// iOS gives the app 30 seconds.
+    @MainActor
+    private func handleInBackground(_ message: MessageData) async -> UIBackgroundFetchResult {
+        let handling = Task { try await MessagingClient.onBackgroundMessage(message) }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: 25_000_000_000)
+            handling.cancel()
+        }
+        defer { limit.cancel() }
+        do {
+            if try await handling.value { return .newData }
+            NSLog("[whisker] a background message was not handled: the app has no background_handler!")
+            return .noData
+        } catch {
+            NSLog("[whisker] a background message was not handled: %@", String(describing: error))
+            return .failed
         }
     }
 
@@ -88,10 +130,12 @@ final class MessagingEvents: NSObject, AppEvents, MessagingDelegate, @unchecked 
     }
 }
 
+private func message(_ content: UNNotificationContent) -> MessageData? {
+    message(content.userInfo, title: content.title, body: content.body)
+}
+
 /// `nil` for a notification that is not from Firebase.
-private func message(_ notification: UNNotification) -> MessageData? {
-    let content = notification.request.content
-    let userInfo = content.userInfo
+private func message(_ userInfo: [AnyHashable: Any], title: String, body: String) -> MessageData? {
     guard let id = userInfo["gcm.message_id"] as? String else { return nil }
     var data: [String: String] = [:]
     for (key, value) in userInfo {
@@ -101,10 +145,10 @@ private func message(_ notification: UNNotification) -> MessageData? {
         data[key] = value as? String ?? (value as? NSNumber)?.stringValue
     }
     let image = (userInfo["fcm_options"] as? [String: Any])?["image"] as? String
-    let hasContent = !content.title.isEmpty || !content.body.isEmpty || image != nil
+    let hasContent = !title.isEmpty || !body.isEmpty || image != nil
     return MessageData(
         messageId: id, from: userInfo["google.c.sender.id"] as? String, collapseKey: nil,
         sentMillis: nil, data: data,
         notification: hasContent
-            ? NotificationData(title: content.title, body: content.body, imageUrl: image) : nil)
+            ? NotificationData(title: title, body: body, imageUrl: image) : nil)
 }

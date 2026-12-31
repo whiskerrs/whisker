@@ -24,6 +24,18 @@ private final class OtherBar: NSObject, AppEvents {
     func prefersStatusBarHidden(_ controller: UIViewController) -> Bool { false }
 }
 
+private final class Fetcher: ModuleObject, AppEvents {
+    private let result: UIBackgroundFetchResult
+    init(_ result: UIBackgroundFetchResult) { self.result = result }
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        completionHandler(userInfo["id"] as? Int == 1 ? result : .noData)
+    }
+}
+
 private final class NotAdopted: ModuleObject {
     @objc func prefersStatusBarHidden(_ controller: UIViewController) -> Bool { true }
 }
@@ -36,7 +48,7 @@ final class AppEventsTests: XCTestCase {
         let found = AppEventReceivers.classes(of: [module], beside: Self.self)
         XCTAssertEqual(
             Set(found.map { ObjectIdentifier($0) }),
-            Set([StartedStore.self, StartedStore.Nested.self, HiddenBar.self, OtherBar.self].map {
+            Set([StartedStore.self, StartedStore.Nested.self, HiddenBar.self, OtherBar.self, Fetcher.self].map {
                 ObjectIdentifier($0 as AnyClass)
             }))
         XCTAssertEqual(AppEventReceivers.classes(of: [String(module.dropLast())], beside: Self.self).count, 0)
@@ -69,6 +81,25 @@ final class AppEventsTests: XCTestCase {
         XCTAssertEqual(app.prefersStatusBarHidden(controller), false)
         AppEventReceivers.remove(first)
         XCTAssertNil(app.prefersStatusBarHidden(controller))
+    }
+
+    func testARemoteNotificationReportsTheBestResult() {
+        AppEventReceivers.start([Fetcher.self])
+        var results: [UIBackgroundFetchResult] = []
+        let receive = {
+            WhiskerApp.shared.application(.shared, didReceiveRemoteNotification: ["id": $0]) {
+                results.append($0)
+            }
+        }
+        receive(1)
+        let fetchers = [Fetcher(.noData), Fetcher(.failed), Fetcher(.newData)]
+        for fetcher in fetchers {
+            AppEventReceivers.add(fetcher)
+            receive(1)
+        }
+        receive(2)
+        fetchers.forEach(AppEventReceivers.remove)
+        XCTAssertEqual(results, [.noData, .noData, .failed, .newData, .noData])
     }
 
     func testCompletesOnceAfterEveryReceiver() {

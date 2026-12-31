@@ -103,6 +103,14 @@ fn live_view() -> Live {
     }
 }
 
+#[cfg(feature = "messaging")]
+async fn handle_background(message: whisker_firebase::messaging::RemoteMessage) {
+    eprintln!("background message: {:?}", message.data);
+}
+
+#[cfg(feature = "messaging")]
+whisker_firebase::messaging::background_handler!(handle_background);
+
 /// Permission prompts and received pushes need a person or `simctl push`, so they are
 /// shown on screen rather than awaited by the smoke test.
 #[cfg(feature = "messaging")]

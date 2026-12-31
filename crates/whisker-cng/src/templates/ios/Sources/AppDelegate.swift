@@ -12,4 +12,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         UNUserNotificationCenter.current().delegate = WhiskerApp.shared
         return true
     }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        WhiskerApp.shared.application(
+            application, didReceiveRemoteNotification: userInfo,
+            fetchCompletionHandler: completionHandler)
+    }
 }

@@ -1203,7 +1203,7 @@ Task { try await Messaging.onBackgroundMessage(message) }
   generated for it.
 - On Android, the `context` finds the app's Rust library, which only works in an app
   that Whisker generates. An app that embeds a `WhiskerView` can call one after the
-  first view has started.
+  first view has started, and gets an `IllegalStateException` before that.
 - Other modules can be called. Views cannot be used.
 - **`app()` does not run, so setup needed in both cases goes into a
   `runtime_local!` initializer,** such as opening a database. It runs once,
@@ -1218,23 +1218,32 @@ Task { try await Messaging.onBackgroundMessage(message) }
 ### When the app supplies the code
 
 The app decides what to do with a background message. **That is between Rust
-crates, not across the boundary.** The app's function is registered with the
-module at link time.
+crates, not across the boundary,** so Whisker has no feature for it. A package
+defines a macro that registers the app's function at link time, and its handler
+calls that function.
 
 ```rust
 // The app. app() does not run.
-#[whisker_messaging::background_handler]
-async fn handle(message: RemoteMessage) -> Result<(), MessageError> {
-    save(message).await
+use whisker_firebase::messaging::{RemoteMessage, background_handler};
+
+async fn handle(message: RemoteMessage) {
+    save(message).await;
 }
+
+background_handler!(handle);
 ```
 
-| Case | Rule |
-|---|---|
-| Who writes it | The app or another Rust crate, once |
-| Nothing registered | The Host receives an error and the module decides what to do |
-| Registered twice | Startup stops and names both |
-| Wrong signature | Compile error |
+The package chooses what the function takes and gives, how many can be registered,
+and what happens without one. Two points come from Rust:
+
+- Only a function-like macro has `$crate`, which finds the package however the app
+  depends on it. An attribute needs a crate of its own and guesses the path.
+- The linker leaves out a crate that the app never names, and its registration with
+  it. The app itself therefore writes the macro, as in
+  `background_handler!(push_kit::handle)`.
+
+A module that only one app uses needs no macro, because its handler contains the
+code.
 
 `#[whisker::main]` has the same shape: the Host reports a new window through a
 handler, and Whisker calls `app()`.
@@ -1413,7 +1422,8 @@ a module that set its own would cut off the others.
 - **A module answers with an empty value for a notification that is not its own.**
   The foreground presentation options are the union of all answers.
 - Whisker reports completion once, after every module has answered. There is no time
-  limit. A debug build logs the class that has not answered after five seconds.
+  limit. A debug build logs the class that has not answered after five seconds, or 30
+  for a remote notification.
 
 A module sets a delegate itself when no other module uses it.
 

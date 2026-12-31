@@ -14,14 +14,27 @@
 //! }
 //! ```
 //!
+//! [`background_handler!`] receives messages while the app is in the background.
+//!
 //! Adding this crate installs a CNG plugin that enables push notifications for the app:
 //! the `aps-environment` entitlement and the `remote-notification` background mode on
 //! iOS, and the messaging service and `POST_NOTIFICATIONS` permission on Android.
+mod background;
 mod native;
 mod plugin;
 
 pub use plugin::{WhiskerFirebaseMessaging, WhiskerFirebaseMessagingConfig};
 pub use whisker_firebase_core::{FirebaseError, ListenerRegistration, Result, Timestamp};
+
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::background::BACKGROUND_HANDLERS;
+    pub use crate::background::BackgroundHandler;
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use linkme;
+    pub use whisker::__hot::call;
+}
 
 use native::{MessageData, client};
 use std::collections::BTreeMap;
@@ -38,6 +51,7 @@ pub struct Messaging {
 impl Messaging {
     /// Initialize the default Firebase app if needed and return its Messaging instance.
     pub fn instance() -> Result<Self> {
+        background::handler();
         FirebaseApp::initialize()?;
         Ok(Self { _private: () })
     }
@@ -120,8 +134,8 @@ impl Messaging {
 
     /// Called for each message received while the app is in the foreground.
     ///
-    /// On Android this includes data-only messages. On iOS it includes notification
-    /// messages; data-only (silent) messages are not delivered to Rust yet.
+    /// This includes data-only messages. [`background_handler!`] receives them in the
+    /// background.
     pub fn on_message(
         &self,
         callback: impl Fn(RemoteMessage) + 'static,

@@ -25,9 +25,13 @@ internal object RustStart {
     @Volatile
     private var isStarted = false
 
-    /** Runs [call] now, or after the earlier ones once Rust has started. Works from any thread. */
+    /**
+     * Runs [call] now, or after the earlier ones once Rust has started. Works from any thread.
+     * Throws when this app cannot start Rust yet.
+     */
     fun whenStarted(context: Context, call: () -> Unit) {
         if (!isStarted) {
+            findLibrary(context)
             synchronized(waiting) {
                 if (!isStarted) {
                     waiting.add(call)
@@ -46,7 +50,7 @@ internal object RustStart {
         }
         if (isStarted) return
         WhiskerApplication.initialize(context)
-        load(context)
+        findLibrary(context).load()
         startRuntime()
         finish()
     }
@@ -64,13 +68,13 @@ internal object RustStart {
     }
 
     /** Replaced in tests. */
-    internal var load: (Context) -> Unit = { context ->
+    internal var findLibrary: (Context) -> RustLibrary = { context ->
         val library = try {
             Class.forName(LIBRARY, true, context.classLoader)
         } catch (missing: ClassNotFoundException) {
             throw IllegalStateException("only an app that Whisker generates can start Rust without a WhiskerView", missing)
         }
-        (library.getField("INSTANCE").get(null) as RustLibrary).load()
+        library.getField("INSTANCE").get(null) as RustLibrary
     }
 
     /** Replaced in tests. */
