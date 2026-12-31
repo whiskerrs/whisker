@@ -295,6 +295,8 @@ fn encode(argument: &Argument<'_>) -> Words {
         Argument::Integer(number) | Argument::Call(number) => words(*number),
         Argument::Number(value) => words(value.to_bits() as i64),
         Argument::Case(position) => [*position, 0],
+        // The page has only one.
+        Argument::Window => [0, 0],
         Argument::Text(text) => [text.as_ptr() as u32, text.len() as u32],
         Argument::Bytes(bytes) | Argument::Borrowed(bytes) => {
             [bytes.as_ptr() as u32, bytes.len() as u32]

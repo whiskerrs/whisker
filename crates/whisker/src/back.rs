@@ -25,7 +25,8 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use whisker_runtime::reactive::{Owner, RwSignal};
+use whisker_runtime::reactive::{Owner, RwSignal, on_cleanup};
+use whisker_runtime::window_host;
 
 struct Entry {
     id: u64,
@@ -45,6 +46,12 @@ struct BackState {
     revision: RwSignal<u64>,
 }
 
+#[derive(Clone)]
+struct Exit {
+    window: *mut std::ffi::c_void,
+    leave: Rc<dyn Fn()>,
+}
+
 type SharedBackState = Rc<RefCell<BackState>>;
 
 whisker_runtime::window_local! {
@@ -56,7 +63,8 @@ whisker_runtime::window_local! {
 }
 
 whisker_runtime::runtime_local! {
-    static EXIT_APP: RefCell<Option<Rc<dyn Fn()>>> = RefCell::default();
+    /// One for each window that can leave the app, from the oldest to the newest.
+    static EXIT_APP: RefCell<Vec<Exit>> = RefCell::default();
 }
 
 fn state() -> SharedBackState {
@@ -150,20 +158,33 @@ pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
 /// handler once the user confirms leaving. No-op where no platform
 /// exit is wired (iOS, or no router mounted).
 pub fn exit_app() {
-    let f = EXIT_APP.with(|exit| exit.borrow().clone());
-    if let Some(f) = f {
-        f();
+    let here = window_host();
+    let exit = EXIT_APP.with(|exits| {
+        let exits = exits.borrow();
+        let own = exits.iter().rfind(|exit| exit.window == here);
+        own.or(exits.last()).cloned()
+    });
+    if let Some(exit) = exit {
+        (exit.leave)();
     }
 }
 
 /// Framework wiring: install the platform exit implementation
 /// [`exit_app`] calls. Registered by the platform gesture component.
 pub fn set_exit_impl(f: impl Fn() + 'static) {
-    let f = whisker_runtime::lifetime::Scoped::new(f);
-    let f: Rc<dyn Fn()> = Rc::new(move || {
-        f.with(|f| f());
+    let leave: Rc<dyn Fn()> = Rc::new(f);
+    let exit = Exit {
+        window: window_host(),
+        leave: leave.clone(),
+    };
+    EXIT_APP.with(|exits| exits.borrow_mut().push(exit));
+    on_cleanup(move || {
+        EXIT_APP.with(|exits| {
+            exits
+                .borrow_mut()
+                .retain(|exit| !Rc::ptr_eq(&exit.leave, &leave))
+        });
     });
-    EXIT_APP.with(|exit| exit.replace(Some(f)));
 }
 
 /// Framework wiring: whether an active (non-paused) handler exists
@@ -292,7 +313,13 @@ mod tests {
             let hits = Rc::new(Cell::new(0));
             let h = hits.clone();
             exit_app();
-            set_exit_impl(move || h.set(h.get() + 1));
+            let older = Owner::new(None);
+            older.with(|| set_exit_impl(move || h.set(h.get() + 1)));
+            let newer = Owner::new(None);
+            newer.with(|| set_exit_impl(|| panic!("its owner is gone")));
+            newer.dispose();
+            exit_app();
+            older.dispose();
             exit_app();
             assert_eq!(hits.get(), 1);
         });

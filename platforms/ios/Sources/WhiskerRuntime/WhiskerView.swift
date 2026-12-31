@@ -152,7 +152,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     private func mountWhenSized() {
         let viewport = logicalBounds
         guard hostToken == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
-        let token = Unmanaged.passRetained(HostToken(self)).toOpaque()
+        let token = Unmanaged.passRetained(ModuleWindow(self)).toOpaque()
         hostToken = token
         // Its initializer captures `weak self`, which `unmount` cannot do inside `deinit`.
         _ = scene
@@ -177,7 +177,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
             requestFrame()
         } else {
-            Unmanaged<HostToken>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }
@@ -397,7 +397,7 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
         releaseScrollers()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
-            Unmanaged<HostToken>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }

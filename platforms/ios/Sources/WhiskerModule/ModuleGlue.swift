@@ -58,8 +58,6 @@ public enum ModuleGlue {
         Int64, UInt32, UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?
     ) -> Void
 
-    public static let context = ModuleContext()
-
     /// The number that ends the object instead of calling a handler.
     static let end = UInt32.max
 
@@ -147,6 +145,7 @@ public enum ModuleGlue {
     public static func applyViews(
         _ frame: UnsafeRawBufferPointer,
         frames: WhiskerFrameHost? = nil,
+        whiskerView: WhiskerPlatformView? = nil,
         find: (UInt64) -> (ModuleView & ModuleViewMethods)?,
         place: (UInt64, ModuleView & ModuleViewMethods) -> Void
     ) {
@@ -164,7 +163,8 @@ public enum ModuleGlue {
             if kind == 0 {
                 let id: Int64 = reader.integer()
                 let glue = views[reader.integer() - 1]
-                let context = ViewContext(frames: frames.map(ViewFrames.init))
+                let context = ViewContext(
+                    frames: frames.map(ViewFrames.init), whiskerView: whiskerView)
                 let created = glue.create(context)
                 created.run = glue.run
                 created.frames = context.frames
@@ -299,6 +299,18 @@ public enum ModuleGlue {
     }
 }
 
+/// What Rust knows a window by. It does not keep the view, because the window closes when nothing
+/// else keeps it. Used by the runtime. Not an API for module authors.
+public final class ModuleWindow {
+    public private(set) weak var view: WhiskerPlatformView?
+
+    public init(_ view: WhiskerPlatformView) { self.view = view }
+
+    public static func from(_ data: UnsafeMutableRawPointer) -> ModuleWindow {
+        Unmanaged<ModuleWindow>.fromOpaque(data).takeUnretainedValue()
+    }
+}
+
 /// The arguments and the answer of one call from Rust. Argument 0 is the object.
 public struct ModuleCall {
     fileprivate let arguments: UnsafePointer<WhiskerMobileModuleArgument>
@@ -342,6 +354,12 @@ public struct ModuleCall {
     public func packed<T>(_ index: Int, _ read: (inout ModuleReader) -> T) -> T {
         var reader = ModuleReader(bytes: bytes(index))
         return read(&reader)
+    }
+
+    /// What a constructor receives. `index` is the argument with the window.
+    public func context(_ index: Int) -> ModuleContext {
+        let window: UnsafeMutableRawPointer? = .init(bitPattern: Int(arguments[index].integer))
+        return ModuleContext(window: window.map(ModuleWindow.from))
     }
 
     public func attach(_ created: ModuleObject) {

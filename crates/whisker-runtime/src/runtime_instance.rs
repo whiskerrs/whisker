@@ -1354,6 +1354,12 @@ impl RuntimeInstance {
         self.context.is_entered()
     }
 
+    /// Sets what [`crate::window_host`] returns in this window.
+    #[doc(hidden)]
+    pub fn set_host(&self, host: *mut std::ffi::c_void) {
+        self.window.host.set(host);
+    }
+
     /// Runs `work` as soon as the Rust code that is running now has returned.
     #[doc(hidden)]
     pub fn after_current_work(&self, work: impl FnOnce() + 'static) {

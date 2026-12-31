@@ -4,10 +4,9 @@
 > handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
 > Rust on every platform. Views work on every platform, without children. An
 > annotation or type that is not implemented yet is a compile error.
-> `ModuleContext` and `ViewContext` have the application context and the
-> Activity on Android, and the window and view controller on iOS and macOS.
-> `ModuleContext` also has `launchForResult` on Android, but not
-> `registerForResult`. `AppEvents` works on iOS, with the methods of the
+> [`ModuleContext` and `ViewContext`](#modulecontext) have what the contract
+> lists for Android, iOS, and macOS, except for `registerForResult`. On the
+> other Hosts they do not have it yet. `AppEvents` works on iOS, with the methods of the
 > notification center and the two questions about the status bar, and on
 > Android, with `onActivityPreCreated`.
 > Which kind of API a module should offer is described in

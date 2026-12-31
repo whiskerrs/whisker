@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 /**
  * Opens the screen of [contract] and waits for its result.
  *
- * Throws [ModuleError.Host] when no `ComponentActivity` shows a Whisker view, and
+ * Throws [ModuleError.Host] when no `ComponentActivity` shows the window, and
  * [ModuleError.Detached] when Android ends the Activity before the result arrives. When the
  * caller stops waiting, the opened screen stays and its result is dropped.
  */

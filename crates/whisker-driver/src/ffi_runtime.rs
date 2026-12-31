@@ -317,6 +317,7 @@ pub unsafe fn create(
         }),
         host,
     });
+    mobile.runtime.set_host(module_data);
     let start = {
         let mobile = mobile.clone();
         move || {
@@ -448,6 +449,7 @@ pub unsafe fn destroy(handle: *mut c_void) {
         return;
     }
     mobile.modules.detach();
+    mobile.runtime.set_host(std::ptr::null_mut());
     mobile.host.close();
     let waiting = Rc::clone(&mobile);
     mobile.runtime.after_current_work(move || waiting.unmount());

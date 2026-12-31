@@ -6,7 +6,7 @@ final class SafeArea: SafeAreaSpec {
 
     init(context: ModuleContext) {
         super.init()
-        registration = WhiskerInsetsDispatcher.addListener { [weak self] insets in
+        registration = WhiskerInsetsDispatcher.addListener(context) { [weak self] insets in
             self?.onChange(
                 SafeAreaInsets(
                     top: Double(insets.top),

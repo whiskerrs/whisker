@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 36
+#define WHISKER_MOBILE_ABI_MINOR 37
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -104,6 +104,11 @@
  * A `&[u8]`, to which `text` points during the call.
  */
 #define WHISKER_MODULE_ARGUMENT_BORROWED 5
+
+/**
+ * The integer is the `module_data` of the window that the call belongs to, or 0.
+ */
+#define WHISKER_MODULE_ARGUMENT_WINDOW 6
 
 #define WHISKER_MODULE_ANSWER_BYTES 0
 

@@ -34,6 +34,8 @@ thread_local! {
     static DEMO: RefCell<Option<ModuleSubscription>> = const { RefCell::new(None) };
     static NODE: Cell<u64> = const { Cell::new(0) };
     static REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// The `module_data` of the next window.
+    static HOST: Cell<usize> = const { Cell::new(0) };
     static STARTED: RefCell<Vec<Finish>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -383,7 +385,7 @@ fn open() -> *mut c_void {
             data,
             invoke,
             observe,
-            data,
+            HOST.get() as *mut c_void,
             application,
             || 0,
         )
@@ -808,6 +810,37 @@ fn a_window_that_cannot_start_while_another_one_runs_stays_empty() {
     unsafe { destroy(failed.get()) };
     assert_eq!(windows(), 1);
     finish(HANDLE.get());
+}
+
+#[test]
+fn code_knows_the_host_of_its_window() {
+    fn host(handle: *mut c_void) -> usize {
+        // SAFETY: the handle is live.
+        let mobile = unsafe { borrow(handle) }.unwrap();
+        mobile
+            .runtime
+            .run(|| whisker_runtime::window_host() as usize)
+    }
+
+    HOST.set(1);
+    let first = mount();
+    HOST.set(2);
+    let second = open();
+    assert_eq!((host(first), host(second)), (1, 2));
+    assert!(
+        shared_runtime()
+            .enter(whisker_runtime::window_host)
+            .is_null()
+    );
+    // SAFETY: the handle is live.
+    let mobile = unsafe { borrow(second) }.unwrap();
+    mobile.runtime.run(|| {
+        assert_eq!(whisker_runtime::window_host() as usize, 2);
+        // SAFETY: nothing uses the handle afterwards.
+        unsafe { destroy(second) };
+        assert!(whisker_runtime::window_host().is_null());
+    });
+    finish(first);
 }
 
 fn windows() -> usize {

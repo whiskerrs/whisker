@@ -17,27 +17,47 @@ public enum ModuleError: Error, Equatable {
 }
 
 /// What a module's class receives when Rust creates it.
+///
+/// It belongs to the window that Rust created the object in, which is one `WhiskerView`. An object
+/// in `runtime_local!` has no window, so its context follows the frontmost one.
 public final class ModuleContext {
-    public init() {}
+    private let own: ModuleWindow?
+
+    /// Follows the frontmost window.
+    public convenience init() { self.init(window: nil) }
+
+    init(window: ModuleWindow?) { own = window }
+
+    /// The `WhiskerView` of the window. `nil` while there is none on screen.
+    public var whiskerView: WhiskerPlatformView? {
+        guard let own else { return WhiskerInsetsDispatcher.current }
+        return own.view.flatMap { $0.window == nil ? nil : $0 }
+    }
 
     #if canImport(UIKit)
-    /// The window of the frontmost Whisker view. `nil` when there is none.
-    public var window: UIWindow? { WhiskerInsetsDispatcher.current?.window }
+    /// The system's window that shows `whiskerView`. `nil` when there is none.
+    public var window: UIWindow? { whiskerView?.window }
 
     /// The view controller on top of `window`, over which another one can be presented.
-    public var viewController: UIViewController? {
-        var top = window?.rootViewController
-        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
-        return top
-    }
+    public var viewController: UIViewController? { window?.topViewController }
     #else
-    /// The window of the frontmost Whisker view. `nil` when there is none.
-    public var window: NSWindow? { WhiskerInsetsDispatcher.current?.window }
+    /// The system's window that shows `whiskerView`. `nil` when there is none.
+    public var window: NSWindow? { whiskerView?.window }
 
     /// The content view controller of `window`. `nil` in a window that has none.
     public var viewController: NSViewController? { window?.contentViewController }
     #endif
 }
+
+#if canImport(UIKit)
+extension UIWindow {
+    fileprivate var topViewController: UIViewController? {
+        var top = rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+}
+#endif
 
 /// The space that layout has for the content of a View, in points.
 public struct MeasureSpace {
@@ -52,7 +72,13 @@ public final class ViewContext {
     /// `nil` in tests.
     let frames: ViewFrames?
 
-    init(frames: ViewFrames?) { self.frames = frames }
+    /// The `WhiskerView` that the View is placed in. `nil` in tests.
+    public private(set) weak var whiskerView: WhiskerPlatformView?
+
+    init(frames: ViewFrames?, whiskerView: WhiskerPlatformView?) {
+        self.frames = frames
+        self.whiskerView = whiskerView
+    }
 
     /// Calls `callback` once before Whisker's own update of the next frame, with the time in
     /// seconds, unless the View has ended by then.
@@ -61,17 +87,17 @@ public final class ViewContext {
     }
 
     #if canImport(UIKit)
-    /// The window of the frontmost Whisker view. `nil` when there is none.
-    public var window: UIWindow? { ModuleGlue.context.window }
+    /// The system's window that shows `whiskerView`. `nil` when there is none.
+    public var window: UIWindow? { whiskerView?.window }
 
     /// The view controller on top of `window`, over which another one can be presented.
-    public var viewController: UIViewController? { ModuleGlue.context.viewController }
+    public var viewController: UIViewController? { window?.topViewController }
     #else
-    /// The window of the frontmost Whisker view. `nil` when there is none.
-    public var window: NSWindow? { ModuleGlue.context.window }
+    /// The system's window that shows `whiskerView`. `nil` when there is none.
+    public var window: NSWindow? { whiskerView?.window }
 
     /// The content view controller of `window`. `nil` in a window that has none.
-    public var viewController: NSViewController? { ModuleGlue.context.viewController }
+    public var viewController: NSViewController? { window?.contentViewController }
     #endif
 }
 

@@ -421,9 +421,10 @@ fn glue(
         .collect();
     writeln!(
         out,
-        "        case {}:\n            let host: {}.Type = {host}.self\n            call.attach(try host.init(context: ModuleGlue.context{arguments}))",
+        "        case {}:\n            let host: {}.Type = {host}.self\n            call.attach(try host.init(context: call.context({}){arguments}))",
         syntax::CREATE,
-        name(&methods.trait_name.unraw().to_string())
+        name(&methods.trait_name.unraw().to_string()),
+        constructor.arguments.len() + 1
     )?;
     writeln!(
         out,

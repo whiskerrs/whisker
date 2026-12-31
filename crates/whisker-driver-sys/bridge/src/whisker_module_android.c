@@ -111,6 +111,9 @@ static void call_module(void* data, uint32_t number,
             case WHISKER_MODULE_ARGUMENT_NUMBER:
                 memcpy(&values[i].d, &arguments[i].integer, sizeof(jdouble));
                 break;
+            case WHISKER_MODULE_ARGUMENT_WINDOW:
+                values[i].l = whisker_android_view((void*)(uintptr_t)arguments[i].integer);
+                break;
             default:
                 values[i].j = arguments[i].integer;
         }
