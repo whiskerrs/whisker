@@ -749,16 +749,17 @@ class Card(context: ViewContext) : CardSpec() {
 
 - **The class adds `container` before the constructor returns.** Otherwise the
   app stops with an error that names the class. Reading `container` in a View
-  without `children` stops the app too. In an author's own test it is an empty
-  view.
+  without `children` stops the app too. With the `ViewContext(context)` that a
+  test on Android creates, it is an empty view.
 - **`container` has to cover the whole View.** It fills its superview by
   default. Space around the children is `padding` in the style of the element,
   not a margin of the Host class. A component whose content is larger than
   itself, such as a scroll view, does not fit this contract.
 - The view of the class covers everything inside the border, including the
   padding. The View of a module without `children` only covers the content box.
-- Rounded corners do not clip the view or the children. `overflow: hidden` clips
-  both, as in `View`.
+- Rounded corners alone clip neither the children nor the view of the class,
+  whose corners then cover those of the border. `overflow: hidden` clips both. The
+  View of a module without `children` is always clipped.
 - `visibility: hidden` also hides children that are `visible`.
 - `children` and `#[measure]` in one View are a compile error.
 - Where no Host class exists, the children show as in a `View`.
@@ -951,8 +952,8 @@ answer with `Ask("frame", timestamp)`, which returns `std::optional<Value>`. Sev
 arguments are an array. A `NativeSurface` is not one of them but the last parameter of
 `Ask`.
 
-On a platform without an implementation, a View is an empty box, and Whisker logs
-a warning once for each type. Its operations do nothing.
+On a platform without an implementation, a View is an empty box that shows its
+children, if it can have them, and Whisker logs a warning once for each type. Its operations do nothing.
 
 A View that works on every frame uses `ViewContext.requestFrame`. It calls the
 callback once, before Whisker's own update of the next frame, with the time in
@@ -969,6 +970,9 @@ one for each frame. In C++, `RequestFrame()` leads to `OnFrame`.
 | Android, iOS, macOS | `whiskerView`. When an app embeds Whisker in part of a screen, safe area depends on its position |
 | Linux | `gtk::Window` |
 | Windows | The window's `HWND`, as `Option<*mut c_void>` |
+
+`ViewContext` also has `requestFrame`, and [`container`](#children) for a View with
+`children`.
 
 Everything except `applicationContext` and the two result functions can be absent.
 Work that needs no Activity uses `applicationContext` and never has to wait.
