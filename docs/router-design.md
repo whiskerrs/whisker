@@ -205,6 +205,12 @@ iOS uses a slide transition, Android uses its native-style transition, and
 Web/Desktop switch screens immediately. An explicit `transition` on the
 `Route` overrides that default on every platform.
 
+A route's transition poses both screens of its run: its own (`Role::Top`)
+and the one beneath (`Role::Under`), on push and on pop. So a tab root slides
+aside under a `slide()` screen and stays put under a `modal()` one, whatever
+transition the tab root itself has. Further down the stack, each screen rests
+in the `Under` pose of the screen directly above it.
+
 A `replace` transition pairs the incoming screen (`Role::Top`) with the
 replaced screen (`Role::Under`) using the incoming route's transition and
 one controller. The outgoing content remains paused while its wrapper

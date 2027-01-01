@@ -530,7 +530,7 @@ fn reconcile_stack(
             if idx == 0 {
                 // First entry: already present, no animation.
                 w.ctrl.set_value(1.0);
-                set_pose(&w, &w.ctrl.clone(), Role::Top, Direction::Push);
+                set_top_pose(&w, &w.ctrl.clone(), Direction::Push);
                 live.borrow_mut().push(w);
             } else {
                 // Real push: drive the new top's controller 0 → 1 and
@@ -541,7 +541,7 @@ fn reconcile_stack(
                 // pose) then repoint the bindings.
                 let drive = w.ctrl.clone();
                 w.ctrl.set_value(0.0);
-                set_pose(&w, &drive, Role::Top, Direction::Push);
+                set_top_pose(&w, &drive, Direction::Push);
                 {
                     let l = live.borrow();
                     if let Some(under) = l.last() {
@@ -549,7 +549,7 @@ fn reconcile_stack(
                         // The presentation effect belongs to `owner`, not this
                         // child owner, and therefore still animates in lockstep.
                         under.content_owner.pause();
-                        set_pose(under, &drive, Role::Under, Direction::Push);
+                        set_under_pose(under, &w.transition, &drive, Direction::Push);
                     }
                 }
                 cover_on_finish(&w, live, idx, &drive);
@@ -605,7 +605,7 @@ fn reconcile_stack(
             let entry = &stack.history[top_idx];
             let w = mount_wrapper(handle, slot, top_idx, entry);
             w.ctrl.set_value(1.0);
-            set_pose(&w, &w.ctrl.clone(), Role::Top, Direction::Push);
+            set_top_pose(&w, &w.ctrl.clone(), Direction::Push);
             live.borrow_mut().insert(top_idx, w);
         }
     }
@@ -643,11 +643,14 @@ fn reconcile_stack(
             let drive = w.ctrl.clone();
             let instant = w.transition.is_instant();
             w.ctrl.set_value(0.0);
-            set_pose(&w, &drive, Role::Top, Direction::Push);
-            old.pose_ctrl.set(drive.clone());
-            old.pose_role.set(Role::Under);
-            old.pose_mode
-                .set(PoseMode::Transition(w.transition.clone(), Direction::Push));
+            set_top_pose(&w, &drive, Direction::Push);
+            set_under_pose(&old, &w.transition, &drive, Direction::Push);
+            if !old.transition.opaque() {
+                let l = live.borrow();
+                if let Some(under) = top_idx.checked_sub(1).and_then(|i| l.get(i)) {
+                    set_under_pose(under, &w.transition, &drive, Direction::Push);
+                }
+            }
             live.borrow_mut().insert(top_idx, w);
 
             cover_on_finish(&live.borrow()[top_idx], live, top_idx, &drive);
@@ -713,7 +716,7 @@ fn reconcile_stack(
                 if !pose_animating {
                     // Steady top: own controller, fully present (0%).
                     w.ctrl.set_value(1.0);
-                    set_pose(w, &w.ctrl.clone(), Role::Top, Direction::Push);
+                    set_top_pose(w, &w.ctrl.clone(), Direction::Push);
                 }
             } else {
                 w.content_owner.pause();
@@ -725,7 +728,7 @@ fn reconcile_stack(
                         w.covered.set(buried);
                     }
                     w.ctrl.set_value(1.0);
-                    set_pose(w, &w.ctrl.clone(), Role::Under, Direction::Push);
+                    set_under_pose(w, &l[i + 1].transition, &w.ctrl.clone(), Direction::Push);
                 }
             }
             let _ = w.key;
@@ -825,7 +828,7 @@ fn run_pop(
     // and writes the coordinated pose. We `reverse()` from the controller's
     // *current* value: after a push that is 1.0; on a swipe-back commit it
     // is the scrubbed value, so the slide-out continues from the finger.
-    set_pose(&popped, &drive, Role::Top, Direction::Pop);
+    set_top_pose(&popped, &drive, Direction::Pop);
 
     let survivor_index = live.borrow().len().checked_sub(1);
     let survivor_handle = {
@@ -835,7 +838,7 @@ fn run_pop(
             // runs, so its content can safely become reactive again.
             w.content_owner.resume();
             w.covered.set(false);
-            set_pose(w, &drive, Role::Under, Direction::Pop);
+            set_under_pose(w, &transition, &drive, Direction::Pop);
             SurvivorHandle {
                 wrapper: w.wrapper,
                 barrier: w.barrier,
@@ -1125,13 +1128,27 @@ fn detach(slot: Element, barrier: Option<Element>, wrapper: Element) {
     remove_child(slot, wrapper);
 }
 
-/// Point `w`'s pose at controller `c` playing `role` in `direction`, in the
-/// normal route-transition mode (resets any predictive-back preview).
-fn set_pose(w: &StackWrapper, c: &AnimationController, role: Role, direction: Direction) {
+/// Point `w`'s pose at controller `c` as the top screen, in the normal
+/// route-transition mode (resets any predictive-back preview).
+fn set_top_pose(w: &StackWrapper, c: &AnimationController, direction: Direction) {
     w.pose_ctrl.set(c.clone());
-    w.pose_role.set(role);
+    w.pose_role.set(Role::Top);
     w.pose_mode
         .set(PoseMode::Transition(w.transition.clone(), direction));
+}
+
+/// Point `w`'s pose at controller `c` as the screen beneath one that uses the
+/// transition `above`, which decides how `w` moves.
+fn set_under_pose(
+    w: &StackWrapper,
+    above: &RouteTransition,
+    c: &AnimationController,
+    direction: Direction,
+) {
+    w.pose_ctrl.set(c.clone());
+    w.pose_role.set(Role::Under);
+    w.pose_mode
+        .set(PoseMode::Transition(above.clone(), direction));
 }
 
 /// Tear down a popped wrapper immediately (no animation).

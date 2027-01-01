@@ -236,7 +236,15 @@ pub(super) fn begin_with_mode(nav: &RouterHandle, mode: PoseMode) -> Option<Stac
         // changes navigation state, so a repeated static route such as
         // `detail/:id` keeps the revealed entry's own params during preview.
         point(top, ctrl, Role::Top, mode.clone());
-        point(under, ctrl, Role::Under, mode);
+        let under_mode = match under.mode.get_untracked() {
+            // Already on screen beneath a translucent top, so another
+            // transition's pose would make it jump.
+            PoseMode::Transition(above, _) if !predictive && !bridge.top_opaque => {
+                PoseMode::Transition(above, transition::Direction::Pop)
+            }
+            _ => mode,
+        };
+        point(under, ctrl, Role::Under, under_mode);
         for covered in &bridge.back_reveals {
             covered.set(false);
         }
