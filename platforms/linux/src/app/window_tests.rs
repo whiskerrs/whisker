@@ -219,3 +219,34 @@ fn a_second_launch_reaches_the_app_that_runs() {
         assert_eq!(LOG.take(), expected);
     });
 }
+
+#[test]
+fn a_launch_while_the_app_ends_starts_it_again() {
+    const STARTED_AGAIN: i32 = 7;
+    thread_local!(static SECOND: Cell<Option<std::process::Child>> = const { Cell::new(None) });
+
+    fn app() {
+        if std::env::var_os("WHISKER_TEST_LAUNCH").is_some() {
+            std::process::exit(STARTED_AGAIN);
+        }
+        let options = WindowOptions::new("slow to close");
+        let content = || {
+            on_cleanup(|| {
+                let test = "app::window_tests::a_launch_while_the_app_ends_starts_it_again";
+                SECOND.set(Some(launch_again(test)));
+                std::thread::sleep(Duration::from_millis(500));
+            });
+            render! { View {} }
+        };
+        window::open(options, content).unwrap();
+        app::exit();
+    }
+
+    gtk::test_synced(|| {
+        let config = LinuxAppConfig::new("ends");
+        let id = Some("rs.whisker.ends");
+        run(config, id, Application::Startup(app), || 0).unwrap();
+        let status = SECOND.take().unwrap().wait().unwrap();
+        assert_eq!(status.code(), Some(STARTED_AGAIN));
+    });
+}

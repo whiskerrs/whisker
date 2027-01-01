@@ -41,33 +41,24 @@ pub(crate) fn run(
             });
         })
     });
-    let app = gtk::Application::builder()
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
-        .build();
-    if let Some(app_id) = app_id {
-        // An installed copy of the app does not take the place of one under development.
-        let suffix = if cfg!(feature = "hot-reload") {
-            ".dev"
-        } else {
-            ""
-        };
-        let app_id = format!("{app_id}{suffix}");
-        if gio::Application::id_is_valid(&app_id) {
-            app.set_application_id(Some(&app_id));
-        } else {
-            eprintln!("whisker: Linux does not accept the ID {app_id}, so the app can run twice");
-        }
-    }
-    app.connect_command_line(|app, _| {
-        app.activate();
-        glib::ExitCode::SUCCESS
-    });
+    let app_id = app_id.and_then(registered_id);
+    let arguments: Vec<_> = std::env::args_os()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
     let failure = Rc::new(RefCell::new(None));
-    {
-        let failure = Rc::clone(&failure);
-        let started = Cell::new(false);
+    let started = Rc::new(Cell::new(false));
+    for attempt in 0.. {
+        let app = gtk::Application::builder()
+            .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+            .build();
+        app.set_application_id(app_id.as_deref());
+        app.connect_command_line(|app, _| {
+            app.activate();
+            glib::ExitCode::SUCCESS
+        });
+        let (failure, config, started_now) = (failure.clone(), config.clone(), started.clone());
         app.connect_activate(move |app| {
-            if started.replace(true) {
+            if started_now.replace(true) {
                 return reopen();
             }
             if let Err(error) = activate(app, &config, application, application_hash) {
@@ -75,9 +66,15 @@ pub(crate) fn run(
                 app.quit();
             }
         });
+        let told = app.run_with_args(&arguments) == glib::ExitCode::SUCCESS;
+        if started.get() || told {
+            break;
+        }
+        // The process that ran the app can end before it takes this launch.
+        if attempt == 10 {
+            return Err(LinuxError("reach the app that runs over D-Bus".into()));
+        }
     }
-    let arguments = std::env::args_os().map(|argument| argument.to_string_lossy().into_owned());
-    app.run_with_args(&arguments.collect::<Vec<_>>());
     close_all_windows();
     end_shared_runtime();
     match failure.borrow_mut().take() {
@@ -110,6 +107,22 @@ fn activate(
     // GTK ends an application without a window otherwise. `app::exit()` ends this one.
     std::mem::forget(app.hold());
     Ok(())
+}
+
+/// The ID that stands for the app on D-Bus. An installed copy of the app does not take the place of
+/// one under development.
+fn registered_id(app_id: &str) -> Option<String> {
+    let suffix = if cfg!(feature = "hot-reload") {
+        ".dev"
+    } else {
+        ""
+    };
+    let app_id = format!("{app_id}{suffix}");
+    if gio::Application::id_is_valid(&app_id) {
+        return Some(app_id);
+    }
+    eprintln!("whisker: Linux does not accept the ID {app_id}, so the app can run twice");
+    None
 }
 
 fn reopen() {
