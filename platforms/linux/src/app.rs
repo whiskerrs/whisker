@@ -69,7 +69,7 @@ pub(crate) fn run(
             }
         });
         let told = app.run_with_args(&arguments) == glib::ExitCode::SUCCESS;
-        if started.get() || told {
+        if started.get() || told || app_id.is_none() {
             break;
         }
         // The process that ran the app can end before it takes this launch.
