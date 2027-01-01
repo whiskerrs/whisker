@@ -383,7 +383,8 @@ pub mod __driver_runtime {
     };
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
-        dispatch_resource_event, dispatch_wheel, drive_background, pause, resume, tick,
+        dispatch_resource_event, dispatch_wheel, drive_background, pause, present_bytes, resume,
+        tick,
     };
     #[cfg(not(target_os = "windows"))]
     pub use whisker_driver::host_loop::use_platform_loop;
