@@ -364,7 +364,7 @@ mod tests {
                 .registration_for_name("example.maps/Map")
                 .unwrap()
                 .element_type,
-            ElementTypeId::new(5).unwrap()
+            ElementTypeId::new(6).unwrap()
         );
         assert!(
             registry
