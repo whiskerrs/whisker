@@ -21,7 +21,7 @@ static jmethodID g_resource_command;
 static jclass g_measure_response_class;
 static jfieldID g_measure_response_longs, g_measure_response_ints, g_measure_response_floats, g_measure_response_paragraphs, g_measure_response_layouts;
 typedef struct { jclass cls; jmethodID init; } ValueCtor;
-static jclass g_string_class, g_string_array_class, g_float_array_class, g_byte_array_class;
+static jclass g_string_class, g_string_array_class, g_byte_array_class;
 static jclass g_boolean_class, g_long_class, g_double_class, g_list_class, g_map_class, g_collection_class, g_map_entry_class;
 static jclass g_array_list_class, g_linked_hash_map_class, g_value_class, g_value_kt_class;
 static jobject g_utf8, g_value_null;
@@ -209,14 +209,6 @@ static jobject raw_to_value(JNIEnv* env, const WhiskerValueRaw* raw) {
         }
         default: return raw_to_value(env, NULL);
     }
-}
-
-static jfloatArray floats(JNIEnv* env, const float* values, size_t count) {
-    // An empty payload clears collections such as box shadows; null means absent.
-    if (values == NULL && count != 0) return NULL;
-    jfloatArray result = (*env)->NewFloatArray(env, (jsize)count);
-    if (result && count != 0) (*env)->SetFloatArrayRegion(env, result, 0, (jsize)count, values);
-    return result;
 }
 
 static jstring font_setting(JNIEnv* env, const uint8_t tag[4], double value, bool integer) {
@@ -822,7 +814,7 @@ static bool cache_value_refs(JNIEnv* env) {
 #define MID(slot, cls, name, sig) if ((slot = (*env)->GetMethodID(env, cls, name, sig)) == NULL) return false;
 #define CTOR(slot, nested, sig) CLASS(slot.cls, "rs/whisker/runtime/WhiskerValue$" nested) MID(slot.init, slot.cls, "<init>", sig)
     CLASS(g_string_class, "java/lang/String") CLASS(g_string_array_class, "[Ljava/lang/String;")
-    CLASS(g_float_array_class, "[F") CLASS(g_byte_array_class, "[B")
+    CLASS(g_byte_array_class, "[B")
     CLASS(g_boolean_class, "java/lang/Boolean") CLASS(g_long_class, "java/lang/Long") CLASS(g_double_class, "java/lang/Double")
     CLASS(g_list_class, "java/util/List") CLASS(g_map_class, "java/util/Map") CLASS(g_collection_class, "java/util/Collection")
     CLASS(g_map_entry_class, "java/util/Map$Entry") CLASS(g_array_list_class, "java/util/ArrayList")
