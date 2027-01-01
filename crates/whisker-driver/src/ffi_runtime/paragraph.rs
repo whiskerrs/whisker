@@ -25,7 +25,7 @@ impl MobileParagraphs {
     }
 }
 
-fn paragraph_value(
+pub(super) fn paragraph_value(
     payload: &TextMeasurePayload,
     paints: &[TextPaintRun],
     geometry: Option<&whisker_engine::whisker_protocol::ParagraphMetrics>,

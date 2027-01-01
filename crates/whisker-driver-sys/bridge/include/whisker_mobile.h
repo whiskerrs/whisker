@@ -609,6 +609,11 @@ typedef void (*WhiskerMobileObserveModuleCallback)(void*,
                                                    bool);
 
 /**
+ * Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
+ */
+typedef void (*WhiskerMobilePresentBytesCallback)(void*, const uint8_t*, size_t);
+
+/**
  * One borrowed Host-to-Rust resource completion.
  */
 typedef struct WhiskerMobileResourceEvent {
@@ -933,6 +938,14 @@ extern void *whisker_view_create(float width,
                                  WhiskerMobileInvokeModuleCallback invoke_module,
                                  WhiskerMobileObserveModuleCallback observe_module,
                                  void *module_data);
+
+/**
+ * Sends every later frame to `present`, in place of the callback for frames. Must run before
+ * the first `whisker_view_tick`.
+ */
+extern void whisker_view_present_bytes(void *handle,
+                                       WhiskerMobilePresentBytesCallback present,
+                                       void *data);
 
 extern bool whisker_view_tick(void *handle,
                               double timestamp_ms,

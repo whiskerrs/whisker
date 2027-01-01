@@ -125,7 +125,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.operations = buffer.baseAddress
                 frame.operation_count = buffer.count
                 var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
+                XCTAssertTrue(scene.present(frame, response: &response))
                 XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
             }
         }
@@ -176,7 +176,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.operations = buffer.baseAddress
                 frame.operation_count = buffer.count
                 var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
+                XCTAssertTrue(scene.present(frame, response: &response))
                 XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
             }
         }
@@ -238,7 +238,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.operations = buffer.baseAddress
                 frame.operation_count = buffer.count
                 var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
+                XCTAssertTrue(scene.present(frame, response: &response))
                 XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
             }
         }
@@ -315,7 +315,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.operations = UnsafePointer(buffer.baseAddress!)
                 frame.operation_count = buffer.count
                 var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
+                XCTAssertTrue(scene.present(frame, response: &response))
                 XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
             }
         }
@@ -515,7 +515,7 @@ final class HostConformanceTests: XCTestCase {
         frame.operation_count = 0
         var response = WhiskerMobileApplyResponse()
 
-        XCTAssertTrue(scene.applyFrame(frame, response: &response))
+        XCTAssertTrue(scene.present(frame, response: &response))
         XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
         XCTAssertEqual(response.revision, 1)
     }
@@ -548,7 +548,7 @@ final class HostConformanceTests: XCTestCase {
             frame.operations = UnsafePointer(buffer.baseAddress!)
             frame.operation_count = buffer.count
             var response = WhiskerMobileApplyResponse()
-            XCTAssertTrue(view.applyFrame(frame, response: &response))
+            XCTAssertTrue(view.present(frame, response: &response))
             XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
         }
     }
@@ -591,7 +591,7 @@ final class HostConformanceTests: XCTestCase {
             frame.operations = UnsafePointer(buffer.baseAddress!)
             frame.operation_count = buffer.count
             var response = WhiskerMobileApplyResponse()
-            XCTAssertTrue(scene.applyFrame(frame, response: &response))
+            XCTAssertTrue(scene.present(frame, response: &response))
             XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
         }
 
@@ -1213,7 +1213,7 @@ final class HostConformanceTests: XCTestCase {
                         XCTAssertTrue(
                             view.registerRasterResource(id: resourceID, image: raster)
                         )
-                        XCTAssertTrue(view.applyFrame(frame, response: &response))
+                        XCTAssertTrue(view.present(frame, response: &response))
                         XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
                     }
                 }
@@ -2199,7 +2199,7 @@ private final class Driver {
                     }
                     frame.operation_count = buffer.count
                     var response = WhiskerMobileApplyResponse()
-                    guard view.applyFrame(frame, response: &response),
+                    guard view.present(frame, response: &response),
                           response.status == UInt8(WHISKER_APPLY_ACCEPTED) else {
                         throw Failure("UIKit Host rejected fixture frame")
                     }
@@ -2736,7 +2736,7 @@ private final class Driver {
                                 frame.operations = UnsafePointer(buffer.baseAddress!)
                                 frame.operation_count = buffer.count
                                 var response = WhiskerMobileApplyResponse()
-                                guard view.applyFrame(frame, response: &response),
+                                guard view.present(frame, response: &response),
                                       response.status == UInt8(WHISKER_APPLY_ACCEPTED) else {
                                     throw Failure("UIKit Host rejected scene fixture frame")
                                 }

@@ -723,6 +723,11 @@ class WhiskerView(context: Context) :
         targetRevision: Long,
     ): Int = scene.beginFrame(mode, epoch, baseRevision, targetRevision)
 
+    /** Applies a whole frame, whose memory is only valid during the call. */
+    fun presentBytesFromNative(frame: ByteBuffer) {
+        ModuleGlue.orCrash { scene.applyFrame(frame) }
+    }
+
     fun currentRevisionFromNative(): Long = scene.currentRevision()
 
     /**

@@ -26,6 +26,8 @@ pub fn frame_sink(
         capabilities: super::decode_host_capabilities(capabilities)
             .unwrap_or_else(|error| panic!("Host capability negotiation failed: {error}")),
         host: HostConnection::new(),
+        present_bytes: None,
+        bytes: Vec::new(),
     }
 }
 

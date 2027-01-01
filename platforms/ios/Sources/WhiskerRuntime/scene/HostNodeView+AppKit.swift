@@ -78,25 +78,16 @@ final class WhiskerNodeView: NSView {
     }
 
     func setAccessibility(_ raw: WhiskerValue) {
-        guard case .map(let value) = raw else { return }
-        let label = value["label"]?.asString
-        let hint = value["hint"]?.asString
-        let role = value["role"]?.asString
-        let identifier = value["identifier"]?.asString
-        let hidden = value["hidden"]?.asBool ?? false
-        let modal = value["modal"]?.asBool ?? false
-        let state: [String: WhiskerValue]
-        if case .map(let map) = value["state"] { state = map } else { state = [:] }
-        let hasSemantics = label != nil || hint != nil || role != nil
-            || state["disabled"]?.asBool != nil || state["selected"]?.asBool != nil
-            || state["checked"]?.asString != nil || state["expanded"]?.asBool != nil
+        if let value = HostAccessibility(raw) { setAccessibility(value) }
+    }
 
-        setAccessibilityLabel(label)
-        setAccessibilityHelp(hint)
-        setAccessibilityIdentifier(identifier ?? "")
-        setAccessibilityModal(modal)
-        setAccessibilityElement(!hidden && hasSemantics && role != "group")
-        let accessibilityRole: NSAccessibility.Role? = switch role {
+    func setAccessibility(_ value: HostAccessibility) {
+        setAccessibilityLabel(value.label)
+        setAccessibilityHelp(value.hint)
+        setAccessibilityIdentifier(value.identifier ?? "")
+        setAccessibilityModal(value.modal)
+        setAccessibilityElement(!value.hidden && value.hasSemantics && value.role != "group")
+        let accessibilityRole: NSAccessibility.Role? = switch value.role {
         case "button", "tab": .button
         case "link": .link
         case "image": .image
@@ -109,11 +100,11 @@ final class WhiskerNodeView: NSView {
         default: nil
         }
         setAccessibilityRole(accessibilityRole)
-        setAccessibilityEnabled(state["disabled"]?.asBool != true)
-        setAccessibilitySelected(state["selected"]?.asBool == true)
-        if let checked = state["checked"]?.asString {
+        setAccessibilityEnabled(value.disabled != true)
+        setAccessibilitySelected(value.selected == true)
+        if let checked = value.checked {
             setAccessibilityValue(checked == "mixed" ? 2 : (checked == "true" ? 1 : 0))
-        } else if let expanded = state["expanded"]?.asBool {
+        } else if let expanded = value.expanded {
             setAccessibilityExpanded(expanded)
             setAccessibilityValue(nil)
         } else {

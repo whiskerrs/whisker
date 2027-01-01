@@ -233,6 +233,12 @@ let whiskerIOSPresentFrame: WhiskerPresentFrame = { data, frame, response in
     return view.applyFrame(frame.pointee, response: &response.pointee)
 }
 
+let whiskerIOSPresentBytes: WhiskerMobilePresentBytesCallback = { data, bytes, count in
+    precondition(Thread.isMainThread, "Whisker frame presentation must run on the UI thread")
+    guard let data, let view = ModuleWindow.from(data).whiskerView else { return }
+    view.applyFrame(UnsafeRawBufferPointer(start: bytes, count: count))
+}
+
 let whiskerIOSResourceCommand: WhiskerResourceCommandHost = { data, command in
     guard let data, let command, let decoded = hostResourceCommand(command.pointee) else {
         return false

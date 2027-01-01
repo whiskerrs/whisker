@@ -117,6 +117,105 @@ final class HostScene {
         return true
     }
 
+    /// Applies a frame of `frame_bytes.rs`, which Rust has checked.
+    func applyFrame(_ bytes: UnsafeRawBufferPointer) {
+        var frame = FrameReader(bytes)
+        let snapshot = frame.u32() == UInt32(WHISKER_FRAME_SNAPSHOT)
+        let epoch = frame.u32()
+        let base = frame.u64()
+        let target = frame.u64()
+        precondition(
+            snapshot || (epoch == sceneEpoch && base == revision),
+            "a frame for revision \(epoch).\(base) of a scene at \(sceneEpoch).\(revision)"
+        )
+        eventGate.beginFrame()
+        defer { eventGate.endFrame() }
+        if snapshot { clear() }
+        var reordered = Set<UInt64>()
+        let length = Int(frame.u32())
+        var operations = FrameReader(frame.slice(length))
+        while !operations.isAtEnd { apply(&operations, reordered: &reordered) }
+        if !frame.isAtEnd { applyViews(frame.rest()) }
+        attachRoots()
+        refreshZOrderProjection(parentKeys: snapshot ? nil : reordered)
+        sceneEpoch = epoch
+        revision = target
+    }
+
+    /// Adds the parents whose children may have a new order to `reordered`, where 0 is the root.
+    private func apply(_ frame: inout FrameReader, reordered: inout Set<UInt64>) {
+        let tag = frame.u32()
+        let id = frame.u64()
+        if tag == UInt32(WHISKER_OP_CREATE) {
+            let element = Int(frame.u32())
+            precondition(createNode(id, elementType: element), "unknown element \(element)")
+            reordered.insert(0)
+            return
+        }
+        guard let node = nodes[id] else { preconditionFailure("operation \(tag) without a node") }
+        switch tag {
+        case UInt32(WHISKER_OP_DELETE):
+            reordered.insert(parents[id] ?? 0)
+            deleteNode(id)
+        case UInt32(WHISKER_OP_INSERT), UInt32(WHISKER_OP_MOVE):
+            let parent = frame.u64()
+            if tag == UInt32(WHISKER_OP_INSERT) { reordered.insert(0) }
+            reordered.insert(parent)
+            insertChild(parent: parent, child: id, index: Int(frame.u32()))
+        case UInt32(WHISKER_OP_REMOVE):
+            let parent = frame.u64()
+            reordered.formUnion([0, parent])
+            detachChild(parent: parent, child: id)
+        case UInt32(WHISKER_OP_LAYOUT):
+            applyLayout(id, node, border: frame.rect(), content: frame.rect())
+        case UInt32(WHISKER_OP_PAINT): applyPaint(node, frame.boxPaint())
+        case UInt32(WHISKER_OP_BACKGROUND_LAYERS):
+            node.boxPainter.updateBackgroundLayers(
+                frame.list { $0.backgroundLayer(resources) }.compactMap { $0 })
+            node.boxPaintDidChange()
+        case UInt32(WHISKER_OP_BOX_SHADOWS): node.setBoxShadows(frame.list { $0.boxShadow() })
+        case UInt32(WHISKER_OP_CLIP_PATH): node.setClipPath(frame.optional { $0.clipPath() })
+        case UInt32(WHISKER_OP_BACKDROP_BLUR): node.setBackdropBlur(frame.points())
+        case UInt32(WHISKER_OP_IMAGE_RENDERING):
+            node.setImageRendering(HostImageRendering(rawValue: frame.i32())!)
+        case UInt32(WHISKER_OP_CLIP):
+            node.setOverflowClip(horizontal: frame.bool(), vertical: frame.bool())
+        case UInt32(WHISKER_OP_TRANSFORM):
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: 16) { matrix in
+                for index in 0..<16 { matrix.initializeElement(at: index, to: frame.f32()) }
+                node.setPresentationTransform(UnsafeBufferPointer(matrix))
+            }
+        case UInt32(WHISKER_OP_OPACITY): node.alpha = frame.points()
+        case UInt32(WHISKER_OP_VISIBILITY): node.setWhiskerVisibility(frame.bool())
+        case UInt32(WHISKER_OP_Z_ORDER):
+            reordered.insert(parents[id] ?? 0)
+            zOrders[id] = frame.i32()
+        case UInt32(WHISKER_OP_TEXT): setText(node.mountedElement!, frame.textContent())
+        case UInt32(WHISKER_OP_TEXT_STYLE): setTextStyle(node.mountedElement!, frame.textStyle())
+        case UInt32(WHISKER_OP_ACCESSIBILITY): node.setAccessibility(frame.accessibility())
+        case UInt32(WHISKER_OP_PROPERTY):
+            let property = Int(frame.u32())
+            let value = frame.value()
+            node.mountedElement?.setProperty(property, value: value)
+        case UInt32(WHISKER_OP_CLEAR_PROPERTY):
+            let property = Int(frame.u32())
+            node.mountedElement?.clearProperty(property)
+        case UInt32(WHISKER_OP_EVENT_MASK):
+            let mask = frame.u64()
+            node.mountedElement?.setEventMask(mask)
+        case UInt32(WHISKER_OP_HIT_TEST): node.setHitTestBehavior(frame.i32())
+        case UInt32(WHISKER_OP_CURSOR): node.setCursorKeyword(frame.i32())
+        // SurfaceRuntime routes a captured pointer; the Host only stops its own gestures for it.
+        case UInt32(WHISKER_OP_CAPTURE): capturePointer(frame.u64())
+        case UInt32(WHISKER_OP_RELEASE_CAPTURE): _ = frame.u64()
+        case UInt32(WHISKER_OP_COMMAND):
+            let command = Int(frame.u32())
+            let arguments = frame.value()
+            node.mountedElement?.invokeCommand(command, parameters: arguments)
+        default: preconditionFailure("unknown operation \(tag)")
+        }
+    }
+
     func dispatchOrDefer(_ event: @escaping () -> Void) {
         eventGate.dispatch(event)
     }
@@ -343,36 +442,7 @@ final class HostScene {
         let id = operation.node
         switch operation.tag {
         case UInt32(WHISKER_OP_CREATE):
-            let elementType = Int(operation.member)
-            guard let registration = WhiskerElementRegistry.registration(elementType) else {
-                return false
-            }
-            let node = WhiskerNodeView(element: registration.name)
-            node.elementType = elementType
-            nodes[id] = node
-            nodeOrder.append(id)
-            if registration.name == WhiskerBuiltInElements.moduleViewName { return true }
-            let eventSink: WhiskerElementEventSink = { [weak self] event, detail in
-                self?.emitElementEvent(id, event.name, detail)
-            }
-            let mounted: WhiskerMountedElement
-            if var pool = presentationPool[elementType], let reused = pool.popLast() {
-                presentationPool[elementType] = pool
-                reused.prepareForReuse(eventSink: eventSink)
-                mounted = reused
-            } else if let created = WhiskerElementRegistry.mount(
-                elementType,
-                eventSink: eventSink
-            ) {
-                mounted = created
-            } else {
-                return false
-            }
-            node.mountedElement = mounted
-            (mounted.view as? WhiskerScrollContainerView)?.installWhiskerPresentationSink {
-                [weak self] offset in self?.updateScrollOffset(id, offset)
-            }
-            node.installMountedContent()
+            return createNode(id, elementType: Int(operation.member))
         case UInt32(WHISKER_OP_DELETE):
             deleteNode(id)
         case UInt32(WHISKER_OP_INSERT), UInt32(WHISKER_OP_MOVE):
@@ -383,7 +453,7 @@ final class HostScene {
             guard let payload = operation.payload?
                 .assumingMemoryBound(to: WhiskerMobileLayoutGeometry.self).pointee
             else { return false }
-            applyLayout(id, nodes[id], payload)
+            applyLayout(id, nodes[id], border: hostRect(payload.border), content: hostRect(payload.content))
         case UInt32(WHISKER_OP_PAINT):
             guard let payload = operation.payload?
                 .assumingMemoryBound(to: WhiskerMobileBoxPaint.self).pointee
@@ -547,20 +617,57 @@ final class HostScene {
                 parameters: WhiskerValue.from(raw: payload)
             )
         case UInt32(WHISKER_OP_VIEWS):
-            ModuleGlue.applyViews(
-                UnsafeRawBufferPointer(start: operation.payload, count: operation.payload_count),
-                frames: root as? WhiskerFrameHost,
-                whiskerView: root,
-                find: { nodes[$0]?.moduleView },
-                place: { node, created in
-                    guard let node = nodes[node] else { preconditionFailure("a View without a node") }
-                    node.placeModuleView(created)
-                }
-            )
+            applyViews(UnsafeRawBufferPointer(start: operation.payload, count: operation.payload_count))
         default:
             return false
         }
         return true
+    }
+
+    private func createNode(_ id: UInt64, elementType: Int) -> Bool {
+        guard let registration = WhiskerElementRegistry.registration(elementType) else {
+            return false
+        }
+        let node = WhiskerNodeView(element: registration.name)
+        node.elementType = elementType
+        nodes[id] = node
+        nodeOrder.append(id)
+        if registration.name == WhiskerBuiltInElements.moduleViewName { return true }
+        let eventSink: WhiskerElementEventSink = { [weak self] event, detail in
+            self?.emitElementEvent(id, event.name, detail)
+        }
+        let mounted: WhiskerMountedElement
+        if var pool = presentationPool[elementType], let reused = pool.popLast() {
+            presentationPool[elementType] = pool
+            reused.prepareForReuse(eventSink: eventSink)
+            mounted = reused
+        } else if let created = WhiskerElementRegistry.mount(
+            elementType,
+            eventSink: eventSink
+        ) {
+            mounted = created
+        } else {
+            return false
+        }
+        node.mountedElement = mounted
+        (mounted.view as? WhiskerScrollContainerView)?.installWhiskerPresentationSink {
+            [weak self] offset in self?.updateScrollOffset(id, offset)
+        }
+        node.installMountedContent()
+        return true
+    }
+
+    private func applyViews(_ bytes: UnsafeRawBufferPointer) {
+        ModuleGlue.applyViews(
+            bytes,
+            frames: root as? WhiskerFrameHost,
+            whiskerView: root,
+            find: { nodes[$0]?.moduleView },
+            place: { node, created in
+                guard let node = nodes[node] else { preconditionFailure("a View without a node") }
+                node.placeModuleView(created)
+            }
+        )
     }
 
     private func attachRoots() {
@@ -751,10 +858,11 @@ final class HostScene {
     private func applyLayout(
         _ id: UInt64,
         _ node: WhiskerNodeView?,
-        _ geometry: WhiskerMobileLayoutGeometry
+        border: CGRect,
+        content: CGRect
     ) {
         guard let node else { return }
-        var frame = hostRect(geometry.border)
+        var frame = border
         if let parentID = parents[id],
            let parent = nodes[parentID],
            parent.mountedElement?.childrenHost() != nil {
@@ -765,7 +873,7 @@ final class HostScene {
             frame.origin.y += logicalBounds().origin.y
         }
         node.setLayoutFrame(frame)
-        node.contentFrame = hostRect(geometry.content)
+        node.contentFrame = content
         node.superview?.setNeedsLayout()
         node.superview?.superview?.setNeedsLayout()
         if let paint = node.paint { applyPaint(node, paint) }
@@ -857,19 +965,33 @@ final class HostScene {
                 color: parsePaintColor(content.shadow_color)
             )
         )
-        let accepted = styleOnly
-            ? mounted.setTextStyle(WhiskerTextStyle(content: decoded))
-            : mounted.setText(decoded)
-        if accepted, let label = mounted.view as? WhiskerTextLabel,
-           let layout = preparedParagraphs.layout(content.prepared_content) {
-            label.installPreparedParagraph(layout)
-        }
-        guard accepted else {
-            preconditionFailure(
-                "text operation sent to element \(mounted.registration.name) without the declared text implementation"
-            )
+        if styleOnly {
+            setTextStyle(mounted, WhiskerTextStyle(content: decoded), prepared: content.prepared_content)
+        } else {
+            setText(mounted, decoded)
         }
         return true
+    }
+
+    private func setText(_ mounted: WhiskerMountedElement, _ content: WhiskerTextContent) {
+        finishText(mounted, accepted: mounted.setText(content), prepared: content.preparedContent)
+    }
+
+    private func setTextStyle(
+        _ mounted: WhiskerMountedElement, _ style: WhiskerTextStyle, prepared: UInt64 = 0
+    ) {
+        finishText(mounted, accepted: mounted.setTextStyle(style), prepared: prepared)
+    }
+
+    private func finishText(_ mounted: WhiskerMountedElement, accepted: Bool, prepared: UInt64) {
+        precondition(
+            accepted,
+            "text operation sent to element \(mounted.registration.name) without the declared text implementation"
+        )
+        if let label = mounted.view as? WhiskerTextLabel,
+           let layout = preparedParagraphs.layout(prepared) {
+            label.installPreparedParagraph(layout)
+        }
     }
 
     private func applyPaint(_ node: WhiskerNodeView?, _ raw: WhiskerMobileBoxPaint) {

@@ -210,6 +210,8 @@ fn unsupported_mobile_capability_is_rejected_before_crossing_the_host_seam() {
         data: (&calls as *const Cell<usize>).cast_mut().cast(),
         capabilities,
         host: HostConnection::new(),
+        present_bytes: None,
+        bytes: Vec::new(),
     };
     let effects = VisualEffects {
         backdrop_blur: Some(12.0),

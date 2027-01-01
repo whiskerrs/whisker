@@ -37,6 +37,7 @@ use whisker_runtime::{
 };
 
 mod frame;
+mod frame_bytes;
 #[cfg(feature = "host-conformance")]
 #[doc(hidden)]
 pub mod host_conformance;
@@ -320,6 +321,8 @@ pub unsafe fn create(
                 data: present_data,
                 capabilities,
                 host: host.clone(),
+                present_bytes: None,
+                bytes: Vec::new(),
             },
             environment_epoch: 1,
             viewport_epoch: 1,
@@ -350,6 +353,18 @@ pub unsafe fn create(
         return std::ptr::null_mut();
     }
     Rc::into_raw(mobile).cast_mut().cast()
+}
+
+/// Sends every later frame to `present` as one buffer. Must run before the first [`tick`].
+///
+/// # Safety
+/// `handle` must be a live pointer returned by [`create`] on this UI thread, and `data` must
+/// satisfy `present` until [`destroy`].
+pub unsafe fn present_bytes(handle: *mut c_void, present: PresentBytesCallback, data: *mut c_void) {
+    // SAFETY: the caller guarantees the handle.
+    if let Some(mobile) = unsafe { borrow(handle) } {
+        mobile.frame.borrow_mut().sink.present_bytes = Some((present, data));
+    }
 }
 
 /// Keeps the runtime alive during one entry point, which can outlast a nested [`destroy`].
