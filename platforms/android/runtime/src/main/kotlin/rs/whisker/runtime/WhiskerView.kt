@@ -42,7 +42,6 @@ import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
 
-
 /** Logical pixels one mouse wheel notch moves. */
 private const val WHEEL_STEP = 48f
 

@@ -53,6 +53,8 @@ mod frame_applied_tests;
 #[cfg(test)]
 mod leaf_style_tests;
 #[cfg(test)]
+mod undeclared_member_tests;
+#[cfg(test)]
 mod view_operation_tests;
 
 const MAX_LIST_LAYOUT_PASSES: usize = 4;
