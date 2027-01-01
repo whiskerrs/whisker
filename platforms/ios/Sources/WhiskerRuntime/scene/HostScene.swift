@@ -135,7 +135,7 @@ final class HostScene {
         let length = Int(frame.u32())
         var operations = FrameReader(frame.slice(length))
         while !operations.isAtEnd { apply(&operations, reordered: &reordered) }
-        applyViews(frame.rest())
+        if !frame.isAtEnd { applyViews(frame.rest()) }
         attachRoots()
         refreshZOrderProjection(parentKeys: snapshot ? nil : reordered)
         sceneEpoch = epoch
