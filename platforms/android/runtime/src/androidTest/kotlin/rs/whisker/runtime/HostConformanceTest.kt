@@ -57,7 +57,21 @@ private fun WhiskerView.beginFrameForTesting(
     epoch: Int,
     baseRevision: Long,
     targetRevision: Long,
-): Int = beginFrame(mode, epoch, baseRevision, targetRevision)
+): Int {
+    check(mode == 0)
+    staged = StagedFrame(epoch, targetRevision)
+    return beginFrame(mode, epoch, baseRevision, targetRevision)
+}
+
+private class StagedFrame(val epoch: Int, val target: Long) {
+    val operations = ArrayList<HostSceneOperation>()
+}
+
+private var staged = StagedFrame(0, 0)
+
+/** `-e oldFrames true` leaves out the frame that is one buffer. */
+private val usesFrameBytes =
+    androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("oldFrames") != "true"
 
 private fun WhiskerView.registerRasterResourceForTesting(
     resourceId: Long,
@@ -108,24 +122,23 @@ private fun WhiskerView.stageOperationForTesting(
     text: String?,
     names: Array<String>?,
     value: WhiskerValue?,
-): Boolean = stageOperation(
-    tag,
-    flags,
-    node,
-    parent,
-    child,
-    index,
-    member,
-    integer,
-    scalar,
-    wide,
-    numbers,
-    text,
-    names,
-    value,
-)
+): Boolean {
+    staged.operations += HostSceneOperation(
+        tag, flags, node, parent, child, index, member, integer, scalar, wide, numbers, text, names, value,
+    )
+    return stageOperation(
+        tag, flags, node, parent, child, index, member, integer, scalar, wide, numbers, text, names, value,
+    )
+}
 
-private fun WhiskerView.commitFrameForTesting(): Boolean = commitFrame()
+/** Presents an accepted frame again as one buffer, which replaces the whole scene. */
+private fun WhiskerView.commitFrameForTesting(): Boolean {
+    if (!commitFrame()) return false
+    if (usesFrameBytes) {
+        presentBytesFromNative(frameBytes(staged.epoch, staged.target, staged.operations))
+    }
+    return true
+}
 
 private fun bootstrapBuiltIns(view: WhiskerView) {
     view.beginBootstrapFromNative()

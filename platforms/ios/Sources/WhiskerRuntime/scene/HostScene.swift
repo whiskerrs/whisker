@@ -132,7 +132,10 @@ final class HostScene {
         defer { eventGate.endFrame() }
         if snapshot { clear() }
         var reordered = Set<UInt64>()
-        while !frame.isAtEnd { apply(&frame, reordered: &reordered) }
+        let length = Int(frame.u32())
+        var operations = FrameReader(frame.slice(length))
+        while !operations.isAtEnd { apply(&operations, reordered: &reordered) }
+        applyViews(frame.rest())
         attachRoots()
         refreshZOrderProjection(parentKeys: snapshot ? nil : reordered)
         sceneEpoch = epoch
@@ -142,7 +145,6 @@ final class HostScene {
     /// Adds the parents whose children may have a new order to `reordered`, where 0 is the root.
     private func apply(_ frame: inout FrameReader, reordered: inout Set<UInt64>) {
         let tag = frame.u32()
-        if tag == UInt32(WHISKER_OP_VIEWS) { return applyViews(frame.rest()) }
         let id = frame.u64()
         if tag == UInt32(WHISKER_OP_CREATE) {
             let element = Int(frame.u32())

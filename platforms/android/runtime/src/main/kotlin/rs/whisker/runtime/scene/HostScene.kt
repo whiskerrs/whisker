@@ -8,6 +8,7 @@ import android.util.LongSparseArray
 import android.view.View
 import android.view.ViewGroup
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.ArrayDeque
 import rs.whisker.module.ModuleGlue
 import rs.whisker.module.ModuleView
@@ -187,6 +188,129 @@ internal class HostScene(
             // `views` is memory that Rust frees when the call ends.
             stagedOperations.clear()
             eventGate.endFrame()
+        }
+    }
+
+    /** Applies a frame of `frame_bytes.rs`, which Rust has checked. */
+    fun applyFrame(frame: ByteBuffer) {
+        frame.order(ByteOrder.LITTLE_ENDIAN)
+        val snapshot = frame.int == MobileAbi.FRAME_SNAPSHOT
+        val epoch = frame.int
+        val base = frame.long
+        val target = frame.long
+        check(snapshot || (epoch == sceneEpoch && base == revision)) {
+            "a frame for revision $epoch.$base of a scene at $sceneEpoch.$revision"
+        }
+        eventGate.beginFrame()
+        if (snapshot) clear()
+        reader.density = root.resources.displayMetrics.density
+        reader.fill(frame, frame.int)
+        val reordered = HashSet<Long?>()
+        while (reader.hasMore) apply(reader, reordered)
+        if (frame.hasRemaining()) ModuleGlue.applyViews(frame.slice(), viewNodes)
+        attachRoots()
+        reapplyNativePointerInterception()
+        if (snapshot) refreshAllZOrderProjections() else reordered.forEach(::refreshZOrderProjection)
+        sceneEpoch = epoch
+        revision = target
+        eventGate.endFrame()
+    }
+
+    private val reader = FrameReader(rasterResources)
+
+    /** Adds the parents whose children may have a new order to [reordered], where `null` is the root. */
+    private fun apply(frame: FrameReader, reordered: HashSet<Long?>) {
+        val tag = frame.int()
+        val id = frame.long()
+        if (tag == OP_CREATE) {
+            createNode(id, frame.int())
+            reordered += null
+            return
+        }
+        val node = checkNotNull(nodes[id]) { "operation $tag without a node" }
+        when (tag) {
+            OP_DELETE -> {
+                reordered += topology.parentOf(id)
+                deleteNode(id)
+            }
+            OP_INSERT -> {
+                val parent = frame.long()
+                reordered += null
+                reordered += parent
+                topology.attach(parent, id)
+                placeChild(parent, id, frame.int())
+            }
+            OP_MOVE -> {
+                val parent = frame.long()
+                reordered += parent
+                placeChild(parent, id, frame.int())
+            }
+            OP_REMOVE -> {
+                val parent = frame.long()
+                reordered += null
+                reordered += parent
+                detachChild(parent, id)
+            }
+            OP_LAYOUT -> {
+                node.geometry.apply {
+                    x = frame.float()
+                    y = frame.float()
+                    width = frame.float()
+                    height = frame.float()
+                    contentX = frame.float()
+                    contentY = frame.float()
+                    contentWidth = frame.float()
+                    contentHeight = frame.float()
+                }
+                applyLayout(id, node)
+            }
+            OP_PAINT -> applyPaint(node, frame.boxPaint())
+            OP_BACKGROUND_LAYERS ->
+                setBackgroundLayers(node, frame.list(frame::backgroundLayer).filterNotNull())
+            OP_BOX_SHADOWS -> setBoxShadows(node, frame.list(frame::boxShadow))
+            OP_CLIP_PATH -> {
+                node.clipPath = frame.optional(frame::clipPath)
+                refreshClipPath(node)
+            }
+            OP_BACKDROP_BLUR -> node.backdropBlur = frame.float() * frame.density
+            OP_IMAGE_RENDERING -> {
+                node.imageRendering = HostImageRendering.entries[frame.int()]
+                node.paint?.let { applyPaint(node, it) }
+            }
+            OP_CLIP -> node.setDescendantClip(horizontal = frame.bool(), vertical = frame.bool())
+            OP_TRANSFORM -> node.setLocalTransform(frame.floats(16), frame.density)
+            OP_OPACITY -> node.setOpacity(frame.float())
+            OP_VISIBILITY -> node.setWhiskerVisibility(frame.bool())
+            OP_Z_ORDER -> {
+                reordered += topology.parentOf(id)
+                node.zOrder = frame.int()
+            }
+            OP_TEXT -> setText(checkNotNull(node.mountedElement), frame.textContent(), styleOnly = false)
+            OP_TEXT_STYLE -> setText(checkNotNull(node.mountedElement), frame.style(), styleOnly = true)
+            OP_ACCESSIBILITY -> node.setAccessibility(frame.accessibility())
+            OP_PROPERTY -> {
+                val property = frame.int()
+                val value = frame.value()
+                node.mountedElement?.setProperty(property, value)
+            }
+            OP_CLEAR_PROPERTY -> {
+                val property = frame.int()
+                node.mountedElement?.clearProperty(property)
+            }
+            OP_EVENT_MASK -> {
+                val mask = frame.long()
+                node.mountedElement?.setEventMask(mask)
+            }
+            OP_HIT_TEST -> node.setHitTestBehavior(frame.int())
+            OP_CURSOR -> node.setCursorKeyword(frame.int())
+            OP_CAPTURE -> capturePointer(id, frame.long())
+            OP_RELEASE_CAPTURE -> releasePointer(id, frame.long())
+            OP_COMMAND -> {
+                val command = frame.int()
+                val arguments = frame.value()
+                node.mountedElement?.invokeCommand(command, arguments)
+            }
+            else -> error("unknown operation $tag")
         }
     }
 
@@ -375,34 +499,7 @@ internal class HostScene(
     private fun applyOperation(operation: HostSceneOperation) {
         val id = operation.node
         when (operation.tag) {
-            OP_CREATE -> {
-                val registration = requireNotNull(
-                    elements.registration(operation.member),
-                )
-                val node = HostNode(context, registration.name, root as? WhiskerView)
-                node.elementType = operation.member
-                nodes[id] = node
-                check(topology.add(id))
-                if (registration.name == WhiskerBuiltInElements.MODULE_VIEW) return
-                val eventSink: rs.whisker.runtime.WhiskerElementEventSink = { event, detail ->
-                    emitElementEvent(id, event.name, detail)
-                }
-                val mounted = presentationPool[operation.member]?.pollFirst()?.also {
-                    it.prepareForReuse(eventSink)
-                } ?: requireNotNull(
-                    elements.mount(operation.member, context, eventSink),
-                )
-                node.mountedElement = mounted
-                (mounted.view as? WhiskerScrollContainerView)
-                    ?.installWhiskerPresentationSink { x, y -> updateScrollOffset(id, x, y) }
-                node.addView(
-                    mounted.view,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    ),
-                )
-            }
+            OP_CREATE -> createNode(id, operation.member)
             OP_DELETE -> deleteNode(id)
             OP_INSERT -> {
                 topology.attach(operation.parent, operation.child)
@@ -410,7 +507,21 @@ internal class HostScene(
             }
             OP_MOVE -> placeChild(operation.parent, operation.child, operation.index)
             OP_REMOVE -> detachChild(operation.parent, operation.child)
-            OP_LAYOUT -> applyLayout(id, nodes[id] ?: return, requireNotNull(operation.numbers))
+            OP_LAYOUT -> {
+                val node = nodes[id] ?: return
+                val values = requireNotNull(operation.numbers)
+                node.geometry.apply {
+                    x = values[0]
+                    y = values[1]
+                    width = values[2]
+                    height = values[3]
+                    contentX = values[4]
+                    contentY = values[5]
+                    contentWidth = values[6]
+                    contentHeight = values[7]
+                }
+                applyLayout(id, node)
+            }
             OP_PAINT -> applyPaint(
                 nodes[id] ?: return,
                 HostBoxPaint(requireNotNull(operation.numbers), requireNotNull(operation.names)),
@@ -463,20 +574,38 @@ internal class HostScene(
                 node.paint?.let { applyPaint(node, it) }
             }
             OP_CURSOR -> (nodes[id] ?: return).setCursorKeyword(operation.integer)
-            OP_CAPTURE -> {
-                pointerCaptures.put(operation.wide, id)?.let { previousNode ->
-                    nodes[previousNode]?.parent?.requestDisallowInterceptTouchEvent(false)
-                }
-                reapplyNativePointerInterception()
-            }
-            OP_RELEASE_CAPTURE -> {
-                if (pointerCaptures[operation.wide] == id) {
-                    pointerCaptures.remove(operation.wide)
-                    nodes[id]?.parent?.requestDisallowInterceptTouchEvent(false)
-                    reapplyNativePointerInterception()
-                }
-            }
+            OP_CAPTURE -> capturePointer(id, operation.wide)
+            OP_RELEASE_CAPTURE -> releasePointer(id, operation.wide)
         }
+    }
+
+    private fun createNode(id: Long, elementType: Int) {
+        val registration = requireNotNull(
+            elements.registration(elementType),
+        )
+        val node = HostNode(context, registration.name, root as? WhiskerView)
+        node.elementType = elementType
+        nodes[id] = node
+        check(topology.add(id))
+        if (registration.name == WhiskerBuiltInElements.MODULE_VIEW) return
+        val eventSink: rs.whisker.runtime.WhiskerElementEventSink = { event, detail ->
+            emitElementEvent(id, event.name, detail)
+        }
+        val mounted = presentationPool[elementType]?.pollFirst()?.also {
+            it.prepareForReuse(eventSink)
+        } ?: requireNotNull(
+            elements.mount(elementType, context, eventSink),
+        )
+        node.mountedElement = mounted
+        (mounted.view as? WhiskerScrollContainerView)
+            ?.installWhiskerPresentationSink { x, y -> updateScrollOffset(id, x, y) }
+        node.addView(
+            mounted.view,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
     }
 
     private fun applyAccessibility(node: HostNode, raw: WhiskerValue) {
@@ -605,6 +734,21 @@ internal class HostScene(
         }
     }
 
+    private fun capturePointer(id: Long, pointer: Long) {
+        pointerCaptures.put(pointer, id)?.let { previousNode ->
+            nodes[previousNode]?.parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        reapplyNativePointerInterception()
+    }
+
+    private fun releasePointer(id: Long, pointer: Long) {
+        if (pointerCaptures[pointer] == id) {
+            pointerCaptures.remove(pointer)
+            nodes[id]?.parent?.requestDisallowInterceptTouchEvent(false)
+            reapplyNativePointerInterception()
+        }
+    }
+
     /** Propagates capture from its actual node through nested native scrollers to the window. */
     private fun reapplyNativePointerInterception() {
         if (pointerCaptures.isEmpty()) {
@@ -634,19 +778,9 @@ internal class HostScene(
         if (pool.size < PRESENTATION_POOL_LIMIT_PER_TYPE) pool.addLast(mounted)
     }
 
-    private fun applyLayout(id: Long, node: HostNode, values: FloatArray) {
-        require(values.size >= 8)
+    /** Places a node after its geometry changed. */
+    private fun applyLayout(id: Long, node: HostNode) {
         val density = root.resources.displayMetrics.density
-        node.geometry.apply {
-            x = values[0]
-            y = values[1]
-            width = values[2]
-            height = values[3]
-            contentX = values[4]
-            contentY = values[5]
-            contentWidth = values[6]
-            contentHeight = values[7]
-        }
         val parentNode = topology.parentOf(id)?.let(nodes::get)
         val customHost = parentNode?.mountedElement?.childrenHost() != null
         node.setLayoutPosition(
@@ -784,6 +918,14 @@ internal class HostScene(
                         },
                     ),
                 )
+        setText(mounted, content, styleOnly)
+    }
+
+    private fun setText(
+        mounted: rs.whisker.runtime.WhiskerMountedElement,
+        content: WhiskerTextContent,
+        styleOnly: Boolean,
+    ) {
         require(if (styleOnly) mounted.setTextStyle(content.styleSnapshot()) else mounted.setText(content)) {
             "text operation sent to element ${mounted.registration.name} without the declared text implementation"
         }
@@ -832,26 +974,29 @@ internal class HostScene(
 
     private fun applyBackgroundLayers(node: HostNode, operation: HostSceneOperation) {
         val numbers = operation.numbers ?: FloatArray(0)
-        if (numbers.isEmpty()) {
-            node.backgroundLayers = null
+        val layers = if (numbers.isEmpty()) {
+            emptyList()
         } else {
-            node.backgroundLayers = HostBackgroundLayers(
-                requireNotNull(projectedBackgroundLayerOperations(operation)).map {
-                    decodeBackgroundLayer(
-                        it,
-                        root.resources.displayMetrics.density,
-                        rasterResources,
-                    )
-                },
-            )
+            requireNotNull(projectedBackgroundLayerOperations(operation)).map {
+                decodeBackgroundLayer(
+                    it,
+                    root.resources.displayMetrics.density,
+                    rasterResources,
+                )
+            }
         }
+        setBackgroundLayers(node, layers)
+    }
+
+    private fun setBackgroundLayers(node: HostNode, layers: List<HostBackgroundLayer>) {
+        node.backgroundLayers = if (layers.isEmpty()) null else HostBackgroundLayers(layers)
         node.paint?.let { applyPaint(node, it) }
     }
 
     private fun applyBoxShadows(node: HostNode, operation: HostSceneOperation) {
         val values = requireNotNull(operation.numbers)
         val names = requireNotNull(operation.names)
-        node.boxShadows = values.indices.step(BOX_SHADOW_PACKED_SIZE).map { offset ->
+        val shadows = values.indices.step(BOX_SHADOW_PACKED_SIZE).map { offset ->
             HostBoxShadow(
                 offsetX = values[offset] * root.resources.displayMetrics.density,
                 offsetY = values[offset + 1] * root.resources.displayMetrics.density,
@@ -870,6 +1015,11 @@ internal class HostScene(
                 },
             )
         }
+        setBoxShadows(node, shadows)
+    }
+
+    private fun setBoxShadows(node: HostNode, shadows: List<HostBoxShadow>) {
+        node.boxShadows = shadows
         node.invalidate()
         (node.parent as? View)?.invalidate()
     }

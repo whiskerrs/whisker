@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/system_properties.h>
 
 #include "whisker_mobile.h"
 #include "whisker_android_jni.h"
@@ -17,7 +18,7 @@ typedef struct { jobject surface; void* runtime; } WhiskerAndroidView;
 static JavaVM* g_vm;
 static jclass g_view_class;
 static jmethodID g_request_frame, g_begin_bootstrap, g_register_element, g_finish_bootstrap;
-static jmethodID g_present_frame, g_current_revision, g_measure_batch;
+static jmethodID g_present_frame, g_present_bytes, g_current_revision, g_measure_batch;
 static jmethodID g_resource_command;
 static jclass g_measure_response_class;
 static jfieldID g_measure_response_longs, g_measure_response_ints, g_measure_response_floats, g_measure_response_paragraphs, g_measure_response_layouts;
@@ -280,6 +281,18 @@ static jobjectArray font_settings(JNIEnv* env,
         if (value) (*env)->DeleteLocalRef(env, value);
     }
     return result;
+}
+
+static void present_bytes(void* data, const uint8_t* bytes, size_t count) {
+    bool attached;
+    JNIEnv* env = whisker_env(&attached);
+    jobject view = env != NULL ? local_view(env, data) : NULL;
+    if (view == NULL) return;
+    jobject frame = (*env)->NewDirectByteBuffer(env, (void*)bytes, (jlong)count);
+    if (frame != NULL) (*env)->CallVoidMethod(env, view, g_present_bytes, frame);
+    clear_exception(env);
+    if (frame != NULL) (*env)->DeleteLocalRef(env, frame);
+    (*env)->DeleteLocalRef(env, view);
 }
 
 static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMobileApplyResponse* response) {
@@ -1257,6 +1270,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_register_element,"registerElementFromNative","(ILjava/lang/String;III[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;)V")
     METHOD(g_finish_bootstrap,"finishBootstrapFromNative","()Z")
     METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;Ljava/nio/ByteBuffer;[J)Z")
+    METHOD(g_present_bytes,"presentBytesFromNative","(Ljava/nio/ByteBuffer;)V")
     METHOD(g_current_revision,"currentRevisionFromNative","()J")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")
@@ -1286,7 +1300,11 @@ JNIEXPORT jlong JNICALL Java_rs_whisker_runtime_WhiskerView_nativeCreate(JNIEnv*
     WhiskerMobileHostCapabilities capabilities={(uint16_t)values[0],(uint16_t)values[1],(uint16_t)values[2],(uint16_t)values[3],(uint64_t)values[4],(uint64_t)values[5]};
     WhiskerAndroidView* view=calloc(1,sizeof(*view));if(!view)return 0;view->surface=(*env)->NewGlobalRef(env,self);if(!view->surface){free(view);return 0;}
     view->runtime=whisker_view_create(width,height,scale,&capabilities,request_frame,view,bootstrap_host,view,measure_host,view,present_frame,view,resource_command,view,invoke_module,observe_module,view);
-    if(!view->runtime){(*env)->DeleteGlobalRef(env,view->surface);free(view);return 0;}return(jlong)(uintptr_t)view;
+    if(!view->runtime){(*env)->DeleteGlobalRef(env,view->surface);free(view);return 0;}
+    char old_frames[PROP_VALUE_MAX];
+    if (__system_property_get("debug.whisker.old_frames", old_frames) == 0 || old_frames[0] != '1')
+        whisker_view_present_bytes(view->runtime, present_bytes, view);
+    return(jlong)(uintptr_t)view;
 }
 JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeTick(JNIEnv* env,jobject self,jlong handle,jdouble timestamp,jfloat width,jfloat height,jfloat scale){(void)env;(void)self;WhiskerAndroidView* view=(void*)(uintptr_t)handle;return view&&view->runtime&&whisker_view_tick(view->runtime,timestamp,width,height,scale)?JNI_TRUE:JNI_FALSE;}
 JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativePause(JNIEnv* env,jobject self,jlong handle){(void)env;(void)self;WhiskerAndroidView* view=(void*)(uintptr_t)handle;return view&&view->runtime&&whisker_view_pause(view->runtime)?JNI_TRUE:JNI_FALSE;}

@@ -37,9 +37,19 @@ private struct FrameBytes {
         u32(frame.scene_epoch)
         integer(frame.base_revision)
         integer(frame.target_revision)
+        u32(0)
+        let start = bytes.count
+        var views: UnsafeRawBufferPointer?
         for operation in UnsafeBufferPointer(start: frame.operations, count: frame.operation_count) {
-            write(operation)
+            if operation.tag == UInt32(WHISKER_OP_VIEWS) {
+                views = UnsafeRawBufferPointer(
+                    start: operation.payload, count: operation.payload_count)
+            } else {
+                write(operation)
+            }
         }
+        setLength(at: start - 4)
+        if let views { bytes.append(contentsOf: views) }
     }
 
     private mutating func integer<T: FixedWidthInteger>(_ value: T) {
@@ -204,8 +214,12 @@ private struct FrameBytes {
         let length = bytes.count
         u32(0)
         tagged(WhiskerValue.from(raw: raw!.load(as: WhiskerValueRaw.self)))
-        withUnsafeBytes(of: UInt32(bytes.count - length - 4).littleEndian) {
-            bytes.replaceSubrange(length..<length + 4, with: $0)
+        setLength(at: length)
+    }
+
+    private mutating func setLength(at offset: Int) {
+        withUnsafeBytes(of: UInt32(bytes.count - offset - 4).littleEndian) {
+            bytes.replaceSubrange(offset..<offset + 4, with: $0)
         }
     }
 
@@ -260,11 +274,6 @@ private struct FrameBytes {
     private mutating func write(_ operation: WhiskerMobileOperation) {
         let payload = operation.payload
         u32(operation.tag)
-        if operation.tag == UInt32(WHISKER_OP_VIEWS) {
-            bytes.append(contentsOf: UnsafeRawBufferPointer(
-                start: payload, count: operation.payload_count))
-            return
-        }
         switch operation.tag {
         case UInt32(WHISKER_OP_INSERT), UInt32(WHISKER_OP_MOVE):
             integer(operation.child)

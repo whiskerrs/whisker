@@ -27,12 +27,9 @@ struct FrameReader {
     mutating func points() -> CGFloat { CGFloat(f32()) }
 
     /// Everything that was not read yet.
-    mutating func rest() -> UnsafeRawBufferPointer {
-        defer { offset = bytes.count }
-        return UnsafeRawBufferPointer(rebasing: bytes[offset...])
-    }
+    func rest() -> UnsafeRawBufferPointer { UnsafeRawBufferPointer(rebasing: bytes[offset...]) }
 
-    private mutating func slice(_ length: Int) -> UnsafeRawBufferPointer {
+    mutating func slice(_ length: Int) -> UnsafeRawBufferPointer {
         defer { offset += length }
         return UnsafeRawBufferPointer(rebasing: bytes[offset..<offset + length])
     }

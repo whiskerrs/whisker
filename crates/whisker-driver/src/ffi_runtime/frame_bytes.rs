@@ -1,10 +1,10 @@
 //! Packs a frame into one byte buffer.
 //!
-//! The buffer holds the header and then one record for each operation. A record is a `WHISKER_OP_*`
-//! tag, the node and the values of the operation. Numbers are little-endian without padding, an
-//! enum is a `u32`, a `bool` one byte, a text its length and its UTF-8 bytes, a list its count and
-//! its items, and an optional value a `bool` and then the value if there is one.
-//! [`OP_VIEWS`] comes last and takes the rest of the buffer.
+//! The header ends with the length of the operations, which follow it. An operation is a
+//! `WHISKER_OP_*` tag, the node and its values. Numbers are little-endian without padding, an enum
+//! is a `u32`, a `bool` one byte, a text its length and its UTF-8 bytes, a list its count and its
+//! items, and an optional value a `bool` and then the value if there is one. The rest of the buffer
+//! is for the Views, as [`OP_VIEWS`] describes.
 
 use super::frame::{
     MobileFrameError, hsl_to_rgb, mobile_background_repeat, mobile_cursor_keyword,
@@ -29,10 +29,14 @@ pub(super) fn encode(packet: &FramePacket, bytes: &mut Vec<u8>) -> Result<(), Mo
     frame.u32(packet.header.scene_epoch);
     frame.u64(packet.header.base_revision);
     frame.u64(packet.header.target_revision);
+    frame.u32(0);
+    let start = frame.0.len();
     let mut views = false;
     for operation in &packet.operations {
         views |= !frame.operation(operation)?;
     }
+    let length = (frame.0.len() - start) as u32;
+    frame.0[start - 4..start].copy_from_slice(&length.to_le_bytes());
     if views {
         frame.views(&packet.operations);
     }
@@ -42,7 +46,7 @@ pub(super) fn encode(packet: &FramePacket, bytes: &mut Vec<u8>) -> Result<(), Mo
 struct Writer<'a>(&'a mut Vec<u8>);
 
 impl Writer<'_> {
-    /// Returns `false` for an operation that belongs into [`OP_VIEWS`].
+    /// Returns `false` for an operation of a View, which belongs behind the others.
     fn operation(&mut self, operation: &Operation) -> Result<bool, MobileFrameError> {
         match operation {
             Operation::CreateNode { node, element_type } => {
@@ -220,7 +224,6 @@ impl Writer<'_> {
 
     /// Every prop comes before the first operation.
     fn views(&mut self, operations: &[Operation]) {
-        self.u32(OP_VIEWS);
         for operation in operations {
             if let Operation::SetProperty {
                 node,
