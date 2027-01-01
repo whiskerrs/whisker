@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -48,7 +48,8 @@ pub(crate) fn run(
         .collect();
     let failure = Rc::new(RefCell::new(None));
     let started = Rc::new(Cell::new(false));
-    let begin = Instant::now();
+    let mut refusals = 0;
+    let mut lost = false;
     loop {
         let app = gtk::Application::builder()
             .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -68,16 +69,33 @@ pub(crate) fn run(
                 app.quit();
             }
         });
-        let told = app.run_with_args(&arguments) == glib::ExitCode::SUCCESS;
-        if started.get() || told || app_id.is_none() {
+        // This and the launch itself fail when the process that ran the app ends meanwhile.
+        if let Err(error) = app.register(gio::Cancellable::NONE) {
+            let Some(id) = &app_id else {
+                return Err(LinuxError(format!("register the app: {error}")));
+            };
+            refusals += 1;
+            if refusals < 50 {
+                std::thread::sleep(Duration::from_millis(20));
+            } else {
+                eprintln!("whisker: the app can run twice, as D-Bus refuses the ID {id}: {error}");
+                app_id = None;
+            }
+            continue;
+        }
+        if lost && app.is_remote() {
+            // GLib aborts when a process passes on its command line twice.
+            app.activate();
+            if let Some(connection) = app.dbus_connection() {
+                let _ = connection.flush_sync(gio::Cancellable::NONE);
+            }
             break;
         }
-        // The process that ran the app can end before it takes this launch.
-        if begin.elapsed() < Duration::from_secs(1) {
-            std::thread::sleep(Duration::from_millis(20));
-        } else if let Some(app_id) = app_id.take() {
-            eprintln!("whisker: D-Bus does not give the ID {app_id}, so the app can run twice");
+        let told = app.run_with_args(&arguments) == glib::ExitCode::SUCCESS;
+        if started.get() || told {
+            break;
         }
+        lost = true;
     }
     close_all_windows();
     end_shared_runtime();
