@@ -386,23 +386,3 @@ struct HostAccessibility {
             || checked != nil || expanded != nil
     }
 }
-
-extension HostAccessibility {
-    init?(_ raw: WhiskerValue) {
-        guard case .map(let value) = raw else { return nil }
-        let state: [String: WhiskerValue]
-        if case .map(let map) = value["state"] { state = map } else { state = [:] }
-        self.init(
-            label: value["label"]?.asString,
-            hint: value["hint"]?.asString,
-            role: value["role"]?.asString,
-            identifier: value["identifier"]?.asString,
-            hidden: value["hidden"]?.asBool ?? false,
-            modal: value["modal"]?.asBool ?? false,
-            disabled: state["disabled"]?.asBool,
-            selected: state["selected"]?.asBool,
-            checked: state["checked"]?.asString,
-            expanded: state["expanded"]?.asBool
-        )
-    }
-}

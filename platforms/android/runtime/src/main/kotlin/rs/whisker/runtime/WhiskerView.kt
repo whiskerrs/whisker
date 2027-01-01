@@ -21,9 +21,7 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import java.nio.ByteBuffer
 import rs.whisker.module.ModuleGlue
 import rs.whisker.runtime.WhiskerValue
-import rs.whisker.runtime.bridge.AndroidFrameBatch
 import rs.whisker.runtime.bridge.AndroidHostCapabilities
-import rs.whisker.runtime.bridge.MobileAbi
 import rs.whisker.runtime.input.normalizePointerInput
 import rs.whisker.runtime.measure.HostMeasurementProvider
 import rs.whisker.runtime.measure.HostMeasureBatchAbi
@@ -43,10 +41,6 @@ import rs.whisker.runtime.scene.BackdropRegistry
 import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
-import rs.whisker.runtime.scene.HostSceneOperation
-
-private const val HOST_APPLY_ACCEPTED = MobileAbi.APPLY_ACCEPTED
-private const val HOST_APPLY_REJECTED = MobileAbi.APPLY_REJECTED
 
 /** Logical pixels one mouse wheel notch moves. */
 private const val WHEEL_STEP = 48f
@@ -716,89 +710,9 @@ class WhiskerView(context: Context) :
 
     fun finishBootstrapFromNative(): Boolean = bootstrap.finish()
 
-    internal fun beginFrame(
-        mode: Int,
-        epoch: Int,
-        baseRevision: Long,
-        targetRevision: Long,
-    ): Int = scene.beginFrame(mode, epoch, baseRevision, targetRevision)
-
     /** Applies a whole frame, whose memory is only valid during the call. */
     fun presentBytesFromNative(frame: ByteBuffer) {
         ModuleGlue.orCrash { scene.applyFrame(frame) }
-    }
-
-    fun currentRevisionFromNative(): Long = scene.currentRevision()
-
-    /**
-     * Accepts one complete scene transaction through a single JNI method invocation.
-     *
-     * Each operation occupies ten longs in [metadata]: tag, flags, node, parent, child,
-     * index, member, integer, scalar bits, and wide. Variable-sized typed payloads remain
-     * in parallel arrays so JNI owns them for the duration of this call.
-     */
-    @Suppress("LongParameterList")
-    fun presentFrameFromNative(
-        mode: Int,
-        epoch: Int,
-        baseRevision: Long,
-        targetRevision: Long,
-        metadata: LongArray,
-        numbers: Array<FloatArray?>,
-        texts: Array<String?>,
-        names: Array<Array<String>?>,
-        values: Array<WhiskerValue?>,
-        views: ByteBuffer?,
-        response: LongArray,
-    ): Boolean {
-        if (response.size < 2) return false
-        val operationCount = metadata.size / AndroidFrameBatch.STRIDE
-        if (
-            metadata.size % AndroidFrameBatch.STRIDE != 0 ||
-            numbers.size != operationCount ||
-            texts.size != operationCount ||
-            names.size != operationCount ||
-            values.size != operationCount
-        ) {
-            response[0] = HOST_APPLY_REJECTED.toLong()
-            response[1] = scene.currentRevision()
-            return true
-        }
-
-        val beginStatus = scene.beginFrame(mode, epoch, baseRevision, targetRevision)
-        if (beginStatus != HOST_APPLY_ACCEPTED) {
-            response[0] = beginStatus.toLong()
-            response[1] = scene.currentRevision()
-            return true
-        }
-
-        repeat(operationCount) { index ->
-            val offset = index * AndroidFrameBatch.STRIDE
-            scene.stage(
-                HostSceneOperation(
-                    tag = metadata[offset + AndroidFrameBatch.TAG].toInt(),
-                    flags = metadata[offset + AndroidFrameBatch.FLAGS].toInt(),
-                    node = metadata[offset + AndroidFrameBatch.NODE],
-                    parent = metadata[offset + AndroidFrameBatch.PARENT],
-                    child = metadata[offset + AndroidFrameBatch.CHILD],
-                    index = metadata[offset + AndroidFrameBatch.INDEX].toInt(),
-                    member = metadata[offset + AndroidFrameBatch.MEMBER].toInt(),
-                    integer = metadata[offset + AndroidFrameBatch.INTEGER].toInt(),
-                    scalar = Float.fromBits(metadata[offset + AndroidFrameBatch.SCALAR].toInt()),
-                    wide = metadata[offset + AndroidFrameBatch.WIDE],
-                    numbers = numbers[index],
-                    text = texts[index],
-                    names = names[index],
-                    value = values[index],
-                    views = views,
-                ),
-            )
-        }
-
-        val accepted = scene.commit()
-        response[0] = (if (accepted) HOST_APPLY_ACCEPTED else HOST_APPLY_REJECTED).toLong()
-        response[1] = if (accepted) targetRevision else scene.currentRevision()
-        return true
     }
 
     /** Registers an already decoded raster. Acquisition and eviction are separate Host concerns. */
@@ -856,43 +770,6 @@ class WhiskerView(context: Context) :
     internal fun observeRasterResourceEvents(observer: ((HostResourceSnapshot) -> Unit)?) {
         resourceEventObserver = observer
     }
-
-    @Suppress("LongParameterList")
-    internal fun stageOperation(
-        tag: Int,
-        flags: Int,
-        node: Long,
-        parent: Long,
-        child: Long,
-        index: Int,
-        member: Int,
-        integer: Int,
-        scalar: Float,
-        wide: Long,
-        numbers: FloatArray?,
-        text: String?,
-        names: Array<String>?,
-        value: WhiskerValue?,
-    ): Boolean = scene.stage(
-        HostSceneOperation(
-            tag,
-            flags,
-            node,
-            parent,
-            child,
-            index,
-            member,
-            integer,
-            scalar,
-            wide,
-            numbers,
-            text,
-            names,
-            value,
-        ),
-    )
-
-    internal fun commitFrame(): Boolean = scene.commit()
 
     private fun handleResourceEvent(event: HostResourceSnapshot) {
         val abiEvent = HostResourceChannel.encodeEvent(event)

@@ -21,7 +21,6 @@ final class WhiskerNodeView: NSView {
     var contentFrame = CGRect.zero
     var paint: HostBoxPaint?
     let boxPainter = HostBoxPainter()
-    var elementType = 0
     var mountedElement: WhiskerMountedElement?
     /// Takes the place of `mountedElement` in a `WhiskerBuiltInElements.moduleViewName`.
     private(set) var moduleView: (ModuleView & ModuleViewMethods)?
@@ -75,10 +74,6 @@ final class WhiskerNodeView: NSView {
         let center = NotificationCenter.default
         ancestorScrollObservers.forEach(center.removeObserver)
         scrollOffsetObserver.map(center.removeObserver)
-    }
-
-    func setAccessibility(_ raw: WhiskerValue) {
-        if let value = HostAccessibility(raw) { setAccessibility(value) }
     }
 
     func setAccessibility(_ value: HostAccessibility) {

@@ -11,13 +11,6 @@ struct HostLinearGradientStop {
     let position: WhiskerMobileLengthPercentage
 }
 
-extension HostLinearGradientStop {
-    init(_ raw: WhiskerMobileGradientStop) {
-        color = parsePaintColor(raw.color)
-        position = raw.position
-    }
-}
-
 struct HostLinearGradient {
     let angleDegrees: CGFloat
     let stops: [HostLinearGradientStop]

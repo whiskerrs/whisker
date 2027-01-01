@@ -13,7 +13,6 @@ import android.view.View
 import kotlin.math.min
 import rs.whisker.runtime.scene.HostNode
 
-/** Packed Android projection of one protocol `SetBoxPaint` payload. */
 /** A length is a pair of logical pixels and a fraction. Sides start at the top, corners at the top left. */
 internal class HostBoxPaint(
     val background: Int,
@@ -22,23 +21,7 @@ internal class HostBoxPaint(
     val borderStyles: IntArray,
     /** The four horizontal ones, then the four vertical ones. */
     val radii: FloatArray,
-) {
-    constructor(values: FloatArray, names: Array<String>) : this(
-        background = color(values, 0, names[0]),
-        borderWidths = values.copyOfRange(5, 13),
-        borderColors = IntArray(4) { color(values, 13 + it * 5, names[it + 1]) },
-        borderStyles = IntArray(4) { values[BORDER_STYLES_OFFSET + it].toInt() },
-        radii = values.copyOfRange(RADII_OFFSET, BORDER_STYLES_OFFSET),
-    )
-
-    private companion object {
-        fun color(values: FloatArray, offset: Int, name: String): Int = if (values[offset] == 0f) {
-            parseNamedColor(name)
-        } else {
-            rgba(values[offset + 1], values[offset + 2], values[offset + 3], values[offset + 4])
-        }
-    }
-}
+)
 
 /** Resolved physical geometry shared by box paint and overflow clipping. */
 internal data class ResolvedBoxGeometry(
@@ -615,5 +598,3 @@ private const val BORDER_STYLE_RIDGE = 7
 private const val BORDER_STYLE_INSET = 8
 private const val BORDER_STYLE_OUTSET = 9
 private const val RELIEF_SHADE_FACTOR = 0.4f
-private const val RADII_OFFSET = 33
-private const val BORDER_STYLES_OFFSET = 49

@@ -5,18 +5,6 @@ import AppKit
 #endif
 import WhiskerModule
 
-func parsePaintColor(_ value: WhiskerMobileColor) -> WhiskerPlatformColor {
-    if value.kind == 1 {
-        return WhiskerPlatformColor(
-            red: CGFloat(value.red) / 255,
-            green: CGFloat(value.green) / 255,
-            blue: CGFloat(value.blue) / 255,
-            alpha: CGFloat(value.alpha)
-        )
-    }
-    return namedPaintColor(hostString(value.name))
-}
-
 func namedPaintColor(_ name: String) -> WhiskerPlatformColor {
     switch name.lowercased() {
     case "black": return .black

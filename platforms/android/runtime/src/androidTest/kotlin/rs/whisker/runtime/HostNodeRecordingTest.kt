@@ -112,23 +112,16 @@ class HostNodeRecordingTest {
     fun identicalPaintKeepsTheDrawableAndTransparentPaintRemovesIt() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val node = HostNode(context, "view", null)
-            val values = FloatArray(PACKED_SIZE)
-            values[0] = 1f
-            values[1] = 1f
-            values[4] = 1f
-            val paint = HostBoxPaint(values, Array(5) { "transparent" })
+            fun paint(background: Int) =
+                HostBoxPaint(background, FloatArray(8), IntArray(4), IntArray(4), FloatArray(16))
+            val paint = paint(Color.RED)
             applyBoxPaint(node, paint, 20f, 20f, 1f)
             val first = node.background
             assertTrue(first != null)
             applyBoxPaint(node, paint, 20f, 20f, 1f)
             assertTrue(first === node.background)
-            val clear = HostBoxPaint(FloatArray(PACKED_SIZE), Array(5) { "transparent" })
-            applyBoxPaint(node, clear, 20f, 20f, 1f)
+            applyBoxPaint(node, paint(Color.TRANSPARENT), 20f, 20f, 1f)
             assertTrue(node.background == null)
         }
-    }
-
-    private companion object {
-        const val PACKED_SIZE = 53
     }
 }

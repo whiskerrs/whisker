@@ -31,7 +31,6 @@ final class WhiskerNodeView: UIView {
     var contentFrame = CGRect.zero
     var paint: HostBoxPaint?
     let boxPainter = HostBoxPainter()
-    var elementType = 0
     var mountedElement: WhiskerMountedElement?
     /// Takes the place of `mountedElement` in a `WhiskerBuiltInElements.moduleViewName`.
     private(set) var moduleView: (ModuleView & ModuleViewMethods)?
@@ -74,10 +73,6 @@ final class WhiskerNodeView: UIView {
     }
 
     required init?(coder: NSCoder) { nil }
-
-    func setAccessibility(_ raw: WhiskerValue) {
-        if let value = HostAccessibility(raw) { setAccessibility(value) }
-    }
 
     func setAccessibility(_ value: HostAccessibility) {
         accessibilityLabel = value.label

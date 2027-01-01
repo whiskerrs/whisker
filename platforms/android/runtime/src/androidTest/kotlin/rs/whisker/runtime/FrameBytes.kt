@@ -5,25 +5,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import rs.whisker.runtime.bridge.MobileAbi
 import rs.whisker.runtime.measure.ValueBytes
-import rs.whisker.runtime.scene.BACKGROUND_GEOMETRY_PACKED_SIZE
-import rs.whisker.runtime.scene.BOX_SHADOW_PACKED_SIZE
-import rs.whisker.runtime.scene.CLIP_PATH_HEADER_SIZE
-import rs.whisker.runtime.scene.HostSceneOperation
-import rs.whisker.runtime.scene.PATH_COMMAND_PACKED_SIZE
-import rs.whisker.runtime.scene.decodeResourceId
-import rs.whisker.runtime.scene.projectedBackgroundLayerOperations
 
-/** Packs a snapshot of a fixture as `frame_bytes.rs` packs one of Rust. */
+/** Packs a frame of a fixture as `frame_bytes.rs` packs one of Rust. Without [base] it is a snapshot. */
 internal fun frameBytes(
     epoch: Int,
     target: Long,
     operations: List<HostSceneOperation>,
+    base: Long? = null,
 ): ByteBuffer {
     val packed = Packer().apply { operations.forEach(::operation) }.out.toByteArray()
     val frame = Writer().apply {
-        i32(MobileAbi.FRAME_SNAPSHOT)
+        i32(if (base == null) MobileAbi.FRAME_SNAPSHOT else MobileAbi.FRAME_DELTA)
         i32(epoch)
-        i64(0)
+        i64(base ?: 0)
         i64(target)
         i32(packed.size)
         write(packed)

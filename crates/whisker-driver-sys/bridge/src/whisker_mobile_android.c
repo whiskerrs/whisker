@@ -7,10 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/system_properties.h>
 
 #include "whisker_mobile.h"
-#include "whisker_android_jni.h"
 #include "whisker_module_android.h"
 
 typedef struct { jobject surface; void* runtime; } WhiskerAndroidView;
@@ -18,12 +16,12 @@ typedef struct { jobject surface; void* runtime; } WhiskerAndroidView;
 static JavaVM* g_vm;
 static jclass g_view_class;
 static jmethodID g_request_frame, g_begin_bootstrap, g_register_element, g_finish_bootstrap;
-static jmethodID g_present_frame, g_present_bytes, g_current_revision, g_measure_batch;
+static jmethodID g_present_bytes, g_measure_batch;
 static jmethodID g_resource_command;
 static jclass g_measure_response_class;
 static jfieldID g_measure_response_longs, g_measure_response_ints, g_measure_response_floats, g_measure_response_paragraphs, g_measure_response_layouts;
 typedef struct { jclass cls; jmethodID init; } ValueCtor;
-static jclass g_string_class, g_string_array_class, g_float_array_class, g_byte_array_class;
+static jclass g_string_class, g_string_array_class, g_byte_array_class;
 static jclass g_boolean_class, g_long_class, g_double_class, g_list_class, g_map_class, g_collection_class, g_map_entry_class;
 static jclass g_array_list_class, g_linked_hash_map_class, g_value_class, g_value_kt_class;
 static jobject g_utf8, g_value_null;
@@ -213,27 +211,6 @@ static jobject raw_to_value(JNIEnv* env, const WhiskerValueRaw* raw) {
     }
 }
 
-static jfloatArray floats(JNIEnv* env, const float* values, size_t count) {
-    // An empty payload clears collections such as box shadows; null means absent.
-    if (values == NULL && count != 0) return NULL;
-    jfloatArray result = (*env)->NewFloatArray(env, (jsize)count);
-    if (result && count != 0) (*env)->SetFloatArrayRegion(env, result, 0, (jsize)count, values);
-    return result;
-}
-
-static void append_color(float* out, size_t* cursor, const WhiskerMobileColor* color) {
-    out[(*cursor)++] = (float)color->kind; out[(*cursor)++] = (float)color->red;
-    out[(*cursor)++] = (float)color->green; out[(*cursor)++] = (float)color->blue;
-    out[(*cursor)++] = color->alpha;
-}
-
-static jobjectArray color_names(JNIEnv* env, const WhiskerMobileBoxPaint* paint) {
-    jobjectArray result = (*env)->NewObjectArray(env, 5, g_string_class, NULL);
-    const WhiskerMobileColor* colors[] = {&paint->background, &paint->colors[0], &paint->colors[1], &paint->colors[2], &paint->colors[3]};
-    for (int i = 0; i < 5; ++i) { jstring name = new_string(env, colors[i]->name.ptr, colors[i]->name.len); (*env)->SetObjectArrayElement(env, result, i, name); if (name) (*env)->DeleteLocalRef(env, name); }
-    return result;
-}
-
 static jstring font_setting(JNIEnv* env, const uint8_t tag[4], double value, bool integer) {
     char buffer[64];
     int length = integer
@@ -295,400 +272,12 @@ static void present_bytes(void* data, const uint8_t* bytes, size_t count) {
     (*env)->DeleteLocalRef(env, view);
 }
 
+// Only the Windows Host takes frames here; `present_bytes` takes them on Android.
 static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMobileApplyResponse* response) {
-    if (frame == NULL || response == NULL || frame->abi_major != WHISKER_MOBILE_ABI_MAJOR ||
-        frame->operation_count > INT32_MAX / WHISKER_ANDROID_OPERATION_STRIDE ||
-        (frame->operations == NULL) != (frame->operation_count == 0)) return false;
-    bool attached; JNIEnv* env = whisker_env(&attached); jobject view = env != NULL ? local_view(env, data) : NULL;
-    if (view == NULL) return false;
-
-    const jsize operation_count = (jsize)frame->operation_count;
-    const jsize metadata_count = operation_count * WHISKER_ANDROID_OPERATION_STRIDE;
-    jlongArray metadata = (*env)->NewLongArray(env, metadata_count);
-    jobjectArray number_batches = (*env)->NewObjectArray(env, operation_count, g_float_array_class, NULL);
-    jobjectArray texts = (*env)->NewObjectArray(env, operation_count, g_string_class, NULL);
-    jobjectArray name_batches = (*env)->NewObjectArray(env, operation_count, g_string_array_class, NULL);
-    jobjectArray values = (*env)->NewObjectArray(env, operation_count, g_value_class, NULL);
-    jlongArray result = (*env)->NewLongArray(env, 2);
-    jobject views = NULL;
-    jlong* metadata_values = malloc(
-        (metadata_count > 0 ? (size_t)metadata_count : 1) * sizeof(jlong));
-    bool ok = true;
-    if (metadata == NULL || number_batches == NULL || texts == NULL || name_batches == NULL ||
-        values == NULL || result == NULL || metadata_values == NULL || clear_exception(env)) ok = false;
-    for (size_t i = 0; i < frame->operation_count && ok; ++i) {
-        const WhiskerMobileOperation* op = &frame->operations[i];
-        jfloatArray numbers = NULL; jstring text = NULL; jobjectArray names = NULL; jobject value = NULL;
-        uint32_t staged_flags = op->flags;
-        float staged_scalar = op->scalar;
-        float storage[64]; size_t count = 0;
-        switch (op->tag) {
-            case WHISKER_OP_LAYOUT: {
-                const WhiskerMobileLayoutGeometry* p = op->payload;
-                if (!p) { ok = false; break; }
-                float v[] = {p->border.x,p->border.y,p->border.width,p->border.height,p->content.x,p->content.y,p->content.width,p->content.height};
-                numbers = floats(env, v, 8); break;
-            }
-            case WHISKER_OP_PAINT: {
-                const WhiskerMobileBoxPaint* p = op->payload; if (!p) { ok = false; break; }
-                append_color(storage, &count, &p->background);
-                for (int j=0;j<4;++j) { storage[count++]=p->widths[j].length; storage[count++]=p->widths[j].fraction; }
-                for (int j=0;j<4;++j) append_color(storage, &count, &p->colors[j]);
-                for (int j=0;j<4;++j) { storage[count++]=p->radii_horizontal[j].length; storage[count++]=p->radii_horizontal[j].fraction; }
-                for (int j=0;j<4;++j) { storage[count++]=p->radii_vertical[j].length; storage[count++]=p->radii_vertical[j].fraction; }
-                for (int j=0;j<4;++j) storage[count++]=(float)p->styles[j];
-                numbers = floats(env, storage, count); names = color_names(env, p); break;
-            }
-            case WHISKER_OP_BOX_SHADOWS: {
-                if ((op->payload == NULL) != (op->payload_count == 0) ||
-                    op->payload_count > 256) { ok = false; break; }
-                const WhiskerMobileBoxShadow* shadows = op->payload;
-                const size_t value_count = op->payload_count * 10;
-                float* values = malloc((value_count > 0 ? value_count : 1) * sizeof(float));
-                names = (*env)->NewObjectArray(env, (jsize)op->payload_count, g_string_class, NULL);
-                if (values == NULL || names == NULL) { free(values); ok = false; break; }
-                size_t cursor = 0;
-                for (size_t shadow_index = 0; shadow_index < op->payload_count; ++shadow_index) {
-                    const WhiskerMobileBoxShadow* shadow = &shadows[shadow_index];
-                    values[cursor++] = shadow->offset_x;
-                    values[cursor++] = shadow->offset_y;
-                    values[cursor++] = shadow->blur_radius;
-                    values[cursor++] = shadow->spread_radius;
-                    values[cursor++] = (float)shadow->inset;
-                    append_color(values, &cursor, &shadow->color);
-                    jstring name = new_string(env, shadow->color.name.ptr, shadow->color.name.len);
-                    (*env)->SetObjectArrayElement(env, names, (jsize)shadow_index, name);
-                    if (name) (*env)->DeleteLocalRef(env, name);
-                }
-                numbers = floats(env, values, value_count);
-                free(values);
-                break;
-            }
-            case WHISKER_OP_CLIP_PATH: {
-                if (op->payload == NULL) {
-                    if (op->payload_count != 0) ok = false;
-                    break;
-                }
-                if (op->payload_count != 1) { ok = false; break; }
-                const WhiskerMobileClipPath* clip = op->payload;
-                if (clip->payload == NULL || clip->payload_count != 1) {
-                    ok = false; break;
-                }
-                float *clip_values = storage;
-                size_t clip_capacity = 64;
-                const WhiskerMobileClipPathCommands *path = NULL;
-                if (clip->shape_kind == WHISKER_CLIP_SHAPE_PATH) {
-                    path = clip->payload;
-                    if (path->commands == NULL || path->command_count == 0 || path->command_count > 4096 ||
-                        path->command_count > (SIZE_MAX - 4) / 13) { ok = false; break; }
-                    clip_capacity = 4 + path->command_count * 13;
-                    clip_values = malloc(clip_capacity * sizeof(float));
-                    if (clip_values == NULL) { ok = false; break; }
-                }
-                clip_values[count++] = (float)clip->reference_box;
-                clip_values[count++] = (float)clip->shape_kind;
-                if (clip->shape_kind == WHISKER_CLIP_SHAPE_INSET) {
-                    const WhiskerMobileClipInset* inset = clip->payload;
-                    for (int j=0;j<4;++j) { clip_values[count++]=inset->edges[j].length; clip_values[count++]=inset->edges[j].fraction; }
-                    for (int j=0;j<4;++j) { clip_values[count++]=inset->radii_horizontal[j].length; clip_values[count++]=inset->radii_horizontal[j].fraction; }
-                    for (int j=0;j<4;++j) { clip_values[count++]=inset->radii_vertical[j].length; clip_values[count++]=inset->radii_vertical[j].fraction; }
-                } else if (clip->shape_kind == WHISKER_CLIP_SHAPE_CIRCLE) {
-                    const WhiskerMobileClipCircle* circle = clip->payload;
-                    const WhiskerMobileLengthPercentage values[] = {circle->radius, circle->center_x, circle->center_y};
-                    for (int j=0;j<3;++j) { clip_values[count++]=values[j].length; clip_values[count++]=values[j].fraction; }
-                } else if (clip->shape_kind == WHISKER_CLIP_SHAPE_ELLIPSE) {
-                    const WhiskerMobileClipEllipse* ellipse = clip->payload;
-                    const WhiskerMobileLengthPercentage values[] = {ellipse->radius_x, ellipse->radius_y, ellipse->center_x, ellipse->center_y};
-                    for (int j=0;j<4;++j) { clip_values[count++]=values[j].length; clip_values[count++]=values[j].fraction; }
-                } else if (clip->shape_kind == WHISKER_CLIP_SHAPE_PATH) {
-                    clip_values[count++] = (float)path->fill_rule;
-                    clip_values[count++] = (float)path->command_count;
-                    for (size_t command_index = 0; command_index < path->command_count; ++command_index) {
-                        const WhiskerMobilePathCommand *command = &path->commands[command_index];
-                        clip_values[count++] = (float)command->kind;
-                        for (int j=0;j<6;++j) {
-                            clip_values[count++]=command->points[j].length;
-                            clip_values[count++]=command->points[j].fraction;
-                        }
-                    }
-                } else {
-                    ok = false; break;
-                }
-                numbers = floats(env, clip_values, count);
-                if (clip_values != storage) free(clip_values);
-                break;
-            }
-            case WHISKER_OP_BACKGROUND_LAYERS: {
-                if (op->payload == NULL) {
-                    if (op->payload_count != 0) ok = false;
-                    staged_flags = WHISKER_BACKGROUND_LINEAR;
-                    staged_scalar = 0.0f;
-                    break;
-                }
-                if (op->payload_count == 0 || op->payload_count > 256) { ok = false; break; }
-                const WhiskerMobileBackgroundLayer* layers = op->payload;
-                const size_t geometry_count = 15;
-                const size_t packed_header_count = 3;
-                const size_t max_exact_float_integer = 1u << 24;
-                size_t total_values = 1;
-                size_t total_stops = 0;
-                for (size_t layer_index = 0; layer_index < op->payload_count; ++layer_index) {
-                    const WhiskerMobileBackgroundLayer* layer = &layers[layer_index];
-                    const WhiskerMobileGradientStop* stops = layer->image.payload;
-                    size_t stop_count = layer->image.payload_count;
-                    size_t image_prefix_count = 0;
-                    if (layer->image.kind == WHISKER_BACKGROUND_RADIAL) {
-                        if (layer->image.payload == NULL || layer->image.payload_count != 1) {
-                            ok = false; break;
-                        }
-                        const WhiskerMobileRadialGradient* radial = layer->image.payload;
-                        stops = radial->stops;
-                        stop_count = radial->stop_count;
-                        image_prefix_count = 8;
-                    } else if (layer->image.kind == WHISKER_BACKGROUND_CONIC) {
-                        if (layer->image.payload == NULL || layer->image.payload_count != 1) {
-                            ok = false; break;
-                        }
-                        const WhiskerMobileConicGradient* conic = layer->image.payload;
-                        stops = conic->stops;
-                        stop_count = conic->stop_count;
-                        image_prefix_count = 4;
-                    } else if (layer->image.kind == WHISKER_BACKGROUND_RESOURCE) {
-                        if (layer->image.payload == NULL || layer->image.payload_count != 1) {
-                            ok = false; break;
-                        }
-                        stops = NULL;
-                        stop_count = 0;
-                        image_prefix_count = 4;
-                    } else if (layer->image.kind != WHISKER_BACKGROUND_LINEAR) {
-                        ok = false; break;
-                    }
-                    size_t prefix_count = geometry_count + image_prefix_count;
-                    if ((stops == NULL && stop_count != 0) ||
-                        stop_count > (max_exact_float_integer - prefix_count) / 7) {
-                        ok = false; break;
-                    }
-                    size_t value_count = prefix_count + stop_count * 7;
-                    if (value_count > max_exact_float_integer ||
-                        packed_header_count + value_count > max_exact_float_integer - total_values ||
-                        stop_count > INT32_MAX - total_stops) {
-                        ok = false; break;
-                    }
-                    total_values += packed_header_count + value_count;
-                    total_stops += stop_count;
-                }
-                if (!ok) break;
-                float* values = malloc(total_values * sizeof(float));
-                if (values == NULL) { ok = false; break; }
-                names = (*env)->NewObjectArray(env, (jsize)total_stops, g_string_class, NULL);
-                if (names == NULL) { free(values); ok = false; break; }
-                size_t cursor = 0;
-                size_t name_cursor = 0;
-                values[cursor++] = (float)op->payload_count;
-                for (size_t layer_index = 0; layer_index < op->payload_count; ++layer_index) {
-                    const WhiskerMobileBackgroundLayer* layer = &layers[layer_index];
-                    const WhiskerMobileGradientStop* stops = layer->image.payload;
-                    const WhiskerMobileRadialGradient* radial = NULL;
-                    const WhiskerMobileConicGradient* conic = NULL;
-                    const uint64_t* resource = NULL;
-                    size_t stop_count = layer->image.payload_count;
-                    size_t image_prefix_count = 0;
-                    if (layer->image.kind == WHISKER_BACKGROUND_RADIAL) {
-                        radial = layer->image.payload;
-                        stops = radial->stops;
-                        stop_count = radial->stop_count;
-                        image_prefix_count = 8;
-                    } else if (layer->image.kind == WHISKER_BACKGROUND_CONIC) {
-                        conic = layer->image.payload;
-                        stops = conic->stops;
-                        stop_count = conic->stop_count;
-                        image_prefix_count = 4;
-                    } else if (layer->image.kind == WHISKER_BACKGROUND_RESOURCE) {
-                        resource = layer->image.payload;
-                        stops = NULL;
-                        stop_count = 0;
-                        image_prefix_count = 4;
-                    }
-                    size_t value_count = geometry_count + image_prefix_count + stop_count * 7;
-                    values[cursor++] = (float)layer->image.kind;
-                    values[cursor++] = layer->image.scalar;
-                    values[cursor++] = (float)value_count;
-                    const WhiskerMobileLengthPercentage* geometry[] = {
-                        &layer->position_x, &layer->position_y,
-                        &layer->size_width, &layer->size_height
-                    };
-                    for (size_t j = 0; j < 4; ++j) {
-                        values[cursor++] = geometry[j]->length;
-                        values[cursor++] = geometry[j]->fraction;
-                    }
-                    values[cursor++] = (float)layer->size_kind;
-                    values[cursor++] = (float)layer->repeat_x;
-                    values[cursor++] = (float)layer->repeat_y;
-                    values[cursor++] = (float)layer->origin;
-                    values[cursor++] = (float)layer->clip;
-                    values[cursor++] = (float)layer->attachment;
-                    values[cursor++] = (float)layer->blend_mode;
-                    if (radial != NULL) {
-                        const WhiskerMobileLengthPercentage* coordinates[] = {
-                            &radial->center_x, &radial->center_y,
-                            &radial->radius_x, &radial->radius_y
-                        };
-                        for (size_t j = 0; j < 4; ++j) {
-                            values[cursor++] = coordinates[j]->length;
-                            values[cursor++] = coordinates[j]->fraction;
-                        }
-                    } else if (conic != NULL) {
-                        const WhiskerMobileLengthPercentage* coordinates[] = {
-                            &conic->center_x, &conic->center_y
-                        };
-                        for (size_t j = 0; j < 2; ++j) {
-                            values[cursor++] = coordinates[j]->length;
-                            values[cursor++] = coordinates[j]->fraction;
-                        }
-                    } else if (resource != NULL) {
-                        for (size_t j = 0; j < 4; ++j) {
-                            values[cursor++] = (float)((*resource >> (j * 16)) & UINT64_C(0xffff));
-                        }
-                    }
-                    for (size_t j = 0; j < stop_count; ++j) {
-                        append_color(values, &cursor, &stops[j].color);
-                        values[cursor++] = stops[j].position.length;
-                        values[cursor++] = stops[j].position.fraction;
-                        jstring name = new_string(
-                            env, stops[j].color.name.ptr, stops[j].color.name.len);
-                        (*env)->SetObjectArrayElement(env, names, (jsize)name_cursor++, name);
-                        if (name) (*env)->DeleteLocalRef(env, name);
-                    }
-                }
-                numbers = floats(env, values, total_values);
-                staged_flags = 256;
-                staged_scalar = 0.0f;
-                free(values);
-                break;
-            }
-            case WHISKER_OP_TRANSFORM: numbers = floats(env, op->payload, op->payload_count); break;
-            case WHISKER_OP_TEXT: case WHISKER_OP_TEXT_STYLE: {
-                const WhiskerMobileText* p = op->payload; if (!p) { ok = false; break; }
-                if (p->font_optical_sizing > 1 ||
-                    p->direction > 2 || p->alignment > 4 ||
-                    p->font_family_count == 0 ||
-                    (p->font_families == NULL) != (p->font_family_count == 0) ||
-                    (p->font_features == NULL) != (p->font_feature_count == 0) ||
-                    (p->font_variations == NULL) != (p->font_variation_count == 0) ||
-                    p->font_family_count > 4096 ||
-                    p->font_feature_count > 4096 ||
-                    p->font_variation_count > 4096 ||
-                    p->font_family_count + p->font_feature_count + p->font_variation_count > 4096 ||
-                    !valid_font_settings(p->font_features, p->font_feature_count,
-                                         p->font_variations, p->font_variation_count)) { ok = false; break; }
-                for (size_t j=0;j<p->font_family_count;++j) {
-                    if (!valid_nonempty_string_ref(p->font_families[j])) { ok = false; break; }
-                }
-                if (!ok) break;
-                text = new_string(env, p->text.ptr, p->text.len);
-                if (p->paragraph) value = raw_to_value(env, p->paragraph);
-                storage[0]=p->font_size; storage[1]=(float)p->font_weight; storage[2]=(float)p->font_style;
-                storage[3]=(float)p->color.red; storage[4]=(float)p->color.green; storage[5]=(float)p->color.blue;
-                storage[6]=p->color.alpha; storage[7]=(float)p->color.kind;
-                storage[8]=(float)p->shadow_flags; storage[9]=p->shadow_offset_x; storage[10]=p->shadow_offset_y;
-                storage[11]=p->shadow_blur_radius; storage[12]=(float)p->shadow_color.red;
-                storage[13]=(float)p->shadow_color.green; storage[14]=(float)p->shadow_color.blue;
-                storage[15]=p->shadow_color.alpha; storage[16]=(float)p->shadow_color.kind;
-                storage[17]=(float)p->decoration_flags; storage[18]=(float)p->decoration_style;
-                storage[19]=(float)p->decoration_color.red; storage[20]=(float)p->decoration_color.green;
-                storage[21]=(float)p->decoration_color.blue; storage[22]=p->decoration_color.alpha;
-                storage[23]=(float)p->decoration_color.kind;
-                storage[24]=(float)p->alignment;
-                storage[25]=p->indent_logical_pixels; storage[26]=p->indent_percentage;
-                storage[27]=(float)p->wrap; storage[28]=(float)p->word_break;
-                storage[29]=(float)p->max_lines; storage[30]=(float)p->overflow;
-                storage[31]=(float)p->font_optical_sizing; storage[32]=(float)p->font_feature_count;
-                storage[33]=(float)p->font_family_count;
-                storage[34]=p->line_height; storage[35]=p->letter_spacing;
-                storage[36]=(float)p->direction;
-                numbers = floats(env, storage, 37);
-                names = (*env)->NewObjectArray(env, (jsize)(3 + p->font_family_count + p->font_feature_count + p->font_variation_count), g_string_class, NULL);
-                jstring color_name = new_string(env, p->color.name.ptr, p->color.name.len); (*env)->SetObjectArrayElement(env, names, 0, color_name);
-                jstring shadow_name = new_string(env, p->shadow_color.name.ptr, p->shadow_color.name.len); (*env)->SetObjectArrayElement(env, names, 1, shadow_name);
-                jstring decoration_name = new_string(env, p->decoration_color.name.ptr, p->decoration_color.name.len); (*env)->SetObjectArrayElement(env, names, 2, decoration_name);
-                for (size_t j=0;j<p->font_family_count;++j) { jstring value=new_string(env,p->font_families[j].ptr,p->font_families[j].len); (*env)->SetObjectArrayElement(env,names,(jsize)(3+j),value); if(value)(*env)->DeleteLocalRef(env,value); }
-                for (size_t j=0;j<p->font_feature_count;++j) { jstring value=font_setting(env,p->font_features[j].tag,p->font_features[j].value,true); (*env)->SetObjectArrayElement(env,names,(jsize)(3+p->font_family_count+j),value); if(value)(*env)->DeleteLocalRef(env,value); }
-                for (size_t j=0;j<p->font_variation_count;++j) { jstring value=font_setting(env,p->font_variations[j].tag,p->font_variations[j].value,false); (*env)->SetObjectArrayElement(env,names,(jsize)(3+p->font_family_count+p->font_feature_count+j),value); if(value)(*env)->DeleteLocalRef(env,value); }
-                if (color_name) (*env)->DeleteLocalRef(env, color_name);
-                if (shadow_name) (*env)->DeleteLocalRef(env, shadow_name);
-                if (decoration_name) (*env)->DeleteLocalRef(env, decoration_name);
-                break;
-            }
-            case WHISKER_OP_PROPERTY: case WHISKER_OP_COMMAND:
-            case WHISKER_OP_ACCESSIBILITY:
-                value = raw_to_value(env, op->payload); break;
-            case WHISKER_OP_VIEWS: {
-                if (views != NULL || op->payload == NULL || op->payload_count > INT32_MAX) { ok = false; break; }
-                views = (*env)->NewDirectByteBuffer(env, (void*)op->payload, (jlong)op->payload_count);
-                if (views == NULL) { ok = false; break; }
-                break;
-            }
-        }
-        if (!ok) break;
-        const size_t offset = i * WHISKER_ANDROID_OPERATION_STRIDE;
-        uint32_t scalar_bits;
-        memcpy(&scalar_bits, &staged_scalar, sizeof(scalar_bits));
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_TAG] = (jlong)op->tag;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_FLAGS] = (jlong)staged_flags;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_NODE] = (jlong)op->node;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_PARENT] = (jlong)op->parent;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_CHILD] = (jlong)op->child;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_INDEX] = (jlong)op->index;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_MEMBER] = (jlong)op->member;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_INTEGER] = (jlong)op->integer;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_SCALAR] = (jlong)scalar_bits;
-        metadata_values[offset + WHISKER_ANDROID_OPERATION_WIDE] = (op->tag == WHISKER_OP_TEXT || op->tag == WHISKER_OP_TEXT_STYLE)
-            ? (jlong)((const WhiskerMobileText*)op->payload)->prepared_content : (jlong)op->wide;
-        (*env)->SetObjectArrayElement(env, number_batches, (jsize)i, numbers);
-        (*env)->SetObjectArrayElement(env, texts, (jsize)i, text);
-        (*env)->SetObjectArrayElement(env, name_batches, (jsize)i, names);
-        (*env)->SetObjectArrayElement(env, values, (jsize)i, value);
-        if (clear_exception(env)) ok = false;
-        if (numbers) (*env)->DeleteLocalRef(env, numbers); if (text) (*env)->DeleteLocalRef(env, text);
-        if (names) (*env)->DeleteLocalRef(env, names); if (value) (*env)->DeleteLocalRef(env, value);
-    }
-    if (ok && metadata_count > 0) {
-        (*env)->SetLongArrayRegion(env, metadata, 0, metadata_count, metadata_values);
-        if (clear_exception(env)) ok = false;
-    }
-    if (ok) ok = (*env)->CallBooleanMethod(env, view, g_present_frame,
-        (jint)frame->mode, (jint)frame->scene_epoch,
-        (jlong)frame->base_revision, (jlong)frame->target_revision,
-        metadata, number_batches, texts, name_batches, values, views, result) == JNI_TRUE &&
-        !clear_exception(env);
-    if (ok) {
-        jlong result_values[2];
-        (*env)->GetLongArrayRegion(env, result, 0, 2, result_values);
-        ok = !clear_exception(env) && result_values[0] >= WHISKER_APPLY_ACCEPTED &&
-            result_values[0] <= WHISKER_APPLY_REJECTED;
-        if (ok) {
-            response->status = (uint8_t)result_values[0];
-            response->revision = (uint64_t)result_values[1];
-        }
-    }
-    if (!ok) {
-        response->status = WHISKER_APPLY_REJECTED;
-        response->revision = (uint64_t)(*env)->CallLongMethod(env, view, g_current_revision);
-        if (clear_exception(env)) {
-            ok = false;
-        } else {
-            ok = true;
-        }
-    }
-    free(metadata_values);
-    if (result) (*env)->DeleteLocalRef(env, result);
-    if (views) (*env)->DeleteLocalRef(env, views);
-    if (values) (*env)->DeleteLocalRef(env, values);
-    if (name_batches) (*env)->DeleteLocalRef(env, name_batches);
-    if (texts) (*env)->DeleteLocalRef(env, texts);
-    if (number_batches) (*env)->DeleteLocalRef(env, number_batches);
-    if (metadata) (*env)->DeleteLocalRef(env, metadata);
-    (*env)->DeleteLocalRef(env, view); if (attached) (*g_vm)->DetachCurrentThread(g_vm); return ok;
+    (void)data;
+    (void)frame;
+    (void)response;
+    return false;
 }
 
 static bool valid_measure_request(const WhiskerMobileMeasureRequest* r) {
@@ -1225,7 +814,7 @@ static bool cache_value_refs(JNIEnv* env) {
 #define MID(slot, cls, name, sig) if ((slot = (*env)->GetMethodID(env, cls, name, sig)) == NULL) return false;
 #define CTOR(slot, nested, sig) CLASS(slot.cls, "rs/whisker/runtime/WhiskerValue$" nested) MID(slot.init, slot.cls, "<init>", sig)
     CLASS(g_string_class, "java/lang/String") CLASS(g_string_array_class, "[Ljava/lang/String;")
-    CLASS(g_float_array_class, "[F") CLASS(g_byte_array_class, "[B")
+    CLASS(g_byte_array_class, "[B")
     CLASS(g_boolean_class, "java/lang/Boolean") CLASS(g_long_class, "java/lang/Long") CLASS(g_double_class, "java/lang/Double")
     CLASS(g_list_class, "java/util/List") CLASS(g_map_class, "java/util/Map") CLASS(g_collection_class, "java/util/Collection")
     CLASS(g_map_entry_class, "java/util/Map$Entry") CLASS(g_array_list_class, "java/util/ArrayList")
@@ -1269,9 +858,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_begin_bootstrap,"beginBootstrapFromNative","()V")
     METHOD(g_register_element,"registerElementFromNative","(ILjava/lang/String;III[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;)V")
     METHOD(g_finish_bootstrap,"finishBootstrapFromNative","()Z")
-    METHOD(g_present_frame,"presentFrameFromNative","(IIJJ[J[[F[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;Ljava/nio/ByteBuffer;[J)Z")
     METHOD(g_present_bytes,"presentBytesFromNative","(Ljava/nio/ByteBuffer;)V")
-    METHOD(g_current_revision,"currentRevisionFromNative","()J")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")
 #undef METHOD
@@ -1301,9 +888,7 @@ JNIEXPORT jlong JNICALL Java_rs_whisker_runtime_WhiskerView_nativeCreate(JNIEnv*
     WhiskerAndroidView* view=calloc(1,sizeof(*view));if(!view)return 0;view->surface=(*env)->NewGlobalRef(env,self);if(!view->surface){free(view);return 0;}
     view->runtime=whisker_view_create(width,height,scale,&capabilities,request_frame,view,bootstrap_host,view,measure_host,view,present_frame,view,resource_command,view,invoke_module,observe_module,view);
     if(!view->runtime){(*env)->DeleteGlobalRef(env,view->surface);free(view);return 0;}
-    char old_frames[PROP_VALUE_MAX];
-    if (__system_property_get("debug.whisker.old_frames", old_frames) == 0 || old_frames[0] != '1')
-        whisker_view_present_bytes(view->runtime, present_bytes, view);
+    whisker_view_present_bytes(view->runtime, present_bytes, view);
     return(jlong)(uintptr_t)view;
 }
 JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeTick(JNIEnv* env,jobject self,jlong handle,jdouble timestamp,jfloat width,jfloat height,jfloat scale){(void)env;(void)self;WhiskerAndroidView* view=(void*)(uintptr_t)handle;return view&&view->runtime&&whisker_view_tick(view->runtime,timestamp,width,height,scale)?JNI_TRUE:JNI_FALSE;}

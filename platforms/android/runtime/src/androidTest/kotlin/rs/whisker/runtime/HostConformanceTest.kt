@@ -5,6 +5,7 @@ import android.os.Build
 import android.view.ViewGroup
 import android.widget.TextView
 import android.graphics.Canvas
+import android.graphics.Color
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.util.Base64
@@ -42,36 +43,6 @@ import rs.whisker.runtime.paint.HostRasterResourceStore
 import rs.whisker.runtime.scene.HostAccessibility
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
-import rs.whisker.runtime.scene.HostSceneOperation
-import rs.whisker.runtime.scene.OP_BACKGROUND_LAYERS
-import rs.whisker.runtime.scene.OP_CREATE
-import rs.whisker.runtime.scene.OP_DELETE
-import rs.whisker.runtime.scene.OP_INSERT
-import rs.whisker.runtime.scene.OP_LAYOUT
-import rs.whisker.runtime.scene.OP_MOVE
-
-private const val BACKGROUND_PACKED_LAYERS = 256
-
-private fun WhiskerView.beginFrameForTesting(
-    mode: Int,
-    epoch: Int,
-    baseRevision: Long,
-    targetRevision: Long,
-): Int {
-    check(mode == 0)
-    staged = StagedFrame(epoch, targetRevision)
-    return beginFrame(mode, epoch, baseRevision, targetRevision)
-}
-
-private class StagedFrame(val epoch: Int, val target: Long) {
-    val operations = ArrayList<HostSceneOperation>()
-}
-
-private var staged = StagedFrame(0, 0)
-
-/** `-e oldFrames true` leaves out the frame that is one buffer. */
-private val usesFrameBytes =
-    androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("oldFrames") != "true"
 
 private fun WhiskerView.registerRasterResourceForTesting(
     resourceId: Long,
@@ -105,40 +76,6 @@ private fun WhiskerView.awaitRasterResourceForTesting(
 private fun WhiskerView.observeRasterResourceEventsForTesting(
     observer: ((HostResourceSnapshot) -> Unit)?,
 ) = observeRasterResourceEvents(observer)
-
-@Suppress("LongParameterList")
-private fun WhiskerView.stageOperationForTesting(
-    tag: Int,
-    flags: Int,
-    node: Long,
-    parent: Long,
-    child: Long,
-    index: Int,
-    member: Int,
-    integer: Int,
-    scalar: Float,
-    wide: Long,
-    numbers: FloatArray?,
-    text: String?,
-    names: Array<String>?,
-    value: WhiskerValue?,
-): Boolean {
-    staged.operations += HostSceneOperation(
-        tag, flags, node, parent, child, index, member, integer, scalar, wide, numbers, text, names, value,
-    )
-    return stageOperation(
-        tag, flags, node, parent, child, index, member, integer, scalar, wide, numbers, text, names, value,
-    )
-}
-
-/** Presents an accepted frame again as one buffer, which replaces the whole scene. */
-private fun WhiskerView.commitFrameForTesting(): Boolean {
-    if (!commitFrame()) return false
-    if (usesFrameBytes) {
-        presentBytesFromNative(frameBytes(staged.epoch, staged.target, staged.operations))
-    }
-    return true
-}
 
 private fun bootstrapBuiltIns(view: WhiskerView) {
     view.beginBootstrapFromNative()
@@ -252,7 +189,7 @@ class HostConformanceTest {
     }
 
     @Test
-    fun invalidStructureAndLayoutAreRejectedBeforeViewMutation() {
+    fun aDeltaChangesTheTreeThatTheSnapshotLeft() {
         androidx.test.platform.app.InstrumentationRegistry
             .getInstrumentation()
             .runOnMainSync {
@@ -282,52 +219,55 @@ class HostConformanceTest {
                     elements,
                 )
 
-                assertEquals(0, scene.beginFrame(0, 1, 0, 1))
-                listOf(
-                    hostOperation(OP_CREATE, node = 1, member = 1),
-                    hostOperation(OP_CREATE, node = 2, member = 1),
-                    hostOperation(OP_CREATE, node = 3, member = 1),
-                    hostOperation(OP_INSERT, parent = 1, child = 2),
-                    hostOperation(OP_INSERT, parent = 2, child = 3),
-                ).forEach { assertTrue(scene.stage(it)) }
-                assertTrue(scene.commit())
-                val rootNode = root.getChildAt(0) as HostNode
-                val childNode = (0 until rootNode.childCount)
-                    .map(rootNode::getChildAt)
-                    .first { it is HostNode }
-                val childParent = childNode.parent
+                fun operation(
+                    tag: Int,
+                    node: Long = 0,
+                    parent: Long = 0,
+                    child: Long = 0,
+                    index: Int = 0,
+                ) = hostOperation(tag, node, parent, child, index, member = 1)
 
-                assertEquals(0, scene.beginFrame(1, 1, 1, 2))
-                scene.stage(hostOperation(OP_INSERT, parent = 3, child = 1))
-                assertTrue(!scene.commit())
-                assertTrue(childNode.parent === childParent)
-
-                assertEquals(0, scene.beginFrame(1, 1, 1, 2))
-                scene.stage(hostOperation(OP_CREATE, node = 4, member = 1))
-                scene.stage(hostOperation(OP_INSERT, parent = 1, child = 4, index = 2))
-                assertTrue(!scene.commit())
-                assertTrue(childNode.parent === childParent)
-
-                assertEquals(0, scene.beginFrame(1, 1, 1, 2))
-                scene.stage(hostOperation(OP_MOVE, parent = 1, child = 2, index = 1))
-                assertTrue(!scene.commit())
-                assertTrue(childNode.parent === childParent)
-
-                assertEquals(0, scene.beginFrame(1, 1, 1, 2))
-                scene.stage(hostOperation(OP_DELETE, node = 2))
-                scene.stage(hostOperation(OP_BACKGROUND_LAYERS, node = 3))
-                assertTrue(!scene.commit())
-                assertTrue(childNode.parent === childParent)
-
-                assertEquals(0, scene.beginFrame(1, 1, 1, 2))
-                scene.stage(
-                    hostOperation(
-                        OP_LAYOUT,
-                        node = 1,
-                        numbers = floatArrayOf(0f, 0f, Float.NaN, 10f, 0f, 0f, 10f, 10f),
+                scene.applyFrame(
+                    frameBytes(
+                        epoch = 1,
+                        target = 1,
+                        (1L..4L).map { operation(MobileAbi.OP_CREATE, node = it) } + listOf(
+                            operation(MobileAbi.OP_INSERT, parent = 1, child = 2),
+                            operation(MobileAbi.OP_INSERT, parent = 1, child = 3, index = 1),
+                            operation(MobileAbi.OP_INSERT, parent = 3, child = 4),
+                        ),
                     ),
                 )
-                assertTrue(!scene.commit())
+                val parent = root.getChildAt(0) as HostNode
+                fun childNodes(node: HostNode) =
+                    (0 until node.childCount).map(node::getChildAt).filterIsInstance<HostNode>()
+                val (second, third) = childNodes(parent)
+                val fourth = childNodes(third).single()
+
+                scene.applyFrame(
+                    frameBytes(
+                        epoch = 1,
+                        target = 2,
+                        listOf(
+                            operation(MobileAbi.OP_MOVE, parent = 1, child = 3),
+                            operation(MobileAbi.OP_REMOVE, parent = 3, child = 4),
+                            operation(MobileAbi.OP_INSERT, parent = 2, child = 4),
+                        ),
+                        base = 1,
+                    ),
+                )
+                assertEquals(listOf(third, second), childNodes(parent))
+                assertEquals(listOf(fourth), childNodes(second))
+
+                scene.applyFrame(
+                    frameBytes(
+                        epoch = 1,
+                        target = 3,
+                        listOf(operation(MobileAbi.OP_DELETE, node = 2)),
+                        base = 2,
+                    ),
+                )
+                assertEquals(listOf(third), childNodes(parent))
             }
     }
 
@@ -409,29 +349,6 @@ class HostConformanceTest {
     }
 
     @Test
-    fun backdropBlurMatchesTheAdvertisedAndroidVersionBoundary() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                assertEquals(
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-                    Driver(context, "backdrop-version-boundary").acceptsBackdropBlur(16f),
-                )
-            }
-    }
-
-    @Test
-    fun pointerCaptureOperationsReachTheAndroidSurface() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                assertTrue(Driver(context, "pointer-capture").acceptsPointerCapture())
-            }
-    }
-
-    @Test
     fun zOrderUsesPhysicalSiblingOrderWithoutAndroidElevation() {
         androidx.test.platform.app.InstrumentationRegistry
             .getInstrumentation()
@@ -505,15 +422,23 @@ class HostConformanceTest {
                     value = null,
                 )
 
-                check(scene.beginFrame(0, 1, 0, 1) == 0)
-                scene.stage(operation(MobileAbi.OP_CREATE))
-                scene.stage(operation(MobileAbi.OP_CAPTURE, 7L))
-                assertTrue(scene.commit())
+                scene.applyFrame(
+                    frameBytes(
+                        epoch = 1,
+                        target = 1,
+                        listOf(operation(MobileAbi.OP_CREATE), operation(MobileAbi.OP_CAPTURE, 7L)),
+                    ),
+                )
                 assertTrue(root.interceptionDisallowed)
 
-                check(scene.beginFrame(1, 1, 1, 2) == 0)
-                scene.stage(operation(MobileAbi.OP_RELEASE_CAPTURE, 7L))
-                assertTrue(scene.commit())
+                scene.applyFrame(
+                    frameBytes(
+                        epoch = 1,
+                        target = 2,
+                        listOf(operation(MobileAbi.OP_RELEASE_CAPTURE, 7L)),
+                        base = 1,
+                    ),
+                )
                 assertEquals(false, root.interceptionDisallowed)
             }
     }
@@ -542,16 +467,6 @@ class HostConformanceTest {
                 } finally {
                     down.recycle()
                 }
-            }
-    }
-
-    @Test
-    fun rejectsUnknownElementPropertyAndCommandIds() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                assertTrue(Driver(context, "unknown-members").rejectsUnknownMembers())
             }
     }
 
@@ -691,7 +606,7 @@ class HostConformanceTest {
                     0f, 0f, 2f, 0f,
                     0f, 0f, 0f, 1f,
                 )
-                assertTrue(Driver(context, "android.transform-3d-projection").commitTransform(matrix))
+                assertEquals(1f, Driver(context, "android.transform-3d-projection").scaleAfter(matrix), 0f)
             }
     }
 
@@ -731,116 +646,13 @@ class HostConformanceTest {
     }
 
     @Test
-    fun rejectsInvalidOpacityValues() {
+    fun aBackgroundLayerWithoutItsImageIsLeftOut() {
         androidx.test.platform.app.InstrumentationRegistry
             .getInstrumentation()
             .runOnMainSync {
                 val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                listOf(Float.NaN, Float.NEGATIVE_INFINITY, -0.1f, 1.1f).forEach { opacity ->
-                    assertTrue(
-                        Driver(context, "android.opacity-rejection").rejectOpacity(opacity),
-                    )
-                }
-            }
-    }
-
-    @Test
-    fun acceptsHeterogeneousOperationsAsOneTransactionalFrameBatch() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                val view = WhiskerView(context)
-                bootstrapBuiltIns(view)
-                val metadata = longArrayOf(
-                    // create node 1 as the built-in View element
-                    1, 0, 1, 0, 0, 0, 1, 0, 0, 0,
-                    // assign both border and content geometry
-                    6, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-                    // apply opacity after layout
-                    10, 0, 1, 0, 0, 0, 0, 0, 0.4f.toRawBits().toLong(), 0,
-                )
-                val response = LongArray(2)
-
-                assertTrue(
-                    view.presentFrameFromNative(
-                        mode = 0,
-                        epoch = 3,
-                        baseRevision = 0,
-                        targetRevision = 9,
-                        metadata = metadata,
-                        numbers = arrayOf(
-                            null,
-                            floatArrayOf(10f, 20f, 30f, 40f, 0f, 0f, 30f, 40f),
-                            null,
-                        ),
-                        texts = arrayOfNulls(3),
-                        names = arrayOfNulls(3),
-                        values = arrayOfNulls(3),
-                        views = null,
-                        response = response,
-                    ),
-                )
-                assertEquals(0L, response[0])
-                assertEquals(9L, response[1])
-                assertEquals(9L, view.currentRevisionFromNative())
-                assertEquals(0.4f, view.getChildAt(0).alpha, 0.001f)
-
-                val snapshotResponse = LongArray(2)
-                assertTrue(
-                    view.presentFrameFromNative(
-                        mode = 1,
-                        epoch = 3,
-                        baseRevision = 8,
-                        targetRevision = 10,
-                        metadata = LongArray(0),
-                        numbers = emptyArray(),
-                        texts = emptyArray(),
-                        names = emptyArray(),
-                        values = emptyArray(),
-                        views = null,
-                        response = snapshotResponse,
-                    ),
-                )
-                assertEquals(1L, snapshotResponse[0])
-                assertEquals(9L, snapshotResponse[1])
-                assertEquals(0.4f, view.getChildAt(0).alpha, 0.001f)
-
-                val rejectedResponse = LongArray(2)
-                assertTrue(
-                    view.presentFrameFromNative(
-                        mode = 1,
-                        epoch = 3,
-                        baseRevision = 9,
-                        targetRevision = 10,
-                        metadata = longArrayOf(
-                            10, 0, 1, 0, 0, 0, 0, 0,
-                            Float.NaN.toRawBits().toLong(), 0,
-                        ),
-                        numbers = arrayOf(null),
-                        texts = arrayOfNulls(1),
-                        names = arrayOfNulls(1),
-                        values = arrayOfNulls(1),
-                        views = null,
-                        response = rejectedResponse,
-                    ),
-                )
-                assertEquals(2L, rejectedResponse[0])
-                assertEquals(9L, rejectedResponse[1])
-                assertEquals(0.4f, view.getChildAt(0).alpha, 0.001f)
-            }
-    }
-
-    @Test
-    fun rejectsAnUnregisteredBackgroundResourceTransactionally() {
-        androidx.test.platform.app.InstrumentationRegistry
-            .getInstrumentation()
-            .runOnMainSync {
-                val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                assertTrue(
-                    Driver(context, "android.resource-rejection")
-                        .rejectUnregisteredRasterResource(42L),
-                )
+                val driver = Driver(context, "android.resource-missing")
+                assertEquals(Color.TRANSPARENT, driver.pixelOfRasterResource(42L))
             }
     }
 
@@ -850,10 +662,9 @@ class HostConformanceTest {
             .getInstrumentation()
             .runOnMainSync {
                 val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-                assertTrue(
-                    Driver(context, "android.resource-id-bits")
-                        .acceptRasterResource(-2L),
-                )
+                val driver = Driver(context, "android.resource-id-bits")
+                driver.registerRedPixel(-2L)
+                assertEquals(Color.RED, driver.pixelOfRasterResource(-2L))
             }
     }
 
@@ -957,6 +768,8 @@ private class Driver(
     private var checkpoint: Bitmap? = null
     private val measurements = HashMap<Long, FloatArray>()
     private var pointerInput: CapturedPointerInput? = null
+    private val staged = ArrayList<HostSceneOperation>()
+    private var target = 0L
 
     init {
         bootstrapBuiltIns(view)
@@ -1457,107 +1270,57 @@ private class Driver(
         check(height <= maxHeight) { "$id measured height $height exceeds $maxHeight" }
     }
 
-    fun commitTransform(transform: FloatArray): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = 1, member = 1))
-        check(stage(tag = 9, numbers = transform))
-        return view.commitFrameForTesting()
-    }
-
-    fun acceptsBackdropBlur(radius: Float): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = 1, member = 1))
-        val accepted = stage(tag = 24, scalar = radius)
-        val committed = view.commitFrameForTesting()
-        return accepted && committed
-    }
-
-    fun acceptsPointerCapture(): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = 1, member = 1))
-        check(stage(tag = MobileAbi.OP_CAPTURE, wide = 7))
-        check(stage(tag = MobileAbi.OP_RELEASE_CAPTURE, wide = 7))
-        return view.commitFrameForTesting()
+    fun scaleAfter(transform: FloatArray): Float {
+        beginFrame(1)
+        stage(tag = MobileAbi.OP_CREATE, member = 1)
+        stage(tag = MobileAbi.OP_TRANSFORM, numbers = transform)
+        present()
+        return view.getChildAt(0).scaleX
     }
 
     fun verifyPhysicalZOrder(): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
+        beginFrame(1)
         repeat(3) { index ->
             val node = (index + 1).toLong()
-            check(stage(tag = MobileAbi.OP_CREATE, node = node, member = 1))
-            check(
-                stage(
-                    tag = MobileAbi.OP_LAYOUT,
-                    node = node,
-                    numbers = floatArrayOf(node.toFloat(), 0f, 10f, 10f, 0f, 0f, 10f, 10f),
-                ),
+            stage(tag = MobileAbi.OP_CREATE, node = node, member = 1)
+            stage(
+                tag = MobileAbi.OP_LAYOUT,
+                node = node,
+                numbers = floatArrayOf(node.toFloat(), 0f, 10f, 10f, 0f, 0f, 10f, 10f),
             )
         }
-        check(stage(tag = MobileAbi.OP_Z_ORDER, node = 1, integer = 10))
-        check(stage(tag = MobileAbi.OP_Z_ORDER, node = 2, integer = -5))
-        check(stage(tag = MobileAbi.OP_Z_ORDER, node = 3, integer = 10))
-        check(view.commitFrameForTesting())
+        stage(tag = MobileAbi.OP_Z_ORDER, node = 1, integer = 10)
+        stage(tag = MobileAbi.OP_Z_ORDER, node = 2, integer = -5)
+        stage(tag = MobileAbi.OP_Z_ORDER, node = 3, integer = 10)
+        present()
 
         val orderedNodes = (0 until view.childCount).map { view.getChildAt(it) as HostNode }
         return orderedNodes.map { it.geometry.x } == listOf(2f, 1f, 3f) &&
             orderedNodes.all { it.translationZ == 0f }
     }
 
-    fun rejectsUnknownMembers(): Boolean {
-        val cases = listOf(
-            Triple(MobileAbi.OP_PROPERTY, 999, WhiskerValue.Int(1)),
-            Triple(MobileAbi.OP_CLEAR_PROPERTY, 999, null),
-            Triple(MobileAbi.OP_COMMAND, 999, WhiskerValue.Null),
-        )
-        return cases.all { (tag, member, value) ->
-            check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-            check(stage(tag = MobileAbi.OP_CREATE, member = 1))
-            check(stage(tag = tag, member = member, value = value))
-            !view.commitFrameForTesting()
-        }
-    }
-
     fun verifyLayoutRounding(): Boolean {
         val density = context.resources.displayMetrics.density
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = MobileAbi.OP_CREATE, member = 1))
-        check(
-            stage(
-                tag = MobileAbi.OP_LAYOUT,
-                numbers = floatArrayOf(
-                    0f,
-                    0f,
-                    10.75f / density,
-                    12.75f / density,
-                    0f,
-                    0f,
-                    6.75f / density,
-                    8.75f / density,
-                ),
+        beginFrame(1)
+        stage(tag = MobileAbi.OP_CREATE, member = 1)
+        stage(
+            tag = MobileAbi.OP_LAYOUT,
+            numbers = floatArrayOf(
+                0f,
+                0f,
+                10.75f / density,
+                12.75f / density,
+                0f,
+                0f,
+                6.75f / density,
+                8.75f / density,
             ),
         )
-        check(view.commitFrameForTesting())
+        present()
         val node = view.getChildAt(0) as HostNode
         val content = checkNotNull(node.mountedElement).view
         return node.layoutParams.width == 11 && node.layoutParams.height == 13 &&
             content.layoutParams.width == 7 && content.layoutParams.height == 9
-    }
-
-    fun rejectOpacity(opacity: Float): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = 1, member = 1))
-        check(stage(tag = 10, scalar = opacity))
-        return !view.commitFrameForTesting()
-    }
-
-    fun rejectUnregisteredRasterResource(resourceId: Long): Boolean {
-        return !commitRasterResource(resourceId)
-    }
-
-    fun acceptRasterResource(resourceId: Long): Boolean {
-        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        check(view.registerRasterResourceForTesting(resourceId, bitmap))
-        return commitRasterResource(resourceId)
     }
 
     fun reportsRasterDecodeFailure(): Boolean {
@@ -1573,9 +1336,16 @@ private class Driver(
             HostResourceState.Failed
     }
 
-    private fun commitRasterResource(resourceId: Long): Boolean {
-        check(view.beginFrameForTesting(0, 1, 0, 1) == 0)
-        check(stage(tag = 1, member = 1))
+    /** Draws the image over a whole box and returns the pixel in the corner. */
+    fun pixelOfRasterResource(resourceId: Long): Int {
+        logicalWidth = 10f
+        logicalHeight = 10f
+        beginFrame(1)
+        stage(tag = MobileAbi.OP_CREATE, member = 1)
+        stage(tag = MobileAbi.OP_LAYOUT, numbers = floatArrayOf(0f, 0f, 10f, 10f, 0f, 0f, 10f, 10f))
+        val paint = JSONObject("{\"background\":{\"kind\":\"named\",\"value\":\"transparent\"}}")
+        val (numbers, names) = paint(paint)
+        stage(tag = MobileAbi.OP_PAINT, numbers = numbers, names = names)
         val layer = backgroundGeometry(null).apply { appendResourceId(resourceId, this) }
         val packed = ArrayList<Float>().apply {
             add(1f)
@@ -1584,15 +1354,19 @@ private class Driver(
             add(layer.size.toFloat())
             addAll(layer)
         }
-        check(
-            stage(
-                tag = 21,
-                flags = BACKGROUND_PACKED_LAYERS,
-                numbers = packed.toFloatArray(),
-                names = emptyArray(),
-            ),
+        stage(
+            tag = MobileAbi.OP_BACKGROUND_LAYERS,
+            flags = BACKGROUND_PACKED_LAYERS,
+            numbers = packed.toFloatArray(),
+            names = emptyArray(),
         )
-        return view.commitFrameForTesting()
+        present()
+        return capture().getPixel(0, 0)
+    }
+
+    fun registerRedPixel(resourceId: Long) {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        check(view.registerRasterResourceForTesting(resourceId, bitmap))
     }
 
     private fun registerRasterResource(command: JSONObject) {
@@ -1660,35 +1434,33 @@ private class Driver(
 
     private fun present(command: JSONObject) {
         val revision = command.getLong("revision")
-        check(view.beginFrameForTesting(0, 1, 0, revision) == 0)
-        check(stage(tag = 1, member = 1))
+        beginFrame(revision)
+        stage(tag = 1, member = 1)
         val rect = command.getJSONArray("rect").floats()
-        check(stage(tag = 6, numbers = rect + floatArrayOf(0f, 0f, 0f, 0f)))
+        stage(tag = 6, numbers = rect + floatArrayOf(0f, 0f, 0f, 0f))
         val (numbers, names) = paint(command)
-        check(stage(tag = 7, numbers = numbers, names = names))
-        check(view.commitFrameForTesting()) { "$id rejected present_box" }
+        stage(tag = 7, numbers = numbers, names = names)
+        present()
     }
 
     private fun presentScene(command: JSONObject) {
         val revision = command.getLong("revision")
         val nodes = command.getJSONArray("nodes")
-        check(view.beginFrameForTesting(0, 1, 0, revision) == 0)
+        beginFrame(revision)
         nodes.objects().forEach { node ->
-            check(stage(tag = 1, node = node.getLong("id"), member = if (node.has("text")) 2 else 1))
+            stage(tag = 1, node = node.getLong("id"), member = if (node.has("text")) 2 else 1)
         }
         val childIndices = HashMap<Long, Int>()
         nodes.objects().forEach { node ->
             if (!node.isNull("parent")) {
                 val parent = node.getLong("parent")
                 val index = childIndices.getOrDefault(parent, 0)
-                check(
-                    stage(
-                        tag = 3,
-                        node = 0,
-                        parent = parent,
-                        child = node.getLong("id"),
-                        index = index,
-                    ),
+                stage(
+                    tag = 3,
+                    node = 0,
+                    parent = parent,
+                    child = node.getLong("id"),
+                    index = index,
                 )
                 childIndices[parent] = index + 1
             }
@@ -1698,15 +1470,13 @@ private class Driver(
             val rect = node.getJSONArray("rect").floats()
             val content = node.optJSONArray("content_box")?.floats()
                 ?: floatArrayOf(0f, 0f, rect[2], rect[3])
-            check(
-                stage(
-                    tag = 6,
-                    node = id,
-                    numbers = rect + content,
-                ),
+            stage(
+                tag = 6,
+                node = id,
+                numbers = rect + content,
             )
             val (numbers, names) = paint(node)
-            check(stage(tag = 7, node = id, numbers = numbers, names = names))
+            stage(tag = 7, node = id, numbers = numbers, names = names)
             node.optJSONObject("text")?.let { text ->
                 val textNumbers = ArrayList<Float>(37)
                 val textNames = ArrayList<String>(3)
@@ -1786,13 +1556,13 @@ private class Driver(
                 text.optJSONArray("font_variations")?.objects()?.forEach { setting ->
                     textNames += "${setting.getString("tag")}=${setting.getDouble("value")}"
                 }
-                check(stage(
+                stage(
                     tag = 13,
                     node = id,
                     text = text.getString("value"),
                     numbers = textNumbers.toFloatArray(),
                     names = textNames.toTypedArray(),
-                ))
+                )
             }
             val clip = node.optJSONObject("clip") ?: JSONObject(
                 "{\"horizontal\":\"visible\",\"vertical\":\"visible\"}",
@@ -1800,33 +1570,31 @@ private class Driver(
             val flags =
                 (if (clip.getString("horizontal") == "hidden") 1 else 0) or
                     (if (clip.getString("vertical") == "hidden") 2 else 0)
-            check(stage(tag = 8, node = id, flags = flags))
+            stage(tag = 8, node = id, flags = flags)
             node.optJSONArray("transform")?.let { transform ->
-                check(stage(tag = 9, node = id, numbers = transform.floats()))
+                stage(tag = 9, node = id, numbers = transform.floats())
             }
             if (node.has("opacity")) {
-                check(stage(tag = 10, node = id, scalar = node.getDouble("opacity").toFloat()))
+                stage(tag = 10, node = id, scalar = node.getDouble("opacity").toFloat())
             }
             node.optString("visibility").takeIf(String::isNotEmpty)?.let { visibility ->
-                check(stage(tag = 11, node = id, integer = if (visibility == "visible") 1 else 0))
+                stage(tag = 11, node = id, integer = if (visibility == "visible") 1 else 0)
             }
             if (node.has("z_order")) {
-                check(stage(tag = 12, node = id, integer = node.getInt("z_order")))
+                stage(tag = 12, node = id, integer = node.getInt("z_order"))
             }
             node.optJSONObject("linear_gradient")?.let { gradient ->
                 val (numbers, names) = linearGradient(
                     node.optJSONObject("background_layer"),
                     gradient,
                 )
-                check(
-                    stage(
-                        tag = 21,
-                        flags = 0,
-                        node = id,
-                        scalar = gradient.getDouble("angle_degrees").toFloat(),
-                        numbers = numbers,
-                        names = names,
-                    ),
+                stage(
+                    tag = 21,
+                    flags = 0,
+                    node = id,
+                    scalar = gradient.getDouble("angle_degrees").toFloat(),
+                    numbers = numbers,
+                    names = names,
                 )
             }
             node.optJSONObject("radial_gradient")?.let { gradient ->
@@ -1834,14 +1602,12 @@ private class Driver(
                     node.optJSONObject("background_layer"),
                     gradient,
                 )
-                check(
-                    stage(
-                        tag = 21,
-                        flags = 1,
-                        node = id,
-                        numbers = numbers,
-                        names = names,
-                    ),
+                stage(
+                    tag = 21,
+                    flags = 1,
+                    node = id,
+                    numbers = numbers,
+                    names = names,
                 )
             }
             node.optJSONObject("conic_gradient")?.let { gradient ->
@@ -1849,15 +1615,13 @@ private class Driver(
                     node.optJSONObject("background_layer"),
                     gradient,
                 )
-                check(
-                    stage(
-                        tag = 21,
-                        flags = 2,
-                        node = id,
-                        scalar = gradient.getDouble("from_degrees").toFloat(),
-                        numbers = numbers,
-                        names = names,
-                    ),
+                stage(
+                    tag = 21,
+                    flags = 2,
+                    node = id,
+                    scalar = gradient.getDouble("from_degrees").toFloat(),
+                    numbers = numbers,
+                    names = names,
                 )
             }
             node.optJSONArray("background_layers")?.let { layers ->
@@ -1902,14 +1666,12 @@ private class Driver(
                     payload.first.forEach(numbers::add)
                     payload.second.forEach(names::add)
                 }
-                check(
-                    stage(
-                        tag = 21,
-                        flags = BACKGROUND_PACKED_LAYERS,
-                        node = id,
-                        numbers = numbers.toFloatArray(),
-                        names = names.toTypedArray(),
-                    ),
+                stage(
+                    tag = 21,
+                    flags = BACKGROUND_PACKED_LAYERS,
+                    node = id,
+                    numbers = numbers.toFloatArray(),
+                    names = names.toTypedArray(),
                 )
             }
             node.optJSONArray("box_shadows")?.let { shadows ->
@@ -1924,13 +1686,11 @@ private class Driver(
                     shadowNumbers += if (shadow.optBoolean("inset", false)) 1f else 0f
                     appendColor(shadow.getJSONObject("color"), shadowNumbers, shadowNames)
                 }
-                check(
-                    stage(
-                        tag = 22,
-                        node = id,
-                        numbers = shadowNumbers.toFloatArray(),
-                        names = shadowNames.toTypedArray(),
-                    ),
+                stage(
+                    tag = 22,
+                    node = id,
+                    numbers = shadowNumbers.toFloatArray(),
+                    names = shadowNames.toTypedArray(),
                 )
             }
             node.optJSONObject("clip_path")?.let { clip ->
@@ -1998,15 +1758,13 @@ private class Driver(
                         }
                     }
                 }
-                check(stage(tag = 23, node = id, numbers = numbers.toFloatArray()))
+                stage(tag = 23, node = id, numbers = numbers.toFloatArray())
             }
             if (node.has("backdrop_blur")) {
-                check(
-                    stage(
-                        tag = 24,
-                        node = id,
-                        scalar = node.getDouble("backdrop_blur").toFloat(),
-                    ),
+                stage(
+                    tag = 24,
+                    node = id,
+                    scalar = node.getDouble("backdrop_blur").toFloat(),
                 )
             }
             if (node.has("image_rendering")) {
@@ -2015,7 +1773,7 @@ private class Driver(
                     "crisp_edges" -> 2
                     else -> 0
                 }
-                check(stage(tag = 25, node = id, integer = value))
+                stage(tag = 25, node = id, integer = value)
             }
             val cursor = when (node.optString("cursor", "auto")) {
                 "pointer" -> 5
@@ -2024,17 +1782,23 @@ private class Driver(
                 "none" -> 2
                 else -> 0
             }
-            check(stage(tag = 26, node = id, integer = cursor))
-            check(
-                stage(
-                    tag = 17,
-                    node = id,
-                    integer = if (node.optString("pointer_events", "auto") == "none") 1 else 0,
-                ),
+            stage(tag = 26, node = id, integer = cursor)
+            stage(
+                tag = 17,
+                node = id,
+                integer = if (node.optString("pointer_events", "auto") == "none") 1 else 0,
             )
         }
-        check(view.commitFrameForTesting()) { "$id: Host rejected the staged scene frame" }
+        present()
     }
+
+    private fun beginFrame(revision: Long) {
+        staged.clear()
+        target = revision
+    }
+
+    /** Replaces the whole scene with what was staged. */
+    private fun present() = view.presentBytesFromNative(frameBytes(epoch = 1, target, staged))
 
     private fun stage(
         tag: Int,
@@ -2051,22 +1815,24 @@ private class Driver(
         text: String? = null,
         names: Array<String>? = null,
         value: WhiskerValue? = null,
-    ): Boolean = view.stageOperationForTesting(
-        tag,
-        flags,
-        node,
-        parent,
-        child,
-        index,
-        member,
-        integer,
-        scalar,
-        wide,
-        numbers,
-        text,
-        names,
-        value,
-    )
+    ) {
+        staged += HostSceneOperation(
+            tag,
+            flags,
+            node,
+            parent,
+            child,
+            index,
+            member,
+            integer,
+            scalar,
+            wide,
+            numbers,
+            text,
+            names,
+            value,
+        )
+    }
 
     private fun paint(command: JSONObject): Pair<FloatArray, Array<String>> {
         val numbers = ArrayList<Float>(53)

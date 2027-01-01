@@ -2,16 +2,9 @@ package rs.whisker.runtime.scene
 
 import java.util.ArrayDeque
 
-internal class SceneTopology private constructor(
-    private val parents: HashMap<Long, Long>,
-    private val children: HashMap<Long, LinkedHashSet<Long>>,
-) {
-    constructor() : this(HashMap(), HashMap())
-
-    fun copy(): SceneTopology = SceneTopology(
-        HashMap(parents),
-        HashMap(children.mapValues { LinkedHashSet(it.value) }),
-    )
+internal class SceneTopology {
+    private val parents = HashMap<Long, Long>()
+    private val children = HashMap<Long, LinkedHashSet<Long>>()
 
     operator fun contains(node: Long): Boolean = children.containsKey(node)
 
@@ -25,9 +18,7 @@ internal class SceneTopology private constructor(
 
     fun parentIds(): Set<Long> = parents.values.toSet()
 
-    fun childCount(node: Long): Int = children[node]?.size ?: 0
-
-    fun isDescendantOrSelf(candidate: Long, ancestor: Long): Boolean {
+    private fun isDescendantOrSelf(candidate: Long, ancestor: Long): Boolean {
         var current: Long? = candidate
         while (current != null) {
             if (current == ancestor) return true
