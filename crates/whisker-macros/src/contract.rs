@@ -2,12 +2,12 @@
 //! `#[whisker::data]`.
 
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
 use whisker_macro_syntax::contract::{
-    self, Answer, Case, DataKind, Handler, Method, Methods, Part, Type,
+    self, Answer, Case, DataKind, Handler, Method, Methods, Part, Type, ViewArguments,
 };
 
 pub(crate) struct NoArguments;
@@ -18,24 +18,6 @@ impl Parse for NoArguments {
             return Ok(Self);
         }
         Err(input.error("this attribute takes no arguments"))
-    }
-}
-
-pub(crate) struct ViewArguments;
-
-impl Parse for ViewArguments {
-    fn parse(input: ParseStream<'_>) -> Result<Self> {
-        if input.is_empty() {
-            return Ok(Self);
-        }
-        let setting: Ident = input.parse()?;
-        Err(syn::Error::new(
-            setting.span(),
-            match setting.to_string().as_str() {
-                "children" => "`children` is not implemented yet".to_owned(),
-                _ => format!("a View has no setting `{setting}`"),
-            },
-        ))
     }
 }
 
@@ -87,7 +69,8 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
     })
 }
 
-pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
+pub(crate) fn view(arguments: ViewArguments, item: ItemStruct) -> Result<TokenStream> {
+    let has_children = arguments.has_children;
     let view = contract::parse_view(&item)?;
     let name = &view.name;
     let builder = builder_name(name);
@@ -106,6 +89,18 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
             .find(|field| field.ident.as_ref() == Some(event));
         field.into_iter().flat_map(|field| &field.attrs)
     };
+
+    let body = has_children.then(|| {
+        quote! {
+            #vis fn body(
+                self,
+                compose: impl ::std::ops::FnOnce(&mut ::whisker::ChildrenBuilder),
+            ) -> Self {
+                self.__placed.body(compose);
+                self
+            }
+        }
+    });
 
     let events: Vec<_> = view.events.iter().map(|(name, ..)| name).collect();
     let closures: Vec<_> = view
@@ -159,6 +154,8 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
         impl<__S> #builder<__S> {
             #(#setters)*
 
+            #body
+
             /// Points a reference at this element.
             #vis fn element_ref(
                 mut self,
@@ -208,6 +205,8 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
             }
 
             impl __v::View for #name {
+                const HAS_CHILDREN: bool = #has_children;
+
                 fn link(self) -> __v::Link {
                     self.__link
                 }
@@ -985,6 +984,28 @@ fn view_methods(
     }
     let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
+    let without_children = [
+        methods.measure.as_ref().map(|measure| {
+            let message = format!(
+                "the size of `{object}` comes from its children, so it cannot have `#[measure]`"
+            );
+            (measure.name.span(), message)
+        }),
+        has_cpp_view.then(|| {
+            let message = format!(
+                "`{object}` has `children`, which a crate with C++ for Windows cannot have yet"
+            );
+            (object.span(), message)
+        }),
+    ];
+    let without_children = without_children.into_iter().flatten();
+    let without_children = without_children.map(|(span, message)| {
+        quote_spanned!(span=> const _: () = ::std::assert!(
+            !<#object as ::whisker::__view::View>::HAS_CHILDREN,
+            #message
+        );)
+    });
+    let without_children = quote!(#(#without_children)*);
     let builder = builder_name(object);
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
@@ -1282,6 +1303,8 @@ fn view_methods(
             use ::whisker::__module as __m;
             use ::whisker::__view as __v;
 
+            #without_children
+
             impl __m::Object for #object {
                 #identity
 
@@ -1550,7 +1573,14 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
         };
     }
     let measure = rust_measure(methods, quote!(#module::#object));
+    let message =
+        format!("`{object}` has `children`, which a View written in Rust cannot have yet");
     quote! {
+        #[cfg(#condition)]
+        const _: () = ::std::assert!(
+            !<#object as ::whisker::__view::View>::HAS_CHILDREN,
+            #message
+        );
         #[cfg(#condition)]
         return ::std::option::Option::Some(__m::view_constructor(|id| {
             let host = ::std::rc::Rc::new(

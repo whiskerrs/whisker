@@ -2,13 +2,19 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use super::*;
 
 /// The files of one crate, beside which the author's compiled files are placed.
 pub(crate) fn render(contract: &Contract, crate_name: &str) -> Result<Vec<(&'static str, String)>> {
     contract.ensure_host_names()?;
+    if let Some(object) = contract.objects.iter().find(|object| object.has_children) {
+        bail!(
+            "`{}` has `children`, which a View on the Web cannot have yet",
+            object.methods.object
+        );
+    }
     Ok(vec![
         ("whisker.d.ts", declarations(contract)?),
         ("whisker.js", base_classes(contract)?),

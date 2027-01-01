@@ -3980,6 +3980,78 @@ fn a_view_member_that_the_element_declares_is_an_ordinary_property() {
 }
 
 #[test]
+fn only_a_view_with_children_takes_them_and_gets_its_size_from_them() {
+    __reset_for_tests();
+    let owner = Owner::new(None);
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(18).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
+    );
+    let sized = |width: f32, height: f32| {
+        let view = whisker_runtime::view::create_element(whisker::ElementTag::View);
+        let style = css!(width: px(width), height: px(height));
+        whisker_runtime::view::set_specified_style(view, &style.to_specified_style());
+        view
+    };
+    with_installed_renderer(surface.renderer(), || {
+        owner.with(|| {
+            let root = whisker_runtime::view::create_element(whisker::ElementTag::View);
+            let card = create_element_by_name(whisker_runtime::MODULE_CONTAINER_ELEMENT_NAME);
+            let style = css!(align_self: whisker::css::AlignSelf::FlexStart, padding: px(5));
+            whisker_runtime::view::set_specified_style(card, &style.to_specified_style());
+            let child = sized(30.0, 20.0);
+            whisker_runtime::view::append_child(card, child);
+            whisker_runtime::view::append_child(root, card);
+            set_root(root);
+        })
+    });
+    assert_eq!(surface.binding_error(), None);
+    let mut renderer = RecordingRenderer::new(surface.surface());
+    surface
+        .render_frame(
+            LayoutSize::new(100.0, 100.0),
+            1,
+            1,
+            &mut TextHost::default(),
+            &mut renderer,
+            LayoutOptions::default(),
+        )
+        .unwrap();
+    let operations = &renderer.frames()[0].packet.operations;
+    let with_size = |width: f32, height: f32| {
+        operations.iter().find_map(|operation| match operation {
+            Operation::SetLayout { node, geometry }
+                if (geometry.border_box.width, geometry.border_box.height) == (width, height) =>
+            {
+                Some(*node)
+            }
+            _ => None,
+        })
+    };
+    let (card, child) = (
+        with_size(40.0, 30.0).unwrap(),
+        with_size(30.0, 20.0).unwrap(),
+    );
+    assert!(operations.iter().any(|operation| matches!(
+        operation,
+        Operation::InsertChild { parent, child: inserted, .. }
+            if (*parent, *inserted) == (card, child)
+    )));
+
+    with_installed_renderer(surface.renderer(), || {
+        owner.with(|| {
+            let leaf = create_element_by_name(whisker_runtime::MODULE_VIEW_ELEMENT_NAME);
+            whisker_runtime::view::append_child(leaf, sized(1.0, 1.0));
+        });
+    });
+    assert!(matches!(
+        surface.binding_error(),
+        Some(RuntimeBindingError::ChildrenNotAllowed { .. })
+    ));
+    with_installed_renderer(surface.renderer(), || owner.dispose());
+}
+
+#[test]
 fn text_accepts_logical_inline_views_before_frame_generation() {
     __reset_for_tests();
     let owner = Owner::new(None);
@@ -3997,6 +4069,10 @@ fn text_accepts_logical_inline_views_before_frame_generation() {
                 whisker_runtime::MODULE_VIEW_ELEMENT_NAME,
             );
             whisker_runtime::view::append_child(text, module);
+            let container = whisker_runtime::view::create_element_by_name(
+                whisker_runtime::MODULE_CONTAINER_ELEMENT_NAME,
+            );
+            whisker_runtime::view::append_child(text, container);
         });
     });
 

@@ -391,6 +391,12 @@ pub(crate) fn built_in_elements() -> Vec<WebElementFactory> {
         )
         .measurement(crate::module_object::measure)
         .into_web_factory(),
+        WebViewDefinition::new(
+            whisker::runtime::MODULE_CONTAINER_ELEMENT_NAME,
+            div,
+            Clone::clone,
+        )
+        .into_web_factory(),
         crate::text_element::definition().into_web_factory(),
         WebViewDefinition::new("whisker.ui/ScrollView", div, Clone::clone)
             .scroll_container()

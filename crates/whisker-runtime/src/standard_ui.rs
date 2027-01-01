@@ -18,6 +18,8 @@ pub const TEXT_ELEMENT_NAME: &str = "whisker.ui/Text";
 pub const SCROLL_VIEW_ELEMENT_NAME: &str = "whisker.ui/ScrollView";
 /// Name of the element that holds the Host object of a `#[whisker::view]`.
 pub const MODULE_VIEW_ELEMENT_NAME: &str = "whisker.ui/ModuleView";
+/// Name of the element that holds the Host object of a `#[whisker::view(children)]`.
+pub const MODULE_CONTAINER_ELEMENT_NAME: &str = "whisker.ui/ModuleContainer";
 
 /// Stable property ID for the ScrollView's logical scroll axis.
 pub const SCROLL_ORIENTATION_PROPERTY: PropertyId =
@@ -118,6 +120,15 @@ fn module_view_element_binding() -> ElementSchema {
     )
 }
 
+/// Layout takes the size from the children, so the Host never measures it.
+fn module_container_element_binding() -> ElementSchema {
+    element_schema(
+        MODULE_CONTAINER_ELEMENT_NAME,
+        ChildPolicy::Elements,
+        ElementMeasurement::None,
+    )
+}
+
 /// Returns the Host-independent binding for the standard scroll container.
 pub fn scroll_view_element_binding() -> ElementSchema {
     let mut schema = element_schema(
@@ -197,6 +208,7 @@ pub(crate) fn standard_element_providers() -> Vec<ElementProviderMetadata> {
         ElementProviderMetadata::builtin(ElementTag::ScrollView, scroll_view_element_binding())
             .with_base_style(scroll_view_base_style()),
         ElementProviderMetadata::named(module_view_element_binding()),
+        ElementProviderMetadata::named(module_container_element_binding()),
     ]
 }
 
@@ -224,14 +236,18 @@ mod tests {
     #[test]
     fn standard_ui_declares_its_elements_like_a_module() {
         let elements = standard_element_providers();
-        assert_eq!(elements.len(), 4);
+        assert_eq!(elements.len(), 5);
         assert_eq!(elements[0].schema.name, VIEW_ELEMENT_NAME);
         assert_eq!(elements[1].schema.name, TEXT_ELEMENT_NAME);
         assert_eq!(elements[2].schema.name, SCROLL_VIEW_ELEMENT_NAME);
         assert_eq!(elements[3].schema.name, MODULE_VIEW_ELEMENT_NAME);
+        assert_eq!(elements[4].schema.name, MODULE_CONTAINER_ELEMENT_NAME);
         assert_eq!(elements[0].schema.child_policy, ChildPolicy::Elements);
         assert_eq!(elements[1].schema.child_policy, ChildPolicy::RichText);
         assert_eq!(elements[2].schema.child_policy, ChildPolicy::Elements);
+        assert_eq!(elements[3].schema.child_policy, ChildPolicy::None);
+        assert_eq!(elements[4].schema.child_policy, ChildPolicy::Elements);
+        assert_eq!(elements[4].schema.measurement, ElementMeasurement::None);
         assert_eq!(elements[1].schema.measurement, ElementMeasurement::Text);
         assert_eq!(elements[0].schema, view_element_binding());
         assert_eq!(elements[1].schema, text_element_binding());

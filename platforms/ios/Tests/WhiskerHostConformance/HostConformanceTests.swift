@@ -42,7 +42,7 @@ private final class WindowAttachmentProbe: UIView {
 final class HostConformanceTests: XCTestCase {
     override class func setUp() {
         super.setUp()
-        WhiskerBuiltInElements.install()
+        builtInElements
     }
 
     func testBootstrapRejectsUnknownEnumDiscriminants() {
@@ -2824,7 +2824,7 @@ private struct Failure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-private func operation(
+func operation(
     tag: UInt32,
     node: UInt64 = 1,
     parent: UInt64 = 0,

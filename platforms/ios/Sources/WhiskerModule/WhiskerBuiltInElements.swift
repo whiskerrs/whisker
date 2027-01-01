@@ -12,6 +12,8 @@ public enum WhiskerBuiltInElements {
     public static let scrollViewName = "whisker.ui/ScrollView"
 
     public static let moduleViewName = "whisker.ui/ModuleView"
+    /// A View of a module that contains elements.
+    public static let moduleContainerName = "whisker.ui/ModuleContainer"
 
     static func view() -> WhiskerElementFactory {
         WhiskerElementFactory(name: viewName) {
@@ -22,6 +24,13 @@ public enum WhiskerBuiltInElements {
     /// The scene places the View of a module instead of what this makes.
     static func moduleView() -> WhiskerElementFactory {
         WhiskerElementFactory(name: moduleViewName, measurer: ModuleGlue.measure) {
+            WhiskerPlatformView(frame: .zero)
+        }
+    }
+
+    /// The scene places the View of a module instead of what this makes.
+    static func moduleContainer() -> WhiskerElementFactory {
+        WhiskerElementFactory(name: moduleContainerName) {
             WhiskerPlatformView(frame: .zero)
         }
     }
@@ -298,6 +307,7 @@ extension WhiskerBuiltInElements {
     public static func install() {
         WhiskerElementRegistry.register(view())
         WhiskerElementRegistry.register(moduleView())
+        WhiskerElementRegistry.register(moduleContainer())
         WhiskerElementRegistry.register(
             text(),
             properties: [

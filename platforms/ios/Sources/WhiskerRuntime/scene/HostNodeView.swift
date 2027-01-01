@@ -34,6 +34,8 @@ final class WhiskerNodeView: UIView {
     var mountedElement: WhiskerMountedElement?
     /// Takes the place of `mountedElement` in a `WhiskerBuiltInElements.moduleViewName`.
     private(set) var moduleView: (ModuleView & ModuleViewMethods)?
+    /// What `moduleView` places inside itself, only in a `moduleContainerName`.
+    var moduleContainer: WhiskerModuleContainerView?
     private var moduleContent: UIView?
     private var defaultChildrenHost: UIView?
     private var viewContent: WhiskerContainerView?
@@ -43,6 +45,7 @@ final class WhiskerNodeView: UIView {
     private var paintedContentBox = CGRect.null
     private var uniformClipHost: UIView?
     private var uniformClipRestoresMasksToBounds = false
+    private var uniformClipRestoresCornerRadius: CGFloat = 0
     private var contentCornerClipRestoresMasksToBounds: Bool?
     private let overflowMask = OverflowMaskLayer()
     private var overflowMaskScrollOrigin = CGPoint.zero
@@ -129,7 +132,13 @@ final class WhiskerNodeView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if viewContent == nil {
+        if let moduleContent, let moduleContainer {
+            // Unlike a leaf it also covers the padding, which only insets the children.
+            let paddingBox = boxPainter.paddingBoxRect(in: bounds)
+            moduleContent.frame = paddingBox
+            // Keeps the children in this element's coordinates.
+            moduleContainer.bounds.origin = paddingBox.origin
+        } else if viewContent == nil {
             (mountedElement?.view ?? moduleContent)?.frame = contentFrame
         }
         boxPresentation?.setFrame(bounds)
@@ -189,6 +198,7 @@ final class WhiskerNodeView: UIView {
     func sceneChildrenHost() -> UIView {
         if let host = mountedElement?.childrenHost() { return host }
         if let viewContent { return hostsChildrenInContent ? viewContent : self }
+        if let moduleContainer { return moduleContainer }
         if let defaultChildrenHost { return defaultChildrenHost }
         let host = WhiskerChildrenHostView(frame: bounds)
         host.isOpaque = false
@@ -203,7 +213,7 @@ final class WhiskerNodeView: UIView {
     private func existingChildrenHost() -> UIView? {
         if let host = mountedElement?.childrenHost() { return host }
         if let viewContent { return hostsChildrenInContent ? viewContent : self }
-        return defaultChildrenHost
+        return moduleContainer ?? defaultChildrenHost
     }
 
     func placeModuleView(_ placed: ModuleView & ModuleViewMethods) {
@@ -572,7 +582,7 @@ final class WhiskerNodeView: UIView {
         updateChildrenHosting()
         guard let host = overflowClipHost() else { return }
         guard clipsOverflowHorizontally || clipsOverflowVertically else {
-            host.layer.mask = nil
+            if host.layer.mask === overflowMask { host.layer.mask = nil }
             scrollOffsetObservation = nil
             removeUniformClip(from: host)
             return
@@ -580,7 +590,7 @@ final class WhiskerNodeView: UIView {
         if clipsOverflowHorizontally, clipsOverflowVertically,
            let clip = boxPainter.uniformOverflowClip(in: bounds),
            installUniformClip(clip, on: host) {
-            host.layer.mask = nil
+            if host.layer.mask === overflowMask { host.layer.mask = nil }
             scrollOffsetObservation = nil
             return
         }
@@ -678,7 +688,7 @@ final class WhiskerNodeView: UIView {
             return mountedElement.view
         }
         if let viewContent { return hostsChildrenInContent ? viewContent : nil }
-        return defaultChildrenHost
+        return moduleContainer == nil ? defaultChildrenHost : moduleContent
     }
 
     /// A mask layer is rendered offscreen on every frame its subtree is on screen;
@@ -699,6 +709,7 @@ final class WhiskerNodeView: UIView {
         }
         if uniformClipHost !== host {
             uniformClipRestoresMasksToBounds = host.layer.masksToBounds
+            uniformClipRestoresCornerRadius = host.layer.cornerRadius
             uniformClipHost = host
         }
         host.layer.cornerRadius = clip.cornerRadius
@@ -708,7 +719,7 @@ final class WhiskerNodeView: UIView {
 
     private func removeUniformClip(from host: UIView) {
         if uniformClipHost === host {
-            host.layer.cornerRadius = 0
+            host.layer.cornerRadius = uniformClipRestoresCornerRadius
             host.layer.masksToBounds = uniformClipRestoresMasksToBounds
             uniformClipHost = nil
         }
@@ -738,7 +749,7 @@ final class WhiskerNodeView: UIView {
     private func updateContentClipMask() {
         guard let content = mountedElement?.view ?? moduleContent else { return }
         let contentLayer = content.layer
-        let childless = mountedElement.map { $0.registration.childPolicy == .none } ?? true
+        let childless = mountedElement.map { $0.registration.childPolicy == .none } ?? (moduleContainer == nil)
         if childless,
            let radius = boxPainter.uniformContentClipRadius(in: bounds, contentBox: contentFrame),
            radius > 0 {
@@ -879,10 +890,25 @@ private func resizePointerPath(angle: CGFloat) -> UIBezierPath {
     return path
 }
 
-private final class WhiskerChildrenHostView: UIView {
+class WhiskerChildrenHostView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let result = super.hitTest(point, with: event)
         return result === self ? nil : result
+    }
+}
+
+/// The `ViewContext.container` of a View with children.
+final class WhiskerModuleContainerView: WhiskerChildrenHostView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if let superview, translatesAutoresizingMaskIntoConstraints { frame = superview.bounds }
     }
 }
 

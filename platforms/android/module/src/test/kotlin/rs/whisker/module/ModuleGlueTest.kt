@@ -252,6 +252,13 @@ class ModuleGlueTest {
     }
 
     @Test
+    fun aViewWithoutChildrenHasNoContainer() {
+        val context = ViewContext(ContextWrapper(null), null, null)
+        val thrown = assertThrows(IllegalStateException::class.java) { context.container }
+        assertTrue(thrown.message!!.contains("#[whisker::view(children)]"))
+    }
+
+    @Test
     fun anAnswerIsReadFromSharedMemory() {
         val target = Counted()
         fun repeated(text: String, times: Int): String? =

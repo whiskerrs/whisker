@@ -352,7 +352,7 @@ class WhiskerView(context: Context) :
         }
         // A child Host node can be translated anywhere; a lone mounted view stays in the content box.
         val bounded = host.hasOverflowClip() || (
-            host.boxShadows.isEmpty() &&
+            host.boxShadows.isEmpty() && host.moduleContainer == null &&
                 (host.childCount == 0 || (host.childCount == 1 && host.getChildAt(0) !is HostNode))
             )
         if (!bounded || host.width <= 0 || host.height <= 0) return null

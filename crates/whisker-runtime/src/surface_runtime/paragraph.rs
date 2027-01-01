@@ -1,5 +1,5 @@
 use super::*;
-use crate::MODULE_VIEW_ELEMENT_NAME;
+use crate::{MODULE_CONTAINER_ELEMENT_NAME, MODULE_VIEW_ELEMENT_NAME};
 use whisker_engine::{
     InlineAttachmentInput, ResolvedTextRun,
     whisker_protocol::{TextByteRange, TextSpanId},
@@ -363,7 +363,7 @@ impl BindingState {
                 // A View written in C++ has a name of its own.
                 matches!(
                     registration.name.as_str(),
-                    "whisker.ui/View" | MODULE_VIEW_ELEMENT_NAME
+                    "whisker.ui/View" | MODULE_VIEW_ELEMENT_NAME | MODULE_CONTAINER_ELEMENT_NAME
                 ) || !registration.name.starts_with("whisker.ui/")
             }) {
                 let child_style = self.resolve_node_style(

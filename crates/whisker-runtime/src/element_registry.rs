@@ -358,7 +358,7 @@ mod tests {
             .build()
             .unwrap();
 
-        assert_eq!(registry.registrations().len(), 5);
+        assert_eq!(registry.registrations().len(), 6);
         assert_eq!(
             registry
                 .registration_for_name("example.maps/Map")

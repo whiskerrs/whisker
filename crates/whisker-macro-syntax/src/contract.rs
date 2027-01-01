@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
     Error, Fields, FnArg, GenericArgument, Ident, ImplItem, Item, ItemEnum, ItemImpl, ItemStruct,
@@ -262,6 +263,32 @@ pub struct View {
     pub name: Ident,
     /// The `EventCallback` fields with their argument and answer.
     pub events: Vec<(Ident, syn::Type, syn::Type)>,
+}
+
+/// What is between the parentheses of `#[whisker::view(…)]`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ViewArguments {
+    /// `children`: the View contains elements, which Rust lays out.
+    pub has_children: bool,
+}
+
+impl Parse for ViewArguments {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        if input.is_empty() {
+            return Ok(Self::default());
+        }
+        let setting: Ident = input.parse()?;
+        if setting != "children" {
+            return Err(Error::new(
+                setting.span(),
+                format!("a View has no setting `{setting}`"),
+            ));
+        }
+        if input.peek(syn::Token![=]) {
+            return Err(input.error("a list of child types is not implemented yet"));
+        }
+        Ok(Self { has_children: true })
+    }
 }
 
 /// `#[whisker::handlers]`
