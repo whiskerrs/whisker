@@ -191,9 +191,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
         if let runtimeHandle {
-            if ProcessInfo.processInfo.environment["WHISKER_OLD_FRAMES"] == nil {
-                whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
-            }
+            whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
             runtimePaused = false
             drawNow()
         } else {
@@ -466,14 +464,6 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     func bootstrap(_ raw: WhiskerMobileBootstrap) -> Bool {
         HostElementBootstrap.bind(raw)
-    }
-
-    func applyFrame(
-        _ frame: WhiskerMobileFrame,
-        response: inout WhiskerMobileApplyResponse
-    ) -> Bool {
-        textMeasurementCache.removeAll()
-        return scene.applyFrame(frame, response: &response)
     }
 
     func applyFrame(_ bytes: UnsafeRawBufferPointer) {

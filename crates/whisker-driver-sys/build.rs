@@ -5,7 +5,6 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=bridge/include/whisker_mobile.h");
-    println!("cargo:rerun-if-changed=bridge/include/whisker_android_jni.h");
     println!("cargo:rerun-if-changed=bridge/src/whisker_mobile_android.c");
     println!("cargo:rerun-if-changed=bridge/src/whisker_module_android.c");
     println!("cargo:rerun-if-changed=bridge/src/whisker_module_android.h");

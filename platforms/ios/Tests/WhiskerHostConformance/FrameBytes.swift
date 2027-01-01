@@ -3,30 +3,16 @@ import WhiskerModule
 @testable import WhiskerRuntime
 
 extension HostScene {
-    func present(
-        _ frame: WhiskerMobileFrame, response: inout WhiskerMobileApplyResponse
-    ) -> Bool {
-        guard usesFrameBytes else { return applyFrame(frame, response: &response) }
+    func present(_ frame: WhiskerMobileFrame) {
         FrameBytes(frame).bytes.withUnsafeBytes { applyFrame($0) }
-        response.status = UInt8(WHISKER_APPLY_ACCEPTED)
-        response.revision = frame.target_revision
-        return true
     }
 }
 
 extension WhiskerView {
-    func present(
-        _ frame: WhiskerMobileFrame, response: inout WhiskerMobileApplyResponse
-    ) -> Bool {
-        guard usesFrameBytes else { return applyFrame(frame, response: &response) }
+    func present(_ frame: WhiskerMobileFrame) {
         FrameBytes(frame).bytes.withUnsafeBytes { applyFrame($0) }
-        response.status = UInt8(WHISKER_APPLY_ACCEPTED)
-        response.revision = frame.target_revision
-        return true
     }
 }
-
-private let usesFrameBytes = ProcessInfo.processInfo.environment["WHISKER_OLD_FRAMES"] == nil
 
 /// Packs the operations of a fixture as `frame_bytes.rs` packs those of Rust.
 private struct FrameBytes {

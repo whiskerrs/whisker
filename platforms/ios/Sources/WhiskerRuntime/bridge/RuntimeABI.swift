@@ -226,12 +226,8 @@ let whiskerIOSBootstrap: WhiskerBootstrapHost = { data, bootstrap in
     return view.bootstrap(bootstrap.pointee)
 }
 
-let whiskerIOSPresentFrame: WhiskerPresentFrame = { data, frame, response in
-    guard let data, let frame, let response else { return false }
-    precondition(Thread.isMainThread, "Whisker frame presentation must run on the UI thread")
-    guard let view = ModuleWindow.from(data).whiskerView else { return false }
-    return view.applyFrame(frame.pointee, response: &response.pointee)
-}
+/// Only the Windows Host takes frames here. `whiskerIOSPresentBytes` takes them on Apple platforms.
+let whiskerIOSPresentFrame: WhiskerPresentFrame = { _, _, _ in false }
 
 let whiskerIOSPresentBytes: WhiskerMobilePresentBytesCallback = { data, bytes, count in
     precondition(Thread.isMainThread, "Whisker frame presentation must run on the UI thread")

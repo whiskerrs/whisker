@@ -1909,6 +1909,11 @@ Only the base stays outside the module mechanism, because it starts that
 mechanism. **Modules do not depend on `whisker.ui`** unless they have a View.
 Signals, layout, and animation are ordinary Rust libraries, not contracts.
 
+**The contract has two levels: objects, then Views.** `whisker.ui` creates and
+updates Views with the frames that its `Window` applies. So `Window` and the code that
+applies a frame use only objects, with their methods and handlers. They never use
+`#[whisker::view]` or `ElementRef`, or the mechanism would depend on itself.
+
 ### Runtime and windows
 
 **A process has one runtime. Components belong to a window and are cleaned up with
@@ -2063,8 +2068,8 @@ pub trait WindowSpec {
     /// Opens a window from Rust.
     fn new(options: WindowOptions) -> Result<Self, UiError>;
     fn request_frame(&self);
-    fn measure(&self, requests: Vec<MeasureRequest>) -> Result<Vec<Measured>, UiError>;
-    fn present(&self, frame: Frame) -> Result<FrameApplied, UiError>;
+    fn measure(&self, requests: &[u8]) -> Vec<u8>;
+    fn present(&self, frame: &[u8]);
     /// Says in advance whether closing has to be confirmed.
     fn set_close_guarded(&self, guarded: bool);
     /// The shortcuts that are active now. The Host matches keys against them.
@@ -2265,9 +2270,17 @@ does not look inside it, and coordinates inside start at the container.
 ### Frame transport
 
 Creating and reordering Views, props, operations, and calls to the common contract
-are sent to the Host as one batch per frame (`present`). **The Host checks the batch
-and accepts or rejects all of it.** With separate calls, a failure in the middle
-would leave the screen half updated.
+are sent to the Host as one batch per frame (`present`), packed into one byte buffer,
+so that no object is created per operation. Its layout belongs to `whisker.ui` and is
+not part of the contract that the two sides check against each other.
+
+**Rust checks every change before it enters a batch, and the Host reads the batch
+once.** A batch that the Host cannot apply is a bug in Whisker, and it stops the app,
+because the screen would be half updated. Rebuilding the screen instead would lose
+scroll positions, typed text, and the state of videos.
+
+This works on Android, iOS, and macOS. The other Hosts still receive a frame as
+structures and can reject it, and Rust then sends the whole screen again.
 
 **This batch is not another contract. It is how View contracts are carried.**
 Built-in elements and module Views take the same path, so there is no shortcut for
