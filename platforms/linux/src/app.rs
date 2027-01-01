@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -41,13 +42,14 @@ pub(crate) fn run(
             });
         })
     });
-    let app_id = app_id.and_then(registered_id);
+    let mut app_id = app_id.and_then(registered_id);
     let arguments: Vec<_> = std::env::args_os()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
     let failure = Rc::new(RefCell::new(None));
     let started = Rc::new(Cell::new(false));
-    for attempt in 0.. {
+    let begin = Instant::now();
+    loop {
         let app = gtk::Application::builder()
             .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
             .build();
@@ -71,8 +73,10 @@ pub(crate) fn run(
             break;
         }
         // The process that ran the app can end before it takes this launch.
-        if attempt == 10 {
-            return Err(LinuxError("reach the app that runs over D-Bus".into()));
+        if begin.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(20));
+        } else if let Some(app_id) = app_id.take() {
+            eprintln!("whisker: D-Bus does not give the ID {app_id}, so the app can run twice");
         }
     }
     close_all_windows();
