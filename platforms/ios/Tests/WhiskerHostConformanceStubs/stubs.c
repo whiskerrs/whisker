@@ -45,6 +45,14 @@ void *whisker_view_create(float width,
   return whisker_stub_view;
 }
 
+void whisker_view_present_bytes(void *handle,
+                                WhiskerMobilePresentBytesCallback present,
+                                void *data) {
+  (void)handle;
+  (void)present;
+  (void)data;
+}
+
 bool whisker_view_tick(void *handle,
                        double timestamp_ms,
                        float width,

@@ -645,6 +645,8 @@ pub type ResolveModuleCallback = extern "C" fn(*const u8, usize, *mut MobileModu
 pub type BootstrapCallback = extern "C" fn(*mut c_void, *const MobileBootstrap) -> bool;
 pub type PresentFrameCallback =
     extern "C" fn(*mut c_void, *const MobileFrame, *mut MobileApplyResponse) -> bool;
+/// Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
+pub type PresentBytesCallback = extern "C" fn(*mut c_void, *const u8, usize);
 pub type MeasureCallback = extern "C" fn(
     *mut c_void,
     *const MobileMeasureRequest,
@@ -720,6 +722,13 @@ unsafe extern "C" {
         observe_module: ObserveModuleCallback,
         module_data: *mut c_void,
     ) -> *mut c_void;
+    /// Sends every later frame to `present`, in place of the callback for frames. Must run before
+    /// the first `whisker_view_tick`.
+    pub fn whisker_view_present_bytes(
+        handle: *mut c_void,
+        present: PresentBytesCallback,
+        data: *mut c_void,
+    );
     pub fn whisker_view_tick(
         handle: *mut c_void,
         timestamp_ms: f64,

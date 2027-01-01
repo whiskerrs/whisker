@@ -78,6 +78,10 @@ pub(super) struct MobileFrameSink {
     pub(super) data: *mut c_void,
     pub(super) capabilities: whisker_engine::whisker_protocol::RenderCapabilities,
     pub(super) host: HostConnection,
+    /// Takes frames instead of `present`.
+    pub(super) present_bytes: Option<(PresentBytesCallback, *mut c_void)>,
+    /// Kept between frames, so that a frame usually allocates nothing.
+    pub(super) bytes: Vec<u8>,
 }
 
 impl FrameSink for MobileFrameSink {
@@ -97,6 +101,20 @@ impl FrameSink for MobileFrameSink {
             return Err(MobilePresentError::UnsupportedCapability {
                 capability,
                 frame_id: packet.header.frame_id,
+            });
+        }
+        if let Some((present, data)) = self.present_bytes {
+            super::frame_bytes::encode(packet, &mut self.bytes)?;
+            if !self.host.is_open() {
+                return Err(MobilePresentError::HostRejected {
+                    frame_id: packet.header.frame_id,
+                    status: APPLY_REJECTED,
+                    revision: packet.header.base_revision,
+                });
+            }
+            present(data, self.bytes.as_ptr(), self.bytes.len());
+            return Ok(ApplyResult::Accepted {
+                revision: packet.header.target_revision,
             });
         }
         let owned = MobileFrameOwned::new(packet)?;
@@ -175,7 +193,9 @@ fn empty_mobile_operation() -> MobileOperation {
     }
 }
 
-const fn mobile_cursor_keyword(keyword: whisker_engine::whisker_protocol::CursorKeyword) -> i32 {
+pub(super) const fn mobile_cursor_keyword(
+    keyword: whisker_engine::whisker_protocol::CursorKeyword,
+) -> i32 {
     use whisker_engine::whisker_protocol::CursorKeyword;
     match keyword {
         CursorKeyword::Auto => 0,
@@ -217,9 +237,9 @@ const fn mobile_cursor_keyword(keyword: whisker_engine::whisker_protocol::Cursor
 }
 
 /// Marks a record of [`OP_VIEWS`] as an operation.
-const VIEW_OPERATION: u32 = 1 << 31;
+pub(super) const VIEW_OPERATION: u32 = 1 << 31;
 
-fn push_view_member(
+pub(super) fn push_view_member(
     into: &mut Vec<u8>,
     node: whisker_engine::whisker_protocol::NodeId,
     member: u32,
@@ -948,7 +968,7 @@ fn mobile_path_command(value: &PathCommand) -> MobilePathCommand {
     result
 }
 
-fn mobile_background_repeat(value: ImageRepeat) -> u32 {
+pub(super) fn mobile_background_repeat(value: ImageRepeat) -> u32 {
     match value {
         ImageRepeat::Repeat => BACKGROUND_REPEAT_REPEAT,
         ImageRepeat::NoRepeat => BACKGROUND_REPEAT_NO_REPEAT,
@@ -1013,6 +1033,17 @@ pub(super) fn mobile_paint(
         ],
     }
 }
+pub(super) fn unsupported_text_paint(paint: &whisker_engine::whisker_protocol::TextPaint) -> bool {
+    let decoration = &paint.decoration;
+    decoration.lines.overline
+        || (decoration.lines.underline && decoration.lines.line_through)
+        || !matches!(
+            decoration.thickness,
+            whisker_engine::whisker_protocol::TextDecorationThickness::Auto
+        )
+        || paint.shadows.len() > 1
+}
+
 // Each operation retains a raw pointer to its text until the Host consumes the
 // complete frame, so every text value needs an address that survives Vec growth.
 #[allow(clippy::vec_box)]
@@ -1025,14 +1056,7 @@ fn push_mobile_text(
     texts: &mut Vec<Box<MobileText>>,
     paragraphs: &mut super::paragraph::MobileParagraphs,
 ) -> Result<*const c_void, MobileFrameError> {
-    if content.paint.decoration.lines.overline
-        || (content.paint.decoration.lines.underline && content.paint.decoration.lines.line_through)
-        || !matches!(
-            content.paint.decoration.thickness,
-            whisker_engine::whisker_protocol::TextDecorationThickness::Auto
-        )
-        || content.paint.shadows.len() > 1
-    {
+    if unsupported_text_paint(&content.paint) {
         return Err(MobileFrameError);
     }
     let shadow = content.paint.shadows.first();
@@ -1196,7 +1220,7 @@ pub(super) fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> (u8, u8, 
         ((b + m) * 255.0).round() as u8,
     )
 }
-fn border_style(value: BorderLineStyle) -> u32 {
+pub(super) fn border_style(value: BorderLineStyle) -> u32 {
     match value {
         BorderLineStyle::None => 0,
         BorderLineStyle::Hidden => 1,

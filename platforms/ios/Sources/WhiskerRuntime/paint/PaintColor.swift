@@ -14,7 +14,11 @@ func parsePaintColor(_ value: WhiskerMobileColor) -> WhiskerPlatformColor {
             alpha: CGFloat(value.alpha)
         )
     }
-    switch hostString(value.name).lowercased() {
+    return namedPaintColor(hostString(value.name))
+}
+
+func namedPaintColor(_ name: String) -> WhiskerPlatformColor {
+    switch name.lowercased() {
     case "black": return .black
     case "white": return .white
     case "red": return .red

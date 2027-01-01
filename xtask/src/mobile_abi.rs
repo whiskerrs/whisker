@@ -71,6 +71,7 @@ const CALLBACKS: &[(&str, &str)] = &[
     ("BootstrapCallback", "WhiskerMobileBootstrapCallback"),
     ("MeasureCallback", "WhiskerMobileMeasureCallback"),
     ("PresentFrameCallback", "WhiskerMobilePresentFrameCallback"),
+    ("PresentBytesCallback", "WhiskerMobilePresentBytesCallback"),
     (
         "ResourceCommandCallback",
         "WhiskerMobileResourceCommandCallback",

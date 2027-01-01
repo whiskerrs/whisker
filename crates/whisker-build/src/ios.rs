@@ -59,6 +59,7 @@ pub const FRAMEWORK_NAME: &str = "WhiskerDriver";
 /// `-exported_symbol` flag expects it.
 const BRIDGE_EXPORTS: &[&str] = &[
     "_whisker_view_create",
+    "_whisker_view_present_bytes",
     "_whisker_view_tick",
     "_whisker_view_drive_background",
     "_whisker_view_pause",

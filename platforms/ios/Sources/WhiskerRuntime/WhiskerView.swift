@@ -167,7 +167,10 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             whiskerIOSResourceCommand, token,
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
-        if runtimeHandle != nil {
+        if let runtimeHandle {
+            if ProcessInfo.processInfo.environment["WHISKER_OLD_FRAMES"] == nil {
+                whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
+            }
             runtimePaused = false
             driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
             requestFrame()
@@ -505,6 +508,12 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
         textMeasurementCache.removeAll()
         return scene.applyFrame(frame, response: &response)
     }
+
+    func applyFrame(_ bytes: UnsafeRawBufferPointer) {
+        textMeasurementCache.removeAll()
+        scene.applyFrame(bytes)
+    }
+
     private func dispatchElementEvent(node: UInt64, name: String, detail: WhiskerValue) {
         scene.dispatchOrDefer { [weak self] in
             guard let self, let handle = runtimeHandle else { return }

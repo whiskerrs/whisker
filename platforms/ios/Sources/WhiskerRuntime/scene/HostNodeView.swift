@@ -76,29 +76,20 @@ final class WhiskerNodeView: UIView {
     required init?(coder: NSCoder) { nil }
 
     func setAccessibility(_ raw: WhiskerValue) {
-        guard case .map(let value) = raw else { return }
-        let label = value["label"]?.asString
-        let hint = value["hint"]?.asString
-        let role = value["role"]?.asString
-        let identifier = value["identifier"]?.asString
-        let hidden = value["hidden"]?.asBool ?? false
-        let modal = value["modal"]?.asBool ?? false
-        let state: [String: WhiskerValue]
-        if case .map(let map) = value["state"] { state = map } else { state = [:] }
-        let hasSemantics = label != nil || hint != nil || role != nil
-            || state["disabled"]?.asBool != nil || state["selected"]?.asBool != nil
-            || state["checked"]?.asString != nil || state["expanded"]?.asBool != nil
+        if let value = HostAccessibility(raw) { setAccessibility(value) }
+    }
 
-        accessibilityLabel = label
-        accessibilityHint = hint
-        accessibilityIdentifier = identifier
-        accessibilityElementsHidden = hidden
-        accessibilityViewIsModal = modal
-        shouldGroupAccessibilityChildren = role == "group"
-        isAccessibilityElement = !hidden && hasSemantics && role != "group"
+    func setAccessibility(_ value: HostAccessibility) {
+        accessibilityLabel = value.label
+        accessibilityHint = value.hint
+        accessibilityIdentifier = value.identifier
+        accessibilityElementsHidden = value.hidden
+        accessibilityViewIsModal = value.modal
+        shouldGroupAccessibilityChildren = value.role == "group"
+        isAccessibilityElement = !value.hidden && value.hasSemantics && value.role != "group"
 
         var traits: UIAccessibilityTraits = []
-        switch role {
+        switch value.role {
         case "button": traits.insert(.button)
         case "link": traits.insert(.link)
         case "image": traits.insert(.image)
@@ -110,13 +101,13 @@ final class WhiskerNodeView: UIView {
         case "tab": traits.insert(.button)
         default: break
         }
-        if state["disabled"]?.asBool == true { traits.insert(.notEnabled) }
-        if state["selected"]?.asBool == true { traits.insert(.selected) }
+        if value.disabled == true { traits.insert(.notEnabled) }
+        if value.selected == true { traits.insert(.selected) }
         accessibilityTraits = traits
 
-        if let checked = state["checked"]?.asString {
+        if let checked = value.checked {
             accessibilityValue = checked == "mixed" ? "Mixed" : (checked == "true" ? "Checked" : "Unchecked")
-        } else if let expanded = state["expanded"]?.asBool {
+        } else if let expanded = value.expanded {
             accessibilityValue = expanded ? "Expanded" : "Collapsed"
         } else {
             accessibilityValue = nil

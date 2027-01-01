@@ -12,7 +12,9 @@ struct HostBoxPaint {
     let styles: [UInt32]
     let radiiHorizontal: [WhiskerMobileLengthPercentage]
     let radiiVertical: [WhiskerMobileLengthPercentage]
+}
 
+extension HostBoxPaint {
     init(_ raw: WhiskerMobileBoxPaint) {
         background = parsePaintColor(raw.background)
         widths = tupleArray(raw.widths)

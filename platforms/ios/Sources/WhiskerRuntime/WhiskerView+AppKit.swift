@@ -190,7 +190,10 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             whiskerIOSResourceCommand, token,
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
-        if runtimeHandle != nil {
+        if let runtimeHandle {
+            if ProcessInfo.processInfo.environment["WHISKER_OLD_FRAMES"] == nil {
+                whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
+            }
             runtimePaused = false
             drawNow()
         } else {
@@ -471,6 +474,11 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
     ) -> Bool {
         textMeasurementCache.removeAll()
         return scene.applyFrame(frame, response: &response)
+    }
+
+    func applyFrame(_ bytes: UnsafeRawBufferPointer) {
+        textMeasurementCache.removeAll()
+        scene.applyFrame(bytes)
     }
 
     private func dispatchElementEvent(node: UInt64, name: String, detail: WhiskerValue) {
