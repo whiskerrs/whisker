@@ -212,6 +212,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
 extern "C" int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options) {
   if (!options) return E_INVALIDARG;
+  // Generated apps have no manifest that says so, and Windows would stretch a picture of the window.
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   PACKAGE_VERSION minimum{};
   minimum.Version = WINDOWSAPPSDK_RUNTIME_VERSION_UINT64;
   HRESULT hr = MddBootstrapInitialize2(WINDOWSAPPSDK_RELEASE_MAJORMINOR,

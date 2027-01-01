@@ -16,6 +16,9 @@ fn app() -> Element {
         window::open(WindowOptions::new("other"), move || {
             whisker::task::spawn_local(async move {
                 until(|| Shown::find("main").is_some()).await;
+                if Shown::find("main").unwrap().follows_display_scale() {
+                    log("follows the display scale");
+                }
                 main.close();
                 logged("close main").await;
                 log("still running");
@@ -33,6 +36,11 @@ fn app() -> Element {
 fn an_app_with_an_element_ends_with_its_last_window() {
     assert_eq!(
         app::run("main"),
-        ["close main", "still running", "close other"]
+        [
+            "follows the display scale",
+            "close main",
+            "still running",
+            "close other"
+        ]
     );
 }
