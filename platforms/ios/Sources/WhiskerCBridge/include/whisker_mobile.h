@@ -1008,7 +1008,7 @@ extern void whisker_app_end(void);
 
 /**
  * Tells the app that the user started it again. Returns `false` when it does not handle that.
- * Runs on the UI thread. Only on macOS.
+ * Runs on the UI thread. Only on macOS and Windows.
  */
 extern bool whisker_app_reopen(void);
 

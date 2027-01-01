@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use whisker_runtime::app_host;
 
-/// Runs `handler` each time the user starts the app while it is running already, as with a click on
-/// its icon in the Dock of macOS.
+/// Runs `handler` each time the user starts the app while it is running already: with a click on its
+/// icon in the Dock of macOS, or by launching it again on Linux and Windows, where an app runs once.
 ///
 /// There is one handler, and a later call replaces it. It also runs while windows are open. Without
 /// one, Whisker brings the open window to the front.

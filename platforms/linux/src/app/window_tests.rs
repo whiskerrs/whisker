@@ -81,7 +81,7 @@ fn several_windows() {
 fn an_app_opens_and_closes_windows_until_it_exits() {
     gtk::test_synced(|| {
         let config = LinuxAppConfig::new("windows");
-        crate::__run(config, Application::Startup(several_windows), || 0).unwrap();
+        run(config, None, Application::Startup(several_windows), || 0).unwrap();
         assert_eq!(
             LOG.take(),
             [
@@ -162,9 +162,135 @@ fn windows_wait_for_the_dialog_that_rust_shows() {
 
     gtk::test_synced(|| {
         let config = LinuxAppConfig::new("dialog");
-        crate::__run(config, Application::Startup(dialog), || 0).unwrap();
+        run(config, None, Application::Startup(dialog), || 0).unwrap();
         let log = LOG.take();
         assert_eq!(log[..2], ["open first", "dialog closes"]);
         assert_eq!(log.len(), 5, "{log:?}");
+    });
+}
+
+/// Starts this test in another process, as a second launch of the app.
+fn launch_again(test: &str) -> std::process::Child {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test])
+        .env("WHISKER_TEST_LAUNCH", "2");
+    command.spawn().unwrap()
+}
+
+#[test]
+fn a_second_launch_reaches_the_app_that_runs() {
+    async fn launch() {
+        let mut second =
+            launch_again("app::window_tests::a_second_launch_reaches_the_app_that_runs");
+        let status = loop {
+            match second.try_wait().unwrap() {
+                Some(status) => break status,
+                None => whisker::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        if !status.success() {
+            app::exit();
+        }
+    }
+
+    fn app() {
+        if std::env::var_os("WHISKER_TEST_LAUNCH").is_some() {
+            eprintln!("the second launch did not find the first, which takes a D-Bus session");
+            std::process::exit(1);
+        }
+        log("start");
+        open("first", 300.0, 200.0);
+        whisker::task::spawn_local(async {
+            launch().await;
+            log("the window comes to the front");
+            app::on_reopen(|| log("reopen"));
+            launch().await;
+            logged("reopen").await;
+            app::exit();
+        });
+    }
+
+    gtk::test_synced(|| {
+        let config = LinuxAppConfig::new("once");
+        let id = Some("rs.whisker.once");
+        run(config, id, Application::Startup(app), || 0).unwrap();
+        let expected: &[&str] = match std::env::var_os("WHISKER_TEST_LAUNCH") {
+            Some(_) => &[],
+            None => &[
+                "start",
+                "open first",
+                "the window comes to the front",
+                "reopen",
+                "close first",
+            ],
+        };
+        assert_eq!(LOG.take(), expected);
+    });
+}
+
+#[test]
+fn a_launch_that_nobody_takes_starts_the_app() {
+    const ID: &str = "rs.whisker.gone";
+    const WITH_ID: i32 = 7;
+    const WITHOUT_ID: i32 = 8;
+
+    fn app() {
+        let app = gio::Application::default().unwrap();
+        let has_id = app.application_id().is_some();
+        std::process::exit(if has_id { WITH_ID } else { WITHOUT_ID });
+    }
+
+    /// A connection that owns the ID and does not answer as an app does.
+    fn owner() -> gio::DBusConnection {
+        let address =
+            gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE);
+        let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+        let owner = gio::DBusConnection::for_address_sync(
+            &address.unwrap(),
+            flags,
+            None,
+            gio::Cancellable::NONE,
+        )
+        .unwrap();
+        let bus = "org.freedesktop.DBus";
+        owner
+            .call_sync(
+                Some(bus),
+                "/org/freedesktop/DBus",
+                bus,
+                "RequestName",
+                Some(&(ID, 0u32).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                -1,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+        owner
+    }
+
+    gtk::test_synced(|| {
+        if std::env::var_os("WHISKER_TEST_LAUNCH").is_some() {
+            run(
+                LinuxAppConfig::new("gone"),
+                Some(ID),
+                Application::Startup(app),
+                || 0,
+            )
+            .unwrap();
+        }
+        let launch =
+            || launch_again("app::window_tests::a_launch_that_nobody_takes_starts_the_app");
+
+        let ends = owner();
+        let mut second = launch();
+        std::thread::sleep(Duration::from_millis(300));
+        ends.close_sync(gio::Cancellable::NONE).unwrap();
+        assert_eq!(second.wait().unwrap().code(), Some(WITH_ID));
+
+        let _stays = owner();
+        assert_eq!(launch().wait().unwrap().code(), Some(WITHOUT_ID));
     });
 }

@@ -77,6 +77,10 @@ fn application_features_and_metadata_are_lowered_for_both_platforms() {
         let main = text(&files, "src/main.rs");
         assert!(main.contains(".with_background_rgb(16, 32, 48)"));
         assert!(main.contains(&format!("whisker_{}::__run(", target.as_str())));
+        assert_eq!(
+            main.contains(r#""org.example.App","#),
+            target == Target::Linux
+        );
         let out = app.0.join(target.as_str());
         assert!(sync_project(&out, &project).unwrap());
         assert!(!sync_project(&out, &project).unwrap());
