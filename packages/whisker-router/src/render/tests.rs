@@ -1644,6 +1644,7 @@ fn one_transition_poses_all_four_directional_slots() {
 // blank after a `replace`" symptom, so it lets us reproduce it in-process.
 mod replace_repro {
     use super::*;
+    use crate::render::transition::{Pose, PoseContext, Role, Transition};
     use std::collections::BTreeMap;
     use whisker::ElementTag;
     use whisker::runtime::value::WhiskerValue;
@@ -2182,8 +2183,6 @@ mod replace_repro {
     /// screen out, even when that screen used a different transition.
     #[test]
     fn replace_drives_outgoing_opacity_with_the_incoming_transition() {
-        use crate::render::transition::{Pose, PoseContext, Role, Transition};
-
         struct SequentialFade;
         impl Transition for SequentialFade {
             fn config(&self) -> whisker::AnimConfig {
@@ -2648,6 +2647,194 @@ mod replace_repro {
                 );
                 assert!(!children.contains(&sheet));
                 assert_eq!(concealment_of(&rec, home), SHOWN);
+            });
+        });
+    }
+
+    /// Fades the screen beneath to `1.0 - self.0`, so its opacity tells whose
+    /// transition poses it. Translucent, so that screen is never concealed.
+    struct FadeUnder(f32);
+    impl Transition for FadeUnder {
+        fn config(&self) -> whisker::AnimConfig {
+            whisker::AnimConfig::linear(160)
+        }
+        fn pose(&self, ctx: PoseContext) -> Pose {
+            let opacity = match ctx.role {
+                Role::Top => 1.0,
+                Role::Under => 1.0 - self.0 * ctx.progress,
+            };
+            Pose::new(whisker::css::Transform::new(), opacity)
+        }
+        fn opaque(&self) -> bool {
+            false
+        }
+    }
+
+    /// [`translucent_handle`]'s routes with the given transitions.
+    fn handle_with(
+        home: RouteTransition,
+        sheet: RouteTransition,
+        detail: RouteTransition,
+    ) -> RouterHandle {
+        let tree = CompiledTree::new(RouteTree::Stack(vec![
+            RouteTree::route("", "home"),
+            RouteTree::route("sheet", "sheet"),
+            RouteTree::route("detail/:id", "detail"),
+        ]));
+        let mk = |id: &'static str| {
+            move |_: &RouteInstance| {
+                let el = whisker::runtime::view::create_element(ElementTag::View);
+                whisker::runtime::view::set_attribute(el, "cid", id);
+                el
+            }
+        };
+        let registry = RouteRegistry::new()
+            .route_with("home", home, mk("home"))
+            .route_with("sheet", sheet, mk("sheet"))
+            .route_with("detail", detail, mk("detail"));
+        RouterHandle::new((tree, registry))
+    }
+
+    fn fade_under(amount: f32) -> RouteTransition {
+        RouteTransition::custom(FadeUnder(amount))
+    }
+
+    /// Step the running transition to its end, checking on every frame that the
+    /// opacity of `under` is `1.0 - amount * progress`.
+    fn assert_under_follows(h: &RouterHandle, rec: &Rec, under: Element, amount: f32) {
+        let ctrl = h
+            .active_stack_bridge()
+            .and_then(|b| b.under_pose)
+            .map(|pose| pose.ctrl.get_untracked());
+        let mut partial = false;
+        for frame in 0..16 {
+            whisker_animation::__step_for_tests(frame as f64 * 16.0);
+            flush();
+            if let Some(ctrl) = &ctrl {
+                let p = ctrl.value().get_untracked();
+                partial |= 0.0 < p && p < 1.0;
+                let opacity = opacity_of(rec, under);
+                assert!(
+                    (opacity - (1.0 - amount * p)).abs() < 1e-3,
+                    "at progress {p} the under has opacity {opacity}"
+                );
+            }
+        }
+        assert!(partial, "no frame showed the transition under way");
+        settle_animations();
+    }
+
+    #[test]
+    fn push_and_pop_pose_the_under_with_the_transition_above_it() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                let home = wrapper_of(&rec, slot, "home");
+
+                h.navigate("/sheet").unwrap();
+                flush();
+                assert_under_follows(&h, &rec, home, 0.2);
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
+
+                // The pop runs on the leaving screen's controller, which the
+                // revealed one follows until it settles.
+                let w = h.active_stack_bridge().unwrap().under_pose.unwrap();
+                h.back().unwrap();
+                flush();
+                let mut partial = false;
+                for frame in 0..6 {
+                    whisker_animation::__step_for_tests(frame as f64 * 16.0);
+                    flush();
+                    let p = w.ctrl.get_untracked().value().get_untracked();
+                    partial |= 0.0 < p && p < 1.0;
+                    assert!((opacity_of(&rec, home) - (1.0 - 0.2 * p)).abs() < 1e-3);
+                }
+                assert!(partial);
+                settle_animations();
+                assert_eq!(opacity_of(&rec, home), 1.0);
+            });
+        });
+    }
+
+    #[test]
+    fn a_resting_entry_is_posed_by_the_one_directly_above_it() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                h.navigate("/detail/1").unwrap();
+                flush();
+                settle_animations();
+
+                let home = wrapper_of(&rec, slot, "home");
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
+                assert!((opacity_of(&rec, sheet) - 0.5).abs() < 1e-3);
+            });
+        });
+    }
+
+    #[test]
+    fn replacing_a_translucent_top_animates_the_screen_it_left_visible() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(
+                    RouteTransition::slide(),
+                    RouteTransition::modal().translucent(),
+                    fade_under(0.5),
+                );
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+                assert_eq!(opacity_of(&rec, home), 1.0);
+
+                h.replace("/detail/1").unwrap();
+                flush();
+                assert_under_follows(&h, &rec, home, 0.5);
+                assert!((opacity_of(&rec, home) - 0.5).abs() < 1e-3);
+            });
+        });
+    }
+
+    #[test]
+    fn swipe_back_keeps_the_pose_of_a_screen_visible_under_a_translucent_one() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+
+                let bridge = begin(&h, SwipeEdge::Left).expect("the sheet can reveal home");
+                flush();
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3, "no jump");
+                scrub(&bridge, 0.5);
+                flush();
+                assert!((opacity_of(&rec, home) - 0.9).abs() < 1e-3);
+
+                settle(&h, &bridge, /* commit = */ false, None);
+                settle_animations();
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
             });
         });
     }

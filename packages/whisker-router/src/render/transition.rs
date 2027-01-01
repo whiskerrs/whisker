@@ -53,7 +53,8 @@ pub trait Transition {
     fn config(&self) -> AnimConfig;
 
     /// The CSS [`Pose`] for the screen described by `ctx`: its [`Role`]
-    /// (`Top` = the entering/leaving screen, `Under` = the one beneath), the
+    /// (`Top` = the entering/leaving screen, which is the route this transition
+    /// is set on, `Under` = the one beneath, whatever its own transition is), the
     /// `progress` ("presence of the top screen": `1.0` = top fully present,
     /// `0.0` = top fully off), and the [`Direction`] (`Push` = forward,
     /// `Pop` = back).
@@ -62,6 +63,9 @@ pub trait Transition {
     /// enter, `(Under, Push)` exit, `(Top, Pop)` pop-exit, `(Under, Pop)`
     /// pop-enter — so a single transition can be fully asymmetric. A symmetric
     /// transition (a plain slide/fade) simply ignores `ctx.direction`.
+    ///
+    /// The `Under` pose at `progress` `1.0` is also where the screen beneath
+    /// rests, which shows while this transition is not [`opaque`](Self::opaque).
     fn pose(&self, ctx: PoseContext) -> Pose;
 
     /// Whether the swap is instant (no animation) — the screen is exchanged
