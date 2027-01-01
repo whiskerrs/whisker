@@ -1,7 +1,7 @@
 use super::*;
 use crate::element::ElementTag;
 use crate::reactive::Owner;
-use crate::view::{create_element, try_invoke_element_command};
+use crate::view::create_element;
 
 fn with_scroll_view(f: impl FnOnce(&SurfaceRuntime, Element)) {
     let context = crate::RuntimeContext::new(crate::RuntimeWakeHandle::new(|| {}));
@@ -41,11 +41,18 @@ fn a_property_needs_a_declared_name_and_type() {
 }
 
 #[test]
-fn a_command_needs_a_declared_name() {
-    with_scroll_view(|_, element| {
+fn a_command_needs_a_declared_name_and_type() {
+    with_scroll_view(|surface, element| {
+        let mut state = surface.state.borrow_mut();
+        let map = WhiskerValue::map(Vec::<(String, WhiskerValue)>::new());
         assert!(matches!(
-            try_invoke_element_command(element, "noSuchCommand", WhiskerValue::Null),
-            Some(Err(_))
+            state.invoke_command(element, "noSuchCommand", &map),
+            Err(RuntimeBindingError::UnsupportedElementCommand { .. })
         ));
+        assert!(matches!(
+            state.invoke_command(element, "scrollTo", &WhiskerValue::Int(1)),
+            Err(RuntimeBindingError::InvalidElementValue { .. })
+        ));
+        assert!(state.invoke_command(element, "scrollTo", &map).is_ok());
     });
 }
