@@ -2,12 +2,12 @@
 //! `#[whisker::data]`.
 
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Result, TraitItem, parse_quote};
 use whisker_macro_syntax::contract::{
-    self, Answer, Case, DataKind, Handler, Method, Methods, Part, Type,
+    self, Answer, Case, DataKind, Handler, Method, Methods, Part, Type, ViewArguments,
 };
 
 pub(crate) struct NoArguments;
@@ -18,24 +18,6 @@ impl Parse for NoArguments {
             return Ok(Self);
         }
         Err(input.error("this attribute takes no arguments"))
-    }
-}
-
-pub(crate) struct ViewArguments;
-
-impl Parse for ViewArguments {
-    fn parse(input: ParseStream<'_>) -> Result<Self> {
-        if input.is_empty() {
-            return Ok(Self);
-        }
-        let setting: Ident = input.parse()?;
-        Err(syn::Error::new(
-            setting.span(),
-            match setting.to_string().as_str() {
-                "children" => "`children` is not implemented yet".to_owned(),
-                _ => format!("a View has no setting `{setting}`"),
-            },
-        ))
     }
 }
 
@@ -87,7 +69,8 @@ pub(crate) fn module(item: ItemStruct) -> Result<TokenStream> {
     })
 }
 
-pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
+pub(crate) fn view(arguments: ViewArguments, item: ItemStruct) -> Result<TokenStream> {
+    let has_children = arguments.has_children;
     let view = contract::parse_view(&item)?;
     let name = &view.name;
     let builder = builder_name(name);
@@ -106,6 +89,18 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
             .find(|field| field.ident.as_ref() == Some(event));
         field.into_iter().flat_map(|field| &field.attrs)
     };
+
+    let body = has_children.then(|| {
+        quote! {
+            #vis fn body(
+                self,
+                compose: impl ::std::ops::FnOnce(&mut ::whisker::ChildrenBuilder),
+            ) -> Self {
+                self.__placed.body(compose);
+                self
+            }
+        }
+    });
 
     let events: Vec<_> = view.events.iter().map(|(name, ..)| name).collect();
     let closures: Vec<_> = view
@@ -159,6 +154,8 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
         impl<__S> #builder<__S> {
             #(#setters)*
 
+            #body
+
             /// Points a reference at this element.
             #vis fn element_ref(
                 mut self,
@@ -208,6 +205,8 @@ pub(crate) fn view(item: ItemStruct) -> Result<TokenStream> {
             }
 
             impl __v::View for #name {
+                const HAS_CHILDREN: bool = #has_children;
+
                 fn link(self) -> __v::Link {
                     self.__link
                 }
@@ -985,6 +984,26 @@ fn view_methods(
     }
     let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
+    let without_children = |condition: Option<TokenStream>, span, message: String| {
+        quote_spanned! {span=>
+            #condition
+            const _: () = ::std::assert!(
+                !<#object as ::whisker::__view::View>::HAS_CHILDREN,
+                #message
+            );
+        }
+    };
+    let sized_by_host = methods.measure.as_ref().map(|measure| {
+        let message = format!(
+            "the size of `{object}` comes from its children, so it cannot have `#[measure]`"
+        );
+        without_children(None, measure.name.span(), message)
+    });
+    let host_in_cpp = has_cpp_view.then(|| {
+        let message = format!("`{object}` has `children`, which a View in C++ cannot have yet");
+        let condition = quote!(#[cfg(target_os = "windows")]);
+        without_children(Some(condition), object.span(), message)
+    });
     let builder = builder_name(object);
     let trait_name = &methods.trait_name;
     let visibility = item.vis.clone();
@@ -1282,6 +1301,10 @@ fn view_methods(
             use ::whisker::__module as __m;
             use ::whisker::__view as __v;
 
+            #sized_by_host
+
+            #host_in_cpp
+
             impl __m::Object for #object {
                 #identity
 
@@ -1550,7 +1573,14 @@ fn linked_view(methods: &Methods, host: &RustHost) -> TokenStream {
         };
     }
     let measure = rust_measure(methods, quote!(#module::#object));
+    let message =
+        format!("`{object}` has `children`, which a View written in Rust cannot have yet");
     quote! {
+        #[cfg(#condition)]
+        const _: () = ::std::assert!(
+            !<#object as ::whisker::__view::View>::HAS_CHILDREN,
+            #message
+        );
         #[cfg(#condition)]
         return ::std::option::Option::Some(__m::view_constructor(|id| {
             let host = ::std::rc::Rc::new(
@@ -1727,6 +1757,40 @@ mod tests {
         ]);
         assert!(expanded.contains(&operations.to_string()), "{expanded}");
         assert!(!view(source, false).unwrap().contains("CppMembers"));
+    }
+
+    #[test]
+    fn only_the_platform_of_the_host_class_refuses_children() {
+        let refused = |has_cpp_view, hosts: &[RustHost]| {
+            let source = "trait VideoSpec { fn play(&self); }";
+            let item: ItemTrait = syn::parse_str(source).unwrap();
+            let methods = contract::parse_methods(parse_quote!(Video), &item).unwrap();
+            let expanded = view_methods(&methods, item, hosts, has_cpp_view).unwrap();
+            expanded.to_string().replace(' ', "")
+        };
+        let check = |condition: &str, place: &str| {
+            format!(
+                "#[cfg({condition})]const_:()=::std::assert!(\
+                 !<Videoas::whisker::__view::View>::HAS_CHILDREN,\
+                 \"`Video`has`children`,whichaView{place}cannothaveyet\");"
+            )
+        };
+        assert!(!refused(false, &[]).contains("HAS_CHILDREN"));
+        let cpp = refused(true, &[]);
+        assert!(
+            cpp.contains(&check("target_os=\"windows\"", "inC++")),
+            "{cpp}"
+        );
+        let host = RustHost {
+            platform: "linux".into(),
+            condition: quote!(target_os = "linux"),
+            module: parse_quote!(linux),
+        };
+        let rust = refused(false, &[host]);
+        assert!(
+            rust.contains(&check("target_os=\"linux\"", "writteninRust")),
+            "{rust}"
+        );
     }
 
     #[test]

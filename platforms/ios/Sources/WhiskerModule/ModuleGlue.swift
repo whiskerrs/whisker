@@ -141,12 +141,14 @@ public enum ModuleGlue {
     }
 
     /// Applies the `WHISKER_OP_VIEWS` of a frame, whose format `whisker_mobile.h` describes.
-    /// `find` returns the View of a node and `place` puts a new one there.
+    /// `find` returns the View of a node, `container` the place for its children when it can have
+    /// them, and `place` puts a new one there.
     public static func applyViews(
         _ frame: UnsafeRawBufferPointer,
         frames: WhiskerFrameHost? = nil,
         whiskerView: WhiskerPlatformView? = nil,
         find: (UInt64) -> (ModuleView & ModuleViewMethods)?,
+        container: (UInt64) -> WhiskerPlatformView? = { _ in nil },
         place: (UInt64, ModuleView & ModuleViewMethods) -> Void
     ) {
         var reader = ModuleReader(bytes: frame)
@@ -163,9 +165,17 @@ public enum ModuleGlue {
             if kind == 0 {
                 let id: Int64 = reader.integer()
                 let glue = views[reader.integer() - 1]
+                let container = container(node)
                 let context = ViewContext(
-                    frames: frames.map(ViewFrames.init), whiskerView: whiskerView)
+                    frames: frames.map(ViewFrames.init),
+                    whiskerView: whiskerView,
+                    container: container
+                )
                 let created = glue.create(context)
+                if let container, !container.isDescendant(of: created.view) {
+                    preconditionFailure(
+                        "`\(type(of: created))` did not add `context.container` to its view in `init`")
+                }
                 created.run = glue.run
                 created.frames = context.frames
                 created.connect(id)

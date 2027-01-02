@@ -89,6 +89,13 @@ internal class HostNode(
     var moduleView: ModuleView? = null
         private set
 
+    /** What [moduleView] places inside itself, only in a [WhiskerBuiltInElements.MODULE_CONTAINER]. */
+    val moduleContainer: WhiskerContainerView? =
+        if (element != WhiskerBuiltInElements.MODULE_CONTAINER) null
+        else WhiskerContainerView(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+
     val content: View?
         get() = mountedElement?.view ?: moduleView?.view
 

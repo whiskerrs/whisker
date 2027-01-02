@@ -2,8 +2,8 @@
 
 > **Status: agreed design, implemented in part.** Objects with methods,
 > handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
-> Rust on every platform. Views work on every platform, without children. An
-> annotation or type that is not implemented yet is a compile error.
+> Rust on every platform. Views work on every platform, and
+> with `children` on Android, iOS, and macOS. An annotation or type that is not implemented yet is a compile error.
 > [`ModuleContext` and `ViewContext`](#modulecontext) have what the contract
 > lists for Android, iOS, and macOS, except for `registerForResult`. On the
 > other Hosts they do not have it yet. `AppEvents` works on iOS, with the methods of the
@@ -717,8 +717,9 @@ async fn evaluate_javascript(&self, script: &str) -> Result<String, ModuleError>
 
 ### Children
 
-`children` lets a View contain any Whisker element. Rust lays the children out
-and the Host returns the place to put them.
+`children` lets a View contain any Whisker element. Rust lays the children out,
+and the View gets its size from them as `View` does. Whisker puts them in
+`context.container`, which the Host class places inside its own view.
 
 ```rust
 #[whisker::view(children)]
@@ -727,6 +728,41 @@ pub struct Card {}
 #[whisker::methods(Card)]
 pub trait CardSpec {}          // empty when there are no methods or props
 ```
+
+```swift
+final class Card: CardSpec {
+    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
+    var view: UIView { blur }
+
+    init(context: ViewContext) {
+        super.init()
+        blur.contentView.addSubview(context.container)
+    }
+}
+```
+
+```kotlin
+class Card(context: ViewContext) : CardSpec() {
+    override val view = MaterialCardView(context.context).apply { addView(context.container) }
+}
+```
+
+- **The class adds `container` before the constructor returns.** Otherwise the
+  app stops with an error that names the class. Reading `container` in a View
+  without `children` stops the app too. With the `ViewContext(context)` that a
+  test on Android creates, it is an empty view.
+- **`container` has to cover the whole View.** It fills its superview by
+  default. Space around the children is `padding` in the style of the element,
+  not a margin of the Host class. A component whose content is larger than
+  itself, such as a scroll view, does not fit this contract.
+- The view of the class covers everything inside the border, including the
+  padding. The View of a module without `children` only covers the content box.
+- Rounded corners alone clip neither the children nor the view of the class,
+  whose corners then cover those of the border. `overflow: hidden` clips both. The
+  View of a module without `children` is always clipped.
+- `visibility: hidden` also hides children that are `visible`.
+- `children` and `#[measure]` in one View are a compile error.
+- Where no Host class exists, the children show as in a `View`.
 
 For platform components that lay out their own children, see
 [Children laid out by the Host](#children-laid-out-by-the-host).
@@ -916,8 +952,8 @@ answer with `Ask("frame", timestamp)`, which returns `std::optional<Value>`. Sev
 arguments are an array. A `NativeSurface` is not one of them but the last parameter of
 `Ask`.
 
-On a platform without an implementation, a View is an empty box, and Whisker logs
-a warning once for each type. Its operations do nothing.
+On a platform without an implementation, a View is an empty box that shows its
+children, if it can have them, and Whisker logs a warning once for each type. Its operations do nothing.
 
 A View that works on every frame uses `ViewContext.requestFrame`. It calls the
 callback once, before Whisker's own update of the next frame, with the time in
@@ -934,6 +970,9 @@ one for each frame. In C++, `RequestFrame()` leads to `OnFrame`.
 | Android, iOS, macOS | `whiskerView`. When an app embeds Whisker in part of a screen, safe area depends on its position |
 | Linux | `gtk::Window` |
 | Windows | The window's `HWND`, as `Option<*mut c_void>` |
+
+`ViewContext` also has `requestFrame`, and [`container`](#children) for a View with
+`children`.
 
 Everything except `applicationContext` and the two result functions can be absent.
 Work that needs no Activity uses `applicationContext` and never has to wait.
@@ -1628,7 +1667,7 @@ item is a prop of `Tab`, and any element can go inside it.
 
 | Contract | Who lays out children | Examples |
 |---|---|---|
-| `children` | Rust | `View`, `ScrollView`, blur |
+| `children` | Rust | Cards, blur, glass |
 | `children = [Type]` | The Host | Tabs, split view columns, sheets, pagers, map callouts |
 
 **The Host class receives `insertTab(tab, index)` and `removeTab(tab)`.** Whisker

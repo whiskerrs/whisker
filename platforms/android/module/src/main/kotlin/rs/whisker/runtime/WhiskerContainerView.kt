@@ -130,12 +130,14 @@ public open class WhiskerContainerView(context: Context) : ViewGroup(context) {
 
         val clipsHorizontal = view is WhiskerContainerView && view.clipDescendantsHorizontally
         val clipsVertical = view is WhiskerContainerView && view.clipDescendantsVertically
+        val originX = if (view is WhiskerContainerView) view.scrollX else 0
+        val originY = if (view is WhiskerContainerView) view.scrollY else 0
         for (index in 0 until view.childCount) {
             val child = view.getChildAt(index)
             if (child.visibility == View.GONE) continue
             val childExtent = descendantOverflowExtent(child)
-            if (!clipsHorizontal) right = max(right, child.x + childExtent.right)
-            if (!clipsVertical) bottom = max(bottom, child.y + childExtent.bottom)
+            if (!clipsHorizontal) right = max(right, child.x - originX + childExtent.right)
+            if (!clipsVertical) bottom = max(bottom, child.y - originY + childExtent.bottom)
         }
         return OverflowExtent(right, bottom)
     }

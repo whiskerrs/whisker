@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.View
+import android.widget.FrameLayout
 import java.lang.ref.WeakReference
 import rs.whisker.runtime.AttachedViews
 import rs.whisker.runtime.WhiskerFrameClient
@@ -61,8 +62,25 @@ public class ViewContext internal constructor(
     public val context: Context,
     /** The `WhiskerView` that the View is placed in. `null` in tests. */
     public val whiskerView: View?,
+    private var ownContainer: View?,
 ) {
-    public constructor(context: Context) : this(context, null)
+    private var isInTest = false
+
+    /** For tests, where the [container] is an empty View. */
+    public constructor(context: Context) : this(context, null, null) {
+        isInTest = true
+    }
+
+    /**
+     * Shows the children of a `#[whisker::view(children)]`. The class adds it to its own view
+     * before the constructor returns, where it fills its parent unless the class gives it other
+     * layout parameters.
+     */
+    public val container: View
+        get() {
+            if (isInTest && ownContainer == null) ownContainer = FrameLayout(context)
+            return checkNotNull(ownContainer) { "only a `#[whisker::view(children)]` has a `container`" }
+        }
 
     public val applicationContext: Context
         get() = context.applicationContext

@@ -75,9 +75,25 @@ public final class ViewContext {
     /// The `WhiskerView` that the View is placed in. `nil` in tests.
     public private(set) weak var whiskerView: WhiskerPlatformView?
 
-    init(frames: ViewFrames?, whiskerView: WhiskerPlatformView?) {
+    private let ownContainer: WhiskerPlatformView?
+
+    init(
+        frames: ViewFrames?,
+        whiskerView: WhiskerPlatformView?,
+        container: WhiskerPlatformView?
+    ) {
         self.frames = frames
         self.whiskerView = whiskerView
+        ownContainer = container
+    }
+
+    /// Shows the children of a `#[whisker::view(children)]`. The class adds it to its own view
+    /// before `init` returns, where it fills its superview unless the class lays it out.
+    public var container: WhiskerPlatformView {
+        guard let ownContainer else {
+            preconditionFailure("only a `#[whisker::view(children)]` has a `container`")
+        }
+        return ownContainer
     }
 
     /// Calls `callback` once before Whisker's own update of the next frame, with the time in

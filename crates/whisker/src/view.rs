@@ -14,7 +14,9 @@ use whisker_runtime::view::{
     Element, bind_view_measure, bind_view_styles, create_element, create_element_by_name,
     run_view_member, set_event_listener, set_view_content, set_view_member,
 };
-use whisker_runtime::{ElementProviderMetadata, ElementTag, MODULE_VIEW_ELEMENT_NAME};
+use whisker_runtime::{
+    ElementProviderMetadata, ElementTag, MODULE_CONTAINER_ELEMENT_NAME, MODULE_VIEW_ELEMENT_NAME,
+};
 
 use crate::css::{Color, Direction, FontStyle, TextAlign};
 use crate::{
@@ -28,6 +30,9 @@ use crate::{
     label = "a trait without `new` belongs to a struct with `#[whisker::view]`"
 )]
 pub trait View: Named {
+    /// `#[whisker::view(children)]`
+    const HAS_CHILDREN: bool;
+
     fn link(self) -> Link;
     /// Gives the signals their starting values and removes the app's closures.
     fn reset(self);
@@ -331,7 +336,11 @@ impl<T: Declared> Placed<T> {
         let class = view_class::<T>();
         let is_cpp = class.is_none() && T::CPP.is_some();
         let element = if class.is_some() {
-            create_element_by_name(MODULE_VIEW_ELEMENT_NAME)
+            create_element_by_name(if T::HAS_CHILDREN {
+                MODULE_CONTAINER_ELEMENT_NAME
+            } else {
+                MODULE_VIEW_ELEMENT_NAME
+            })
         } else if is_cpp {
             create_element_by_name(T::NAME)
         } else {
@@ -349,6 +358,13 @@ impl<T: Declared> Placed<T> {
 
     pub fn point(&mut self, reference: impl PointsAt<T>) {
         self.reference = Some(reference.parts());
+    }
+
+    /// Puts the children inside. Only the builder of a `#[whisker::view(children)]` has it.
+    pub fn body(&self, compose: impl FnOnce(&mut crate::ChildrenBuilder)) {
+        let mut body = crate::ChildrenBuilder::new();
+        compose(&mut body);
+        body.finish().attach_to(self.element);
     }
 
     /// Gives the element its object, which is the reference's when the app passed one.

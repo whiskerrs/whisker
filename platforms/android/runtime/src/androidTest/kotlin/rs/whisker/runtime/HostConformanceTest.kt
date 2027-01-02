@@ -2168,7 +2168,7 @@ private fun assertPixelsClose(id: String, actual: Bitmap, expected: Bitmap) {
     assertTrue("$id pixel difference $largestDifference", largestDifference <= 1)
 }
 
-private fun hostOperation(
+internal fun hostOperation(
     tag: Int,
     node: Long = 0,
     parent: Long = 0,
@@ -2176,19 +2176,22 @@ private fun hostOperation(
     index: Int = 0,
     member: Int = 0,
     numbers: FloatArray? = null,
+    flags: Int = 0,
+    integer: Int = 0,
+    names: Array<String>? = null,
 ): HostSceneOperation = HostSceneOperation(
     tag = tag,
-    flags = 0,
+    flags = flags,
     node = node,
     parent = parent,
     child = child,
     index = index,
     member = member,
-    integer = 0,
+    integer = integer,
     scalar = 0f,
     wide = 0,
     numbers = numbers,
     text = null,
-    names = null,
+    names = names,
     value = null,
 )

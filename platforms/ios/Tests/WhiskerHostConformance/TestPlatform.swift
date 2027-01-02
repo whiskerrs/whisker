@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import UIKit
+import WhiskerModule
 
 func renderLayer(of view: UIView, in context: CGContext) {
     view.layer.render(in: context)
@@ -56,3 +57,6 @@ func layerTransform(of view: NSView) -> CATransform3D {
     view.layer?.transform ?? CATransform3DIdentity
 }
 #endif
+
+/// Installs the built-in elements once per test process: a second install stops it.
+let builtInElements: Void = WhiskerBuiltInElements.install()

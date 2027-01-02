@@ -182,6 +182,10 @@ final class HostScene {
         nodes[id] = node
         nodeOrder.append(id)
         if registration.name == WhiskerBuiltInElements.moduleViewName { return true }
+        if registration.name == WhiskerBuiltInElements.moduleContainerName {
+            node.moduleContainer = WhiskerModuleContainerView(frame: .zero)
+            return true
+        }
         let eventSink: WhiskerElementEventSink = { [weak self] event, detail in
             self?.emitElementEvent(id, event.name, detail)
         }
@@ -212,6 +216,7 @@ final class HostScene {
             frames: root as? WhiskerFrameHost,
             whiskerView: root,
             find: { nodes[$0]?.moduleView },
+            container: { nodes[$0]?.moduleContainer },
             place: { node, created in
                 guard let node = nodes[node] else { preconditionFailure("a View without a node") }
                 node.placeModuleView(created)
@@ -229,12 +234,10 @@ final class HostScene {
 
     private func insertChild(parent parentID: UInt64, child childID: UInt64, index: Int) {
         guard let parent = nodes[parentID], let child = nodes[childID] else { return }
-        guard let mounted = parent.mountedElement else {
-            preconditionFailure("parent element is not mounted")
-        }
         precondition(
-            mounted.registration.childPolicy.acceptsElements,
-            "\(mounted.registration.name) does not accept element children"
+            parent.moduleContainer != nil
+                || parent.mountedElement?.registration.childPolicy.acceptsElements == true,
+            "\(parent.element) does not accept element children"
         )
         let childrenHost = parent.sceneChildrenHost()
         // MOVE preserves the live subtree, including focus and window

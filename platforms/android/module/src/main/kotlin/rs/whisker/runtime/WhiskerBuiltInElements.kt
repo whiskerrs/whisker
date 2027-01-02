@@ -14,6 +14,9 @@ public object WhiskerBuiltInElements {
     public const val SCROLL_VIEW: String = "whisker.ui/ScrollView"
     public const val MODULE_VIEW: String = "whisker.ui/ModuleView"
 
+    /** A View of a module that contains elements. */
+    public const val MODULE_CONTAINER: String = "whisker.ui/ModuleContainer"
+
     private fun view(): WhiskerElementFactory = WhiskerElementFactory(
         name = VIEW,
         makeView = ::WhiskerContainerView,
@@ -23,6 +26,12 @@ public object WhiskerBuiltInElements {
     private fun moduleView(): WhiskerElementFactory = WhiskerElementFactory(
         name = MODULE_VIEW,
         measurer = ModuleGlue::measure,
+        makeView = ::View,
+    )
+
+    /** The scene places the View of a module instead of what this makes. */
+    private fun moduleContainer(): WhiskerElementFactory = WhiskerElementFactory(
+        name = MODULE_CONTAINER,
         makeView = ::View,
     )
 
@@ -104,6 +113,7 @@ public object WhiskerBuiltInElements {
     public fun install() {
         WhiskerElementRegistry.register(view())
         WhiskerElementRegistry.register(moduleView())
+        WhiskerElementRegistry.register(moduleContainer())
         WhiskerElementRegistry.register(
             text(),
             properties = mapOf(

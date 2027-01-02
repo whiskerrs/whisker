@@ -225,6 +225,7 @@ internal class HostScene(
         nodes[id] = node
         check(topology.add(id))
         if (registration.name == WhiskerBuiltInElements.MODULE_VIEW) return
+        if (node.moduleContainer != null) return
         val eventSink: rs.whisker.runtime.WhiskerElementEventSink = { event, detail ->
             emitElementEvent(id, event.name, detail)
         }
@@ -273,7 +274,7 @@ internal class HostScene(
             root
         } else {
             val parent = nodes[parentId] ?: return
-            parent.mountedElement?.childrenHost() ?: parent
+            parent.moduleContainer ?: parent.mountedElement?.childrenHost() ?: parent
         }
         val structuralOrder = buildList {
             repeat(host.childCount) { index ->
@@ -295,12 +296,15 @@ internal class HostScene(
     private fun placeChild(parentId: Long, childId: Long, requestedIndex: Int) {
         val parent = nodes[parentId] ?: return
         val child = nodes[childId] ?: return
-        val mounted = requireNotNull(parent.mountedElement)
-        require(mounted.registration.childPolicy.acceptsElements) {
-            "${mounted.registration.name} does not accept element children"
+        val mounted = parent.mountedElement
+        require(
+            parent.moduleContainer != null ||
+                mounted?.registration?.childPolicy?.acceptsElements == true,
+        ) {
+            "${parent.element} does not accept element children"
         }
         (child.parent as? ViewGroup)?.removeView(child)
-        val childHost = mounted.childrenHost()
+        val childHost = parent.moduleContainer ?: mounted?.childrenHost()
         if (childHost != null) {
             childHost.addView(child, requestedIndex)
         } else {
@@ -396,6 +400,19 @@ internal class HostScene(
     private fun layoutContent(node: HostNode) {
         val content = node.content ?: return
         val density = root.resources.displayMetrics.density
+        node.moduleContainer?.let { container ->
+            // Unlike a leaf it also covers the padding, which only insets the children.
+            val (top, right, bottom, left) = node.resolvedBorderWidths().map(Float::roundToInt)
+            content.x = left.toFloat()
+            content.y = top.toFloat()
+            content.layoutParams = (content.layoutParams ?: ViewGroup.LayoutParams(0, 0)).apply {
+                width = ((node.geometry.width * density).roundToInt() - left - right).coerceAtLeast(0)
+                height = ((node.geometry.height * density).roundToInt() - top - bottom).coerceAtLeast(0)
+            }
+            // Keeps the children in this node's coordinates.
+            container.scrollTo(left, top)
+            return
+        }
         content.x = node.geometry.contentX * density
         content.y = node.geometry.contentY * density
         content.layoutParams = (content.layoutParams ?: ViewGroup.LayoutParams(0, 0)).apply {
@@ -415,6 +432,8 @@ internal class HostScene(
         override val frames: WhiskerFrameHost? get() = root as? WhiskerFrameHost
 
         override fun find(node: Long): ModuleView? = moduleViews.get(node)
+
+        override fun container(node: Long): View? = nodes[node]?.moduleContainer
 
         override fun place(node: Long, created: ModuleView) {
             val host = checkNotNull(nodes[node]) { "a View without a node" }
@@ -466,6 +485,7 @@ internal class HostScene(
                 contentBox.bottom * density,
             ),
         )
+        if (node.moduleContainer != null) layoutContent(node)
         refreshClipPath(node)
     }
 

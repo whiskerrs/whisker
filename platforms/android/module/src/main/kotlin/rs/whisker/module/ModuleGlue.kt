@@ -97,6 +97,9 @@ public object ModuleGlue {
 
         public fun find(node: Long): ModuleView?
 
+        /** The place for the children of a node that can have them. */
+        public fun container(node: Long): View? = null
+
         public fun place(node: Long, created: ModuleView)
     }
 
@@ -158,11 +161,20 @@ public object ModuleGlue {
         }
     }
 
+    private fun View.isInside(other: View): Boolean =
+        generateSequence(this) { it.parent as? View }.any { it === other }
+
     private fun createView(node: Long, reader: ModuleReader, nodes: ViewNodes): ModuleView? {
         val id = reader.integer()
         val glue = synchronized(classes) { views.getOrNull(reader.integer().toInt() - 1) } ?: return null
         val frames = nodes.frames?.let(::ViewFrames)
-        val created = glue.create(ViewContext(nodes.context, nodes.whiskerView).also { it.frames = frames })
+        val container = nodes.container(node)
+        val context = ViewContext(nodes.context, nodes.whiskerView, container)
+        context.frames = frames
+        val created = glue.create(context)
+        check(container == null || container.isInside(created.view)) {
+            "`${created.javaClass.simpleName}` did not add `context.container` to its view in its constructor"
+        }
         created.glue = glue
         created.frames = frames
         AppEventReceivers.add(created)

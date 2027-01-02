@@ -11,7 +11,7 @@ use syn::ext::IdentExt;
 use syn::{Attribute, Ident, Item, ItemMod};
 use whisker_macro_syntax::contract::{
     self as syntax, Answer, Case, Data, DataKind, Handler, Handlers, Measure, Method, Methods,
-    Type, camel_case, case_name,
+    Type, ViewArguments, camel_case, case_name,
 };
 
 mod kotlin;
@@ -34,6 +34,8 @@ pub(crate) struct Contract {
 pub(crate) struct Object {
     pub methods: Methods,
     pub handlers: Option<Handlers>,
+    /// `#[whisker::view(children)]`
+    has_children: bool,
     /// Compared with the value the compiler computed.
     pub check: u64,
 }
@@ -180,6 +182,8 @@ impl Gate {
 struct Reader {
     modules: Vec<Ident>,
     views: Vec<Ident>,
+    /// The `views` with `children`.
+    containers: Vec<Ident>,
     methods: Vec<Methods>,
     handlers: Vec<Handlers>,
     data: Vec<Data>,
@@ -254,7 +258,14 @@ impl Reader {
     fn annotated(&mut self, item: &Item, name: &str, attribute: &Attribute) -> syn::Result<()> {
         match (name, item) {
             ("module", Item::Struct(item)) => self.modules.push(syntax::parse_module(item)?),
-            ("view", Item::Struct(item)) => self.views.push(syntax::parse_view(item)?.name),
+            ("view", Item::Struct(item)) => {
+                let name = syntax::parse_view(item)?.name;
+                let has_arguments = matches!(attribute.meta, syn::Meta::List(_));
+                if has_arguments && attribute.parse_args::<ViewArguments>()?.has_children {
+                    self.containers.push(name.clone());
+                }
+                self.views.push(name);
+            }
             ("data", item) => self.data.push(syntax::parse_data(item)?),
             ("methods", Item::Trait(item)) => {
                 let object = attribute.parse_args()?;
@@ -327,6 +338,7 @@ impl Reader {
             objects.push(Object {
                 methods: methods.clone(),
                 handlers: handlers.cloned(),
+                has_children: self.containers.contains(name),
                 check,
             });
         }
@@ -589,6 +601,23 @@ mod tests {
             #[whisker::data] enum SaveError { Refused { reason: String }, Failed }
         ";
         read(&[("lib.rs", source)]).unwrap().unwrap()
+    }
+
+    #[test]
+    fn only_the_web_refuses_a_view_with_children() {
+        let source = "
+            #[whisker::view(children)] pub struct Card {}
+            #[whisker::methods(Card)] trait CardSpec {}
+            #[whisker::view] pub struct Leaf {}
+            #[whisker::methods(Leaf)] trait LeafSpec {}";
+        let contract = read(&[("lib.rs", source)]).unwrap().unwrap();
+        let has_children: Vec<_> = contract.objects.iter().map(|it| it.has_children).collect();
+        assert_eq!(has_children, [true, false]);
+        let error = typescript::render(&contract, "a-card").unwrap_err();
+        assert!(
+            error.to_string().contains("`Card` has `children`"),
+            "{error}"
+        );
     }
 
     pub(super) fn clip() -> Contract {

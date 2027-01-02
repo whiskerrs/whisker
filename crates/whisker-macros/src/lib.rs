@@ -92,11 +92,15 @@ pub fn module(attribute: TokenStream, item: TokenStream) -> TokenStream {
 /// - Another field is an `RwSignal`. It has the default value of its type until a
 ///   [`handler`](macro@handlers) sets it, and again when the reference moves to another element.
 ///
-/// On a platform without an implementation, the View is an empty box.
+/// With `#[whisker::view(children)]` the View contains other elements, which Rust lays out and
+/// its size comes from: `Card { Text("Hello") }`. The Host class places `context.container`,
+/// which shows them, inside its own view.
+///
+/// On a platform without an implementation, the View is an empty box that shows its children.
 #[proc_macro_attribute]
 pub fn view(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    parse_macro_input!(attribute as contract::ViewArguments);
-    expanded(contract::view(parse_macro_input!(item)))
+    let arguments = parse_macro_input!(attribute);
+    expanded(contract::view(arguments, parse_macro_input!(item)))
 }
 
 /// Declares the methods the Host class of a [`module`](macro@module) or a

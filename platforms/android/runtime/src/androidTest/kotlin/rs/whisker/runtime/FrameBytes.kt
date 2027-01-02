@@ -12,6 +12,7 @@ internal fun frameBytes(
     target: Long,
     operations: List<HostSceneOperation>,
     base: Long? = null,
+    views: ByteArray = ByteArray(0),
 ): ByteBuffer {
     val packed = Packer().apply { operations.forEach(::operation) }.out.toByteArray()
     val frame = Writer().apply {
@@ -21,6 +22,7 @@ internal fun frameBytes(
         i64(target)
         i32(packed.size)
         write(packed)
+        write(views)
     }.toByteArray()
     return ByteBuffer.allocateDirect(frame.size).order(ByteOrder.LITTLE_ENDIAN).put(frame).apply { flip() }
 }
