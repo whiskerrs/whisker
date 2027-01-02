@@ -994,7 +994,8 @@ impl SurfaceRuntime {
         if state.background_resources.owns(resource) {
             // This only changes manager state. Scene mutation is intentionally
             // deferred to drive_layout/present, outside the Host callback.
-            debug_assert!(state.background_resources.apply_event(event));
+            let known = state.background_resources.apply_event(event);
+            debug_assert!(known);
         }
         state
             .resource_events
