@@ -36,6 +36,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="include\whisker\module.h" />
+    <ClInclude Include="include\whisker\visual_module.h" />
     <ClInclude Include="include\whisker\whisker_app.h" />
     <ClInclude Include="include\whisker\whisker_view.h" />
     <ClInclude Include="include\whisker\xaml_module.h" />

@@ -984,25 +984,16 @@ fn view_methods(
     }
     let linked = linked_function(hosts.iter().map(|host| linked_view(methods, host)));
     let object = &methods.object;
-    let without_children = |condition: Option<TokenStream>, span, message: String| {
-        quote_spanned! {span=>
-            #condition
+    let sized_by_host = methods.measure.as_ref().map(|measure| {
+        let message = format!(
+            "the size of `{object}` comes from its children, so it cannot have `#[measure]`"
+        );
+        quote_spanned! {measure.name.span()=>
             const _: () = ::std::assert!(
                 !<#object as ::whisker::__view::View>::HAS_CHILDREN,
                 #message
             );
         }
-    };
-    let sized_by_host = methods.measure.as_ref().map(|measure| {
-        let message = format!(
-            "the size of `{object}` comes from its children, so it cannot have `#[measure]`"
-        );
-        without_children(None, measure.name.span(), message)
-    });
-    let host_in_cpp = has_cpp_view.then(|| {
-        let message = format!("`{object}` has `children`, which a View in C++ cannot have yet");
-        let condition = quote!(#[cfg(target_os = "windows")]);
-        without_children(Some(condition), object.span(), message)
     });
     let builder = builder_name(object);
     let trait_name = &methods.trait_name;
@@ -1302,8 +1293,6 @@ fn view_methods(
             use ::whisker::__view as __v;
 
             #sized_by_host
-
-            #host_in_cpp
 
             impl __m::Object for #object {
                 #identity
@@ -1760,37 +1749,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_platform_of_the_host_class_refuses_children() {
-        let refused = |has_cpp_view, hosts: &[RustHost]| {
+    fn a_view_written_in_rust_refuses_children() {
+        let expanded = |has_cpp_view, hosts: &[RustHost]| {
             let source = "trait VideoSpec { fn play(&self); }";
             let item: ItemTrait = syn::parse_str(source).unwrap();
             let methods = contract::parse_methods(parse_quote!(Video), &item).unwrap();
             let expanded = view_methods(&methods, item, hosts, has_cpp_view).unwrap();
             expanded.to_string().replace(' ', "")
         };
-        let check = |condition: &str, place: &str| {
-            format!(
-                "#[cfg({condition})]const_:()=::std::assert!(\
-                 !<Videoas::whisker::__view::View>::HAS_CHILDREN,\
-                 \"`Video`has`children`,whichaView{place}cannothaveyet\");"
-            )
-        };
-        assert!(!refused(false, &[]).contains("HAS_CHILDREN"));
-        let cpp = refused(true, &[]);
-        assert!(
-            cpp.contains(&check("target_os=\"windows\"", "inC++")),
-            "{cpp}"
-        );
+        assert!(!expanded(true, &[]).contains("HAS_CHILDREN"));
         let host = RustHost {
             platform: "linux".into(),
             condition: quote!(target_os = "linux"),
             module: parse_quote!(linux),
         };
-        let rust = refused(false, &[host]);
-        assert!(
-            rust.contains(&check("target_os=\"linux\"", "writteninRust")),
-            "{rust}"
-        );
+        let rust = expanded(false, &[host]);
+        let refusal = "#[cfg(target_os=\"linux\")]const_:()=::std::assert!(\
+             !<Videoas::whisker::__view::View>::HAS_CHILDREN,\
+             \"`Video`has`children`,whichaViewwritteninRustcannothaveyet\");";
+        assert!(rust.contains(refusal), "{rust}");
     }
 
     #[test]

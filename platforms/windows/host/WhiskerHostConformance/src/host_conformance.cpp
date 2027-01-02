@@ -18,11 +18,52 @@
 #include "event_loop.h"
 #include "graphics.h"
 #include "host_scene.h"
+#include "whisker/visual_module.h"
 
 namespace comp = winrt::Microsoft::UI::Composition;
 namespace dx = winrt::Microsoft::Graphics::DirectX;
 
 namespace {
+
+// Orange below its children, which are one visual deeper.
+class Card : public whisker::VisualModuleView {
+ public:
+  explicit Card(whisker::ViewContext& context) : VisualModuleView(context) {
+    auto compositor = context.Container().Compositor();
+    visual_ = compositor.CreateSpriteVisual();
+    visual_.Brush(compositor.CreateColorBrush({255, 255, 165, 0}));
+    auto inner = compositor.CreateContainerVisual();
+    inner.RelativeSizeAdjustment({1, 1});
+    inner.Children().InsertAtTop(context.Container());
+    visual_.Children().InsertAtTop(inner);
+  }
+  comp::Visual Visual() override { return visual_; }
+
+ private:
+  comp::SpriteVisual visual_{nullptr};
+};
+
+// Never shows its children.
+class Forgetful : public whisker::VisualModuleView {
+ public:
+  explicit Forgetful(whisker::ViewContext& context)
+      : VisualModuleView(context),
+        visual_(context.Container().Compositor().CreateContainerVisual()) {}
+  comp::Visual Visual() override { return visual_; }
+
+ private:
+  comp::ContainerVisual visual_;
+};
+
+class TestModule : public whisker::Module {
+ public:
+  whisker::ModuleDefinition Definition() override {
+    return whisker::ModuleDefinition()
+        .Name("test:Views")
+        .View<Card>("test:Card", [](auto&) {})
+        .View<Forgetful>("test:Forgetful", [](auto&) {});
+  }
+};
 
 struct Process {
   winrt::Microsoft::UI::Dispatching::DispatcherQueueController queue{nullptr};
@@ -38,6 +79,7 @@ Process* SharedProcess() {
                                                  PACKAGE_VERSION{},
                                                  MddBootstrapInitializeOptions_None));
     winrt::init_apartment(winrt::apartment_type::single_threaded);
+    whisker::RegisterModule(std::make_unique<TestModule>());
     auto value = new Process;
     value->queue =
         winrt::Microsoft::UI::Dispatching::DispatcherQueueController::CreateOnCurrentThread();
@@ -94,6 +136,11 @@ extern "C" void whisker_host_conformance_destroy(WhiskerHostConformance* host) {
 
 extern "C" WhiskerMobileHostCapabilities whisker_host_conformance_capabilities(void) {
   return whisker::HostCapabilities();
+}
+
+extern "C" bool whisker_host_conformance_bootstrap(WhiskerHostConformance* host,
+                                                   const WhiskerMobileBootstrap* bootstrap) {
+  return host->scene->Bootstrap(*bootstrap);
 }
 
 extern "C" void whisker_host_conformance_present(void* host, const uint8_t* bytes, size_t size) {

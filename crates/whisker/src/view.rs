@@ -72,7 +72,11 @@ pub fn cpp_element<T: Declared>() -> ElementProviderMetadata {
     let members = T::CPP.unwrap_or_default();
     ElementProviderMetadata::named(ElementSchema {
         name: T::NAME.to_owned(),
-        child_policy: ChildPolicy::None,
+        child_policy: if T::HAS_CHILDREN {
+            ChildPolicy::Elements
+        } else {
+            ChildPolicy::None
+        },
         measurement: match T::MEASURED {
             Some(_) => ElementMeasurement::Custom,
             None => ElementMeasurement::None,
