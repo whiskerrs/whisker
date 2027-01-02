@@ -22,8 +22,8 @@ use whisker_engine::whisker_protocol::{
     Operation, PaintBox, PaintColor, PaintImage, PaintLengthPercentage, PaintPosition, PathCommand,
     PointerId, PointerInput, PointerKind, PreparedContentId, RadialGradientExtent,
     RadialGradientShape, RenderCapabilities, ResourceCommand, ResourceDimensions, ResourceEvent,
-    ResourceFailureCode, ResourceId, ResourceKind, ResourceSource, SurfaceId, TextContent,
-    TextMeasurePayload, UnsupportedMeasurementReason, VisualEffects, WhiskerValue,
+    ResourceFailureCode, ResourceId, ResourceKind, ResourceSource, SurfaceId, TextMeasurePayload,
+    UnsupportedMeasurementReason, VisualEffects, WhiskerValue,
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{FrameSink, LayoutOptions, MeasurementProvider};
@@ -48,7 +48,7 @@ mod resource;
 
 use frame::MobileFrameSink;
 #[cfg(test)]
-use frame::{MobileFrameOwned, hsl_to_rgb, mobile_paint};
+use frame::hsl_to_rgb;
 #[cfg(test)]
 use measurement::MobileMeasureBatch;
 use measurement::MobileMeasurementHost;
@@ -321,7 +321,6 @@ pub unsafe fn create(
                 data: present_data,
                 capabilities,
                 host: host.clone(),
-                present_bytes: None,
                 bytes: Vec::new(),
             },
             environment_epoch: 1,
@@ -353,18 +352,6 @@ pub unsafe fn create(
         return std::ptr::null_mut();
     }
     Rc::into_raw(mobile).cast_mut().cast()
-}
-
-/// Sends every later frame to `present` as one buffer. Must run before the first [`tick`].
-///
-/// # Safety
-/// `handle` must be a live pointer returned by [`create`] on this UI thread, and `data` must
-/// satisfy `present` until [`destroy`].
-pub unsafe fn present_bytes(handle: *mut c_void, present: PresentBytesCallback, data: *mut c_void) {
-    // SAFETY: the caller guarantees the handle.
-    if let Some(mobile) = unsafe { borrow(handle) } {
-        mobile.frame.borrow_mut().sink.present_bytes = Some((present, data));
-    }
 }
 
 /// Keeps the runtime alive during one entry point, which can outlast a nested [`destroy`].

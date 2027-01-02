@@ -347,17 +347,6 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn whisker_view_present_bytes(
-            handle: *mut ::std::ffi::c_void,
-            present: ::whisker::__driver_abi::PresentBytesCallback,
-            data: *mut ::std::ffi::c_void,
-        ) {
-            // SAFETY: The Host passes its live runtime handle on the UI thread.
-            unsafe { ::whisker::__driver_runtime::present_bytes(handle, present, data) }
-        }
-
-        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
-        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn whisker_view_tick(
             handle: *mut ::std::ffi::c_void,
             timestamp_ms: f64,

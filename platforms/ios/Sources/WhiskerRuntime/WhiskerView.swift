@@ -168,7 +168,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
         if let runtimeHandle {
-            whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
             runtimePaused = false
             driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
             requestFrame()

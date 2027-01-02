@@ -121,12 +121,6 @@
  */
 #define WHISKER_MODULE_ANSWER_NONE 3
 
-#define WHISKER_APPLY_ACCEPTED 0
-
-#define WHISKER_APPLY_NEED_SNAPSHOT 1
-
-#define WHISKER_APPLY_REJECTED 2
-
 #define WHISKER_FRAME_SNAPSHOT 0
 
 #define WHISKER_FRAME_DELTA 1
@@ -187,20 +181,6 @@
 
 #define WHISKER_OP_ACCESSIBILITY 28
 
-/**
- * Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
- * each operation of a `#[whisker::view]`, in the order they apply.
- *
- * A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
- * the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
- * a text four for its length plus its UTF-8 bytes. A `&[u8]` is like a text. A `Vec` has four for
- * its length in bytes and four for the number of its items, which are packed like the fields of
- * data. Everything is little-endian and packed.
- *
- * The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
- */
-#define WHISKER_OP_VIEWS 29
-
 #define WHISKER_IMAGE_RENDERING_AUTO 0
 
 #define WHISKER_IMAGE_RENDERING_PIXELATED 1
@@ -222,10 +202,6 @@
 #define WHISKER_BACKGROUND_SIZE_COVER 2
 
 #define WHISKER_BACKGROUND_SIZE_CONTAIN 3
-
-#define WHISKER_BACKGROUND_SIZE_WIDTH 4
-
-#define WHISKER_BACKGROUND_SIZE_HEIGHT 5
 
 #define WHISKER_BACKGROUND_REPEAT 0
 
@@ -254,10 +230,6 @@
 #define WHISKER_CLIP_SHAPE_ELLIPSE 2
 
 #define WHISKER_CLIP_SHAPE_PATH 3
-
-#define WHISKER_FILL_RULE_NON_ZERO 0
-
-#define WHISKER_FILL_RULE_EVEN_ODD 1
 
 #define WHISKER_PATH_MOVE_TO 0
 
@@ -526,49 +498,9 @@ typedef bool (*WhiskerMobileMeasureCallback)(void*,
                                              struct WhiskerMobileMeasureResponse*);
 
 /**
- * Flat operation envelope. `payload` points to the type selected by `tag`.
+ * Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
  */
-typedef struct WhiskerMobileOperation {
-  uint32_t tag;
-  uint32_t flags;
-  uint64_t node;
-  uint64_t parent;
-  uint64_t child;
-  uint32_t index;
-  uint32_t member;
-  int32_t integer;
-  float scalar;
-  uint64_t wide;
-  const void *payload;
-  size_t payload_count;
-} WhiskerMobileOperation;
-
-typedef struct WhiskerMobileFrame {
-  uint16_t abi_major;
-  uint16_t abi_minor;
-  uint16_t protocol_major;
-  uint16_t protocol_minor;
-  uint8_t mode;
-  uint8_t _pad[7];
-  uint64_t surface;
-  uint32_t scene_epoch;
-  uint32_t viewport_epoch;
-  uint64_t frame_id;
-  uint64_t base_revision;
-  uint64_t target_revision;
-  const struct WhiskerMobileOperation *operations;
-  size_t operation_count;
-} WhiskerMobileFrame;
-
-typedef struct WhiskerMobileApplyResponse {
-  uint8_t status;
-  uint8_t _pad[7];
-  uint64_t revision;
-} WhiskerMobileApplyResponse;
-
-typedef bool (*WhiskerMobilePresentFrameCallback)(void*,
-                                                  const struct WhiskerMobileFrame*,
-                                                  struct WhiskerMobileApplyResponse*);
+typedef void (*WhiskerMobilePresentFrameCallback)(void*, const uint8_t*, size_t);
 
 /**
  * One borrowed Rust-to-Host resource command. String and byte pointers are
@@ -607,11 +539,6 @@ typedef void (*WhiskerMobileObserveModuleCallback)(void*,
                                                    const uint8_t*,
                                                    size_t,
                                                    bool);
-
-/**
- * Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
- */
-typedef void (*WhiskerMobilePresentBytesCallback)(void*, const uint8_t*, size_t);
 
 /**
  * One borrowed Host-to-Rust resource completion.
@@ -696,7 +623,7 @@ typedef struct WhiskerMobileModuleClass {
                size_t,
                struct WhiskerMobileModuleAnswer*);
   /**
-   * The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+   * The number of a View's class in a frame. It has no `call`, and other classes have 0.
    */
   uint32_t view;
 } WhiskerMobileModuleClass;
@@ -713,203 +640,6 @@ typedef bool (*WhiskerMobileResolveModuleCallback)(const uint8_t*,
  * borrowed.
  */
 typedef void (*WhiskerMobileModuleReplyCallback)(int64_t, const uint8_t*, size_t);
-
-typedef struct WhiskerMobileRect {
-  float x;
-  float y;
-  float width;
-  float height;
-} WhiskerMobileRect;
-
-typedef struct WhiskerMobileLayoutGeometry {
-  struct WhiskerMobileRect border;
-  struct WhiskerMobileRect content;
-} WhiskerMobileLayoutGeometry;
-
-typedef struct WhiskerMobileColor {
-  /**
-   * 0 = named, 1 = sRGBA. Named colors borrow `name`.
-   */
-  uint32_t kind;
-  uint8_t red;
-  uint8_t green;
-  uint8_t blue;
-  uint8_t _pad;
-  float alpha;
-  struct WhiskerStringRef name;
-} WhiskerMobileColor;
-
-typedef struct WhiskerMobileLengthPercentage {
-  float length;
-  float fraction;
-} WhiskerMobileLengthPercentage;
-
-typedef struct WhiskerMobileBoxPaint {
-  struct WhiskerMobileColor background;
-  struct WhiskerMobileLengthPercentage widths[4];
-  struct WhiskerMobileColor colors[4];
-  uint32_t styles[4];
-  struct WhiskerMobileLengthPercentage radii_horizontal[4];
-  struct WhiskerMobileLengthPercentage radii_vertical[4];
-} WhiskerMobileBoxPaint;
-
-/**
- * One resolved box shadow. Arrays are ordered front to back.
- */
-typedef struct WhiskerMobileBoxShadow {
-  float offset_x;
-  float offset_y;
-  float blur_radius;
-  float spread_radius;
-  struct WhiskerMobileColor color;
-  uint8_t inset;
-  uint8_t _pad[7];
-} WhiskerMobileBoxShadow;
-
-/**
- * One rounded inset basic shape. Arrays use CSS top/right/bottom/left and
- * top-left/top-right/bottom-right/bottom-left ordering respectively.
- */
-typedef struct WhiskerMobileClipInset {
-  struct WhiskerMobileLengthPercentage edges[4];
-  struct WhiskerMobileLengthPercentage radii_horizontal[4];
-  struct WhiskerMobileLengthPercentage radii_vertical[4];
-} WhiskerMobileClipInset;
-
-typedef struct WhiskerMobileClipCircle {
-  struct WhiskerMobileLengthPercentage radius;
-  struct WhiskerMobileLengthPercentage center_x;
-  struct WhiskerMobileLengthPercentage center_y;
-} WhiskerMobileClipCircle;
-
-typedef struct WhiskerMobileClipEllipse {
-  struct WhiskerMobileLengthPercentage radius_x;
-  struct WhiskerMobileLengthPercentage radius_y;
-  struct WhiskerMobileLengthPercentage center_x;
-  struct WhiskerMobileLengthPercentage center_y;
-} WhiskerMobileClipEllipse;
-
-/**
- * One fixed-width absolute path command. Point slots are x/y pairs: one for
- * move/line, two for quadratic, and three for cubic commands.
- */
-typedef struct WhiskerMobilePathCommand {
-  uint32_t kind;
-  uint32_t _reserved;
-  struct WhiskerMobileLengthPercentage points[6];
-} WhiskerMobilePathCommand;
-
-typedef struct WhiskerMobileClipPathCommands {
-  uint32_t fill_rule;
-  uint32_t _reserved;
-  const struct WhiskerMobilePathCommand *commands;
-  size_t command_count;
-} WhiskerMobileClipPathCommands;
-
-/**
- * One typed clip path. `payload` points to the shape selected by `shape_kind`.
- */
-typedef struct WhiskerMobileClipPath {
-  uint32_t reference_box;
-  uint32_t shape_kind;
-  const void *payload;
-  size_t payload_count;
-} WhiskerMobileClipPath;
-
-/**
- * One explicit color stop shared by the additive gradient ABI subsets.
- */
-typedef struct WhiskerMobileGradientStop {
-  struct WhiskerMobileColor color;
-  struct WhiskerMobileLengthPercentage position;
-} WhiskerMobileGradientStop;
-
-/**
- * One explicit, non-repeating elliptical radial gradient.
- */
-typedef struct WhiskerMobileRadialGradient {
-  struct WhiskerMobileLengthPercentage center_x;
-  struct WhiskerMobileLengthPercentage center_y;
-  struct WhiskerMobileLengthPercentage radius_x;
-  struct WhiskerMobileLengthPercentage radius_y;
-  const struct WhiskerMobileGradientStop *stops;
-  size_t stop_count;
-} WhiskerMobileRadialGradient;
-
-/**
- * One non-repeating conic gradient with explicit fractional stops.
- */
-typedef struct WhiskerMobileConicGradient {
-  struct WhiskerMobileLengthPercentage center_x;
-  struct WhiskerMobileLengthPercentage center_y;
-  const struct WhiskerMobileGradientStop *stops;
-  size_t stop_count;
-} WhiskerMobileConicGradient;
-
-/**
- * One typed gradient image nested in [`MobileBackgroundLayer`].
- */
-typedef struct WhiskerMobileBackgroundImage {
-  uint32_t kind;
-  float scalar;
-  const void *payload;
-  size_t payload_count;
-} WhiskerMobileBackgroundImage;
-
-/**
- * One retained background layer with explicit geometry and a typed image.
- */
-typedef struct WhiskerMobileBackgroundLayer {
-  struct WhiskerMobileBackgroundImage image;
-  struct WhiskerMobileLengthPercentage position_x;
-  struct WhiskerMobileLengthPercentage position_y;
-  struct WhiskerMobileLengthPercentage size_width;
-  struct WhiskerMobileLengthPercentage size_height;
-  uint32_t size_kind;
-  uint32_t repeat_x;
-  uint32_t repeat_y;
-  uint32_t origin;
-  uint32_t clip;
-  uint32_t attachment;
-  uint32_t blend_mode;
-} WhiskerMobileBackgroundLayer;
-
-typedef struct WhiskerMobileText {
-  const struct WhiskerValueRaw *paragraph;
-  struct WhiskerStringRef text;
-  const struct WhiskerStringRef *font_families;
-  size_t font_family_count;
-  float font_size;
-  uint16_t font_weight;
-  uint8_t font_style;
-  uint8_t wrap;
-  uint8_t word_break;
-  uint8_t overflow;
-  uint32_t max_lines;
-  float line_height;
-  float letter_spacing;
-  const struct WhiskerMobileFontFeature *font_features;
-  size_t font_feature_count;
-  const struct WhiskerMobileFontVariation *font_variations;
-  size_t font_variation_count;
-  uint8_t font_optical_sizing;
-  uint8_t _font_pad[7];
-  struct WhiskerMobileColor color;
-  float shadow_offset_x;
-  float shadow_offset_y;
-  float shadow_blur_radius;
-  uint32_t shadow_flags;
-  struct WhiskerMobileColor shadow_color;
-  uint32_t decoration_flags;
-  uint32_t decoration_style;
-  struct WhiskerMobileColor decoration_color;
-  uint32_t alignment;
-  float indent_logical_pixels;
-  float indent_percentage;
-  uint64_t prepared_content;
-  uint32_t direction;
-  uint32_t _direction_pad;
-} WhiskerMobileText;
 
 typedef void (*WhiskerMobileCallModuleCallback)(void*,
                                                 uint32_t,
@@ -938,14 +668,6 @@ extern void *whisker_view_create(float width,
                                  WhiskerMobileInvokeModuleCallback invoke_module,
                                  WhiskerMobileObserveModuleCallback observe_module,
                                  void *module_data);
-
-/**
- * Sends every later frame to `present`, in place of the callback for frames. Must run before
- * the first `whisker_view_tick`.
- */
-extern void whisker_view_present_bytes(void *handle,
-                                       WhiskerMobilePresentBytesCallback present,
-                                       void *data);
 
 extern bool whisker_view_tick(void *handle,
                               double timestamp_ms,
@@ -1151,22 +873,13 @@ extern void whisker_module_ask_named(int64_t object,
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerValueRaw) == 24, "WhiskerValueRaw ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerKeyValueRaw) == 40, "WhiskerKeyValueRaw ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileHostCapabilities) == 24, "WhiskerMobileHostCapabilities ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileOperation) == 72, "WhiskerMobileOperation ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileFrame) == 72, "WhiskerMobileFrame ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileMeasureRequest) == 224, "WhiskerMobileMeasureRequest ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileMeasureResponse) == 96, "WhiskerMobileMeasureResponse ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileText) == 256, "WhiskerMobileText ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileBoxPaint) == 272, "WhiskerMobileBoxPaint ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileResourceCommand) == 64, "WhiskerMobileResourceCommand ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileResourceEvent) == 56, "WhiskerMobileResourceEvent ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerValueRaw, type) == 0, "WhiskerValueRaw.type ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerValueRaw, v) == 8, "WhiskerValueRaw.v ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerKeyValueRaw, value) == 16, "WhiskerKeyValueRaw.value ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileHostCapabilities, native) == 8, "WhiskerMobileHostCapabilities.native ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, node) == 8, "WhiskerMobileOperation.node ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, integer) == 40, "WhiskerMobileOperation.integer ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, payload) == 56, "WhiskerMobileOperation.payload ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileFrame, surface) == 16, "WhiskerMobileFrame.surface ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileFrame, operations) == 56, "WhiskerMobileFrame.operations ABI drift");
 #undef WHISKER_ABI_STATIC_ASSERT
 #endif

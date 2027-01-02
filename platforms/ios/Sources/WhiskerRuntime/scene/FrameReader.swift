@@ -59,8 +59,8 @@ struct FrameReader {
         CGRect(x: points(), y: points(), width: points(), height: points())
     }
 
-    mutating func length() -> WhiskerMobileLengthPercentage {
-        WhiskerMobileLengthPercentage(length: f32(), fraction: f32())
+    mutating func length() -> HostLengthPercentage {
+        HostLengthPercentage(length: f32(), fraction: f32())
     }
 
     mutating func color() -> WhiskerPlatformColor {

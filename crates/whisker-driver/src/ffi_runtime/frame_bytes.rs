@@ -3,8 +3,15 @@
 //! The header ends with the length of the operations, which follow it. An operation is a
 //! `WHISKER_OP_*` tag, the node and its values. Numbers are little-endian without padding, an enum
 //! is a `u32`, a `bool` one byte, a text its length and its UTF-8 bytes, a list its count and its
-//! items, and an optional value a `bool` and then the value if there is one. The rest of the buffer
-//! is for the Views, as [`OP_VIEWS`] describes.
+//! items, and an optional value a `bool` and then the value if there is one.
+//!
+//! The rest of the buffer is for the Views of modules: a record for each prop and then each
+//! operation of a `#[whisker::view]`, in the order they apply. A record is the node (`u64`), the
+//! member (`u32`, with the highest bit set for an operation), the length of the rest (`u32`) and the
+//! arguments. A number takes eight bytes there. A `&[u8]` is like a text. A `Vec` has four bytes for
+//! its length in bytes and four for the number of its items, which are packed like the fields of
+//! data. The last argument of an `async` operation is the number of the call. Member 2 cancels a
+//! call.
 
 use super::frame::{
     MobileFrameError, hsl_to_rgb, mobile_background_repeat, mobile_cursor_keyword,

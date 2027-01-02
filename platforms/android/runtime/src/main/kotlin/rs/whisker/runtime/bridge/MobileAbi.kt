@@ -49,9 +49,6 @@ internal object MobileAbi {
     const val MODULE_ANSWER_UTF8: Int = 1
     const val MODULE_ANSWER_UTF16: Int = 2
     const val MODULE_ANSWER_NONE: Int = 3
-    const val APPLY_ACCEPTED: Int = 0
-    const val APPLY_NEED_SNAPSHOT: Int = 1
-    const val APPLY_REJECTED: Int = 2
     const val FRAME_SNAPSHOT: Int = 0
     const val FRAME_DELTA: Int = 1
     const val OP_CREATE: Int = 1
@@ -82,7 +79,6 @@ internal object MobileAbi {
     const val OP_CURSOR: Int = 26
     const val OP_TEXT_STYLE: Int = 27
     const val OP_ACCESSIBILITY: Int = 28
-    const val OP_VIEWS: Int = 29
     const val IMAGE_RENDERING_AUTO: Int = 0
     const val IMAGE_RENDERING_PIXELATED: Int = 1
     const val IMAGE_RENDERING_CRISP_EDGES: Int = 2
@@ -94,8 +90,6 @@ internal object MobileAbi {
     const val BACKGROUND_SIZE_EXPLICIT: Int = 1
     const val BACKGROUND_SIZE_COVER: Int = 2
     const val BACKGROUND_SIZE_CONTAIN: Int = 3
-    const val BACKGROUND_SIZE_WIDTH: Int = 4
-    const val BACKGROUND_SIZE_HEIGHT: Int = 5
     const val BACKGROUND_REPEAT_REPEAT: Int = 0
     const val BACKGROUND_REPEAT_NO_REPEAT: Int = 1
     const val BACKGROUND_REPEAT_SPACE: Int = 2
@@ -110,8 +104,6 @@ internal object MobileAbi {
     const val CLIP_SHAPE_CIRCLE: Int = 1
     const val CLIP_SHAPE_ELLIPSE: Int = 2
     const val CLIP_SHAPE_PATH: Int = 3
-    const val FILL_RULE_NON_ZERO: Int = 0
-    const val FILL_RULE_EVEN_ODD: Int = 1
     const val PATH_MOVE_TO: Int = 0
     const val PATH_LINE_TO: Int = 1
     const val PATH_QUADRATIC_TO: Int = 2

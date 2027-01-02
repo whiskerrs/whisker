@@ -1985,8 +1985,8 @@ private class Driver(
                 as? JSONObject
             when {
                 width != null && height != null -> Triple(1, width, height)
-                width != null -> Triple(4, width, null)
-                height != null -> Triple(5, null, height)
+                width != null -> Triple(BACKGROUND_SIZE_WIDTH, width, null)
+                height != null -> Triple(BACKGROUND_SIZE_HEIGHT, null, height)
                 else -> Triple(0, null, null)
             }
         }

@@ -93,19 +93,9 @@ extern "C" fn measure(
     true
 }
 
-extern "C" fn present(
-    _: *mut c_void,
-    frame: *const MobileFrame,
-    response: *mut MobileApplyResponse,
-) -> bool {
+extern "C" fn present(_: *mut c_void, _: *const u8, _: usize) {
     log("present");
-    // SAFETY: both pointers are valid during the callback.
-    unsafe {
-        (*response).status = APPLY_ACCEPTED;
-        (*response).revision = (*frame).target_revision;
-    }
     reached(During::Present);
-    true
 }
 
 extern "C" fn resource(_: *mut c_void, _: *const MobileResourceCommand) -> bool {

@@ -191,7 +191,6 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
         if let runtimeHandle {
-            whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
             runtimePaused = false
             drawNow()
         } else {

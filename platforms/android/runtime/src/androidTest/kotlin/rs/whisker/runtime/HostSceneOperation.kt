@@ -21,6 +21,8 @@ internal data class HostSceneOperation(
 )
 
 internal const val BACKGROUND_GEOMETRY_PACKED_SIZE = 15
+internal const val BACKGROUND_SIZE_WIDTH = 4
+internal const val BACKGROUND_SIZE_HEIGHT = 5
 internal const val BOX_SHADOW_PACKED_SIZE = 10
 internal const val CLIP_PATH_HEADER_SIZE = 4
 internal const val PATH_COMMAND_PACKED_SIZE = 13
