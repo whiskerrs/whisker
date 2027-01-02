@@ -96,14 +96,8 @@ extern "C" WhiskerMobileHostCapabilities whisker_host_conformance_capabilities(v
   return whisker::HostCapabilities();
 }
 
-extern "C" bool whisker_host_conformance_present(void* host, const WhiskerMobileFrame* frame,
-                                                 WhiskerMobileApplyResponse* response) {
-  try {
-    return static_cast<WhiskerHostConformance*>(host)->scene->Apply(*frame, *response);
-  } catch (winrt::hresult_error const& error) {
-    Report(error);
-    return false;
-  }
+extern "C" void whisker_host_conformance_present(void* host, const uint8_t* bytes, size_t size) {
+  static_cast<WhiskerHostConformance*>(host)->scene->Apply(bytes, size);
 }
 
 extern "C" bool whisker_host_conformance_measure(void* host,

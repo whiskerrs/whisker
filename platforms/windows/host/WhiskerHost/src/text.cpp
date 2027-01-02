@@ -1,5 +1,6 @@
 #include "text.h"
 
+#include "module_runtime.h"
 #include "paint.h"
 #include "value.h"
 
@@ -18,19 +19,6 @@ namespace {
 
 constexpr float kUnbounded = 1.0e6f;
 
-std::wstring ResolveFamily(const WhiskerStringRef* families, size_t count) {
-  for (size_t i = 0; i < count; ++i) {
-    auto family = Widen(families[i]);
-    if (family == L"system" || family == L"system-ui" || family == L"sans-serif") {
-      return L"Segoe UI";
-    }
-    if (family == L"serif") return L"Times New Roman";
-    if (family == L"monospace") return L"Consolas";
-    if (!family.empty()) return family;
-  }
-  return L"Segoe UI";
-}
-
 constexpr wchar_t kIndentAnchor = L'\uFFFC';
 constexpr auto kWordWrappingCharacter = static_cast<DWRITE_WORD_WRAPPING>(4);
 
@@ -39,6 +27,13 @@ std::wstring ResolveFamily(const std::wstring& family) {
   if (family == L"serif") return L"Times New Roman";
   if (family == L"monospace") return L"Consolas";
   return family;
+}
+
+std::wstring ResolveFamily(const std::vector<std::string_view>& families) {
+  for (auto name : families) {
+    if (!name.empty()) return ResolveFamily(Widen(name));
+  }
+  return L"Segoe UI";
 }
 
 std::vector<std::pair<uint32_t, uint32_t>> Features(const WhiskerMobileFontFeature* features,
@@ -51,54 +46,51 @@ std::vector<std::pair<uint32_t, uint32_t>> Features(const WhiskerMobileFontFeatu
   return out;
 }
 
-std::optional<D2D1_COLOR_F> ColorValue(const WhiskerValueRaw* value) {
-  if (!value) return std::nullopt;
-  if (value->type == WHISKER_VALUE_STRING) {
-    WhiskerMobileColor named{};
-    named.name = value->v.s;
-    return ToD2DColor(named);
-  }
-  if (value->type != WHISKER_VALUE_ARRAY || value->v.array.count != 4) return std::nullopt;
-  auto items = value->v.array.items;
-  return D2D1_COLOR_F{Number(&items[0]) / 255.0f, Number(&items[1]) / 255.0f,
-                      Number(&items[2]) / 255.0f, Number(&items[3])};
+uint32_t FeatureTag(std::string_view tag) {
+  return DWRITE_MAKE_OPENTYPE_TAG(tag[0], tag[1], tag[2], tag[3]);
 }
 
-std::vector<TextRun> Runs(const WhiskerValueRaw* paragraph) {
+std::optional<D2D1_COLOR_F> ColorValue(const Value* value) {
+  if (!value) return std::nullopt;
+  if (auto name = value->AsString()) return NamedColor(*name);
+  auto items = value->AsArray();
+  if (!items || items->size() != 4) return std::nullopt;
+  auto item = [&](size_t index) { return Number(&(*items)[index]); };
+  return D2D1_COLOR_F{item(0) / 255.0f, item(1) / 255.0f, item(2) / 255.0f, item(3)};
+}
+
+std::vector<TextRun> Runs(const Value& paragraph) {
   std::vector<TextRun> runs;
-  auto list = MapEntry(paragraph, "runs");
-  if (!list || list->type != WHISKER_VALUE_ARRAY) return runs;
-  for (size_t i = 0; i < list->v.array.count; ++i) {
-    auto raw = &list->v.array.items[i];
+  auto list = paragraph.Get("runs");
+  if (!list || !list->AsArray()) return runs;
+  for (auto const& value : *list->AsArray()) {
     TextRun run;
-    run.start = static_cast<UINT32>(Number(MapEntry(raw, "start")));
-    run.end = static_cast<UINT32>(Number(MapEntry(raw, "end")));
+    run.start = static_cast<UINT32>(Number(value.Get("start")));
+    run.end = static_cast<UINT32>(Number(value.Get("end")));
     if (run.end <= run.start) continue;
-    if (auto families = MapEntry(raw, "families"); families && families->type == WHISKER_VALUE_ARRAY) {
-      for (size_t f = 0; f < families->v.array.count && run.family.empty(); ++f) {
-        auto const& family = families->v.array.items[f];
-        if (family.type == WHISKER_VALUE_STRING) run.family = ResolveFamily(Widen(family.v.s));
+    if (auto families = value.Get("families"); families && families->AsArray()) {
+      for (auto const& family : *families->AsArray()) {
+        if (auto name = family.AsString()) run.family = ResolveFamily(Widen(*name));
+        if (!run.family.empty()) break;
       }
     }
-    run.size = Number(MapEntry(raw, "size"));
-    run.weight = static_cast<uint16_t>(Number(MapEntry(raw, "weight"), 400));
-    run.italic = Flag(MapEntry(raw, "italic"));
-    run.spacing = Number(MapEntry(raw, "spacing"));
-    if (auto features = MapEntry(raw, "features"); features && features->type == WHISKER_VALUE_MAP) {
-      for (size_t f = 0; f < features->v.map.count; ++f) {
-        auto tag = View(features->v.map.entries[f].key);
+    run.size = Number(value.Get("size"));
+    run.weight = static_cast<uint16_t>(Number(value.Get("weight"), 400));
+    run.italic = Flag(value.Get("italic"));
+    run.spacing = Number(value.Get("spacing"));
+    if (auto features = value.Get("features"); features && features->AsMap()) {
+      for (auto const& [tag, setting] : *features->AsMap()) {
         if (tag.size() != 4) continue;
-        run.features.emplace_back(DWRITE_MAKE_OPENTYPE_TAG(tag[0], tag[1], tag[2], tag[3]),
-                                  static_cast<uint32_t>(Number(&features->v.map.entries[f].value)));
+        run.features.emplace_back(FeatureTag(tag), static_cast<uint32_t>(Number(&setting)));
       }
     }
-    if (auto paint = MapEntry(raw, "paint"); paint && paint->type == WHISKER_VALUE_MAP) {
-      run.color = ColorValue(MapEntry(paint, "color"));
-      run.background = ColorValue(MapEntry(paint, "background"));
-      run.decoration.underline = Flag(MapEntry(paint, "underline"));
-      run.decoration.line_through = Flag(MapEntry(paint, "strike"));
-      run.decoration.style = static_cast<uint32_t>(Number(MapEntry(paint, "decorationStyle")));
-      run.decoration.color = ColorValue(MapEntry(paint, "decorationColor"))
+    if (auto paint = value.Get("paint"); paint && paint->AsMap()) {
+      run.color = ColorValue(paint->Get("color"));
+      run.background = ColorValue(paint->Get("background"));
+      run.decoration.underline = Flag(paint->Get("underline"));
+      run.decoration.line_through = Flag(paint->Get("strike"));
+      run.decoration.style = static_cast<uint32_t>(Number(paint->Get("decorationStyle")));
+      run.decoration.color = ColorValue(paint->Get("decorationColor"))
                                  .value_or(run.color.value_or(D2D1_COLOR_F{0, 0, 0, 1}));
     }
     runs.push_back(std::move(run));
@@ -270,55 +262,99 @@ DWRITE_FONT_STYLE FontStyle(uint8_t style) {
 
 }  // namespace
 
-std::wstring Widen(WhiskerStringRef value) {
-  if (!value.ptr || value.len == 0) return {};
-  int length = MultiByteToWideChar(CP_UTF8, 0, value.ptr, static_cast<int>(value.len), nullptr, 0);
+std::wstring Widen(std::string_view value) {
+  if (value.empty()) return {};
+  auto size = static_cast<int>(value.size());
+  int length = MultiByteToWideChar(CP_UTF8, 0, value.data(), size, nullptr, 0);
   std::wstring out(length, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, value.ptr, static_cast<int>(value.len), out.data(), length);
+  MultiByteToWideChar(CP_UTF8, 0, value.data(), size, out.data(), length);
   return out;
 }
 
-TextContent TextContent::From(const WhiskerMobileText& text) {
-  TextContent style;
-  style.text = Widen(text.text);
-  style.word_break = text.word_break;
-  style.letter_spacing = text.letter_spacing;
-  style.indent = text.indent_logical_pixels;
-  style.indent_percentage = text.indent_percentage;
-  style.features = Features(text.font_features, text.font_feature_count);
-  style.decoration.underline = text.decoration_flags & 1;
-  style.decoration.line_through = text.decoration_flags & 2;
-  style.decoration.style = text.decoration_style;
-  style.decoration.color = ToD2DColor(text.decoration_color);
-  if (text.shadow_flags & 1) {
-    style.shadow = TextShadow{text.shadow_offset_x, text.shadow_offset_y, text.shadow_blur_radius,
-                              ToD2DColor(text.shadow_color)};
+FrameTextStyle FrameTextStyle::Read(FrameReader& frame) {
+  FrameTextStyle style;
+  style.families = frame.List([](FrameReader& item) { return item.Text(); });
+  style.size = frame.F32();
+  style.weight = frame.U32();
+  style.style = frame.U32();
+  style.line_height = frame.F32();
+  style.letter_spacing = frame.F32();
+  // The four letters of a tag are in the order that DirectWrite packs them.
+  style.features = frame.List([](FrameReader& item) {
+    auto tag = item.U32();
+    return std::pair(tag, item.U32());
+  });
+  frame.List([](FrameReader& item) {
+    item.U32();
+    return item.F32();
+  });
+  frame.Bool();
+  style.direction = frame.U32();
+  style.alignment = frame.U32();
+  style.color = frame.Color();
+  auto lines = frame.U32();
+  style.decoration.underline = lines & 1;
+  style.decoration.line_through = lines & 2;
+  if (lines) {
+    style.decoration.style = frame.U32();
+    style.decoration.color = frame.Color();
   }
-  style.runs = Runs(text.paragraph);
-  style.family = ResolveFamily(text.font_families, text.font_family_count);
-  style.size = text.font_size;
-  style.weight = text.font_weight;
-  style.style = text.font_style;
-  style.wrap = text.wrap != 0;
-  style.ellipsis = text.overflow != 0;
-  style.max_lines = text.max_lines;
-  style.line_height = text.line_height;
-  style.alignment = text.alignment;
-  style.direction = text.direction;
-  style.color = ToD2DColor(text.color);
+  if (frame.Bool()) {
+    auto& shadow = style.shadow.emplace();
+    shadow.x = frame.F32();
+    shadow.y = frame.F32();
+    shadow.blur = frame.F32();
+    shadow.color = frame.Color();
+  }
   return style;
+}
+
+TextContent TextContent::From(const FrameTextStyle& style) {
+  TextContent content;
+  content.family = ResolveFamily(style.families);
+  content.size = style.size;
+  content.weight = static_cast<uint16_t>(style.weight);
+  content.style = static_cast<uint8_t>(style.style);
+  content.line_height = style.line_height;
+  content.letter_spacing = style.letter_spacing;
+  content.features = style.features;
+  content.direction = style.direction;
+  content.alignment = style.alignment;
+  content.color = style.color;
+  content.decoration = style.decoration;
+  content.shadow = style.shadow;
+  return content;
+}
+
+TextContent TextContent::Read(FrameReader& frame) {
+  auto text = frame.Text();
+  auto content = From(FrameTextStyle::Read(frame));
+  content.text = Widen(text);
+  content.wrap = frame.Bool();
+  content.word_break = static_cast<uint8_t>(frame.U32());
+  content.ellipsis = frame.Bool();
+  content.max_lines = frame.U32();
+  content.indent = frame.F32();
+  content.indent_percentage = frame.F32();
+  frame.U64();
+  if (frame.Bool()) content.runs = Runs(frame.Value());
+  return content;
 }
 
 TextContent TextContent::From(const WhiskerMobileMeasureRequest& request) {
   TextContent style;
-  style.text = Widen(request.text);
+  style.text = Widen(View(request.text));
   style.word_break = request.word_break;
   style.letter_spacing = request.letter_spacing;
   style.indent = request.indent_logical_pixels;
   style.indent_percentage = request.indent_percentage;
   style.features = Features(request.font_features, request.font_feature_count);
-  style.runs = Runs(request.paragraph);
-  style.family = ResolveFamily(request.font_families, request.font_family_count);
+  style.runs = Runs(FromRaw(request.paragraph));
+  std::vector<std::string_view> families;
+  for (size_t i = 0; i < request.font_family_count; ++i) {
+    families.push_back(View(request.font_families[i]));
+  }
+  style.family = ResolveFamily(families);
   style.size = request.font_size;
   style.weight = request.font_weight;
   style.style = request.font_style;

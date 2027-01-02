@@ -89,14 +89,15 @@ void DrawMasked(ID2D1DeviceContext* context, ID2D1Image* image, ID2D1Geometry* m
 
 }  // namespace
 
-std::optional<BoxShadow> BoxShadow::From(const WhiskerMobileBoxShadow& raw) {
-  if (!std::isfinite(raw.offset_x) || !std::isfinite(raw.offset_y) ||
-      !std::isfinite(raw.blur_radius) || raw.blur_radius < 0 ||
-      !std::isfinite(raw.spread_radius) || raw.inset > 1) {
-    return std::nullopt;
-  }
-  return BoxShadow{ToD2DColor(raw.color), raw.offset_x, raw.offset_y, raw.blur_radius,
-                   raw.spread_radius,     raw.inset == 1};
+BoxShadow BoxShadow::Read(FrameReader& frame) {
+  BoxShadow shadow;
+  shadow.offset_x = frame.F32();
+  shadow.offset_y = frame.F32();
+  shadow.blur = frame.F32();
+  shadow.spread = frame.F32();
+  shadow.color = frame.Color();
+  shadow.inset = frame.Bool();
+  return shadow;
 }
 
 float OuterShadowExtent(const std::vector<BoxShadow>& shadows) {

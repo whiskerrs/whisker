@@ -43,6 +43,7 @@
     <ClInclude Include="src\capabilities.h" />
     <ClInclude Include="src\clip_path.h" />
     <ClInclude Include="src\event_loop.h" />
+    <ClInclude Include="src\frame_reader.h" />
     <ClInclude Include="src\graphics.h" />
     <ClInclude Include="src\host_scene.h" />
     <ClInclude Include="src\module_runtime.h" />
@@ -57,6 +58,7 @@
     <ClCompile Include="src\background.cpp" />
     <ClCompile Include="src\clip_path.cpp" />
     <ClCompile Include="src\event_loop.cpp" />
+    <ClCompile Include="src\frame_reader.cpp" />
     <ClCompile Include="src\graphics.cpp" />
     <ClCompile Include="src\host_scene.cpp" />
     <ClCompile Include="src\module_runtime.cpp" />

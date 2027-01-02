@@ -35,10 +35,6 @@ struct Band {
   float shade;
 };
 
-float Resolve(const WhiskerMobileLengthPercentage& value, float basis) {
-  return value.length + value.fraction * basis;
-}
-
 // CSS named colors, sorted by name.
 constexpr std::pair<std::string_view, uint32_t> kNamedColors[] = {
     {"aliceblue", 0xF0F8FF}, {"antiquewhite", 0xFAEBD7}, {"aqua", 0x00FFFF},
@@ -87,18 +83,6 @@ constexpr std::pair<std::string_view, uint32_t> kNamedColors[] = {
     {"wheat", 0xF5DEB3}, {"white", 0xFFFFFF}, {"whitesmoke", 0xF5F5F5}, {"yellow", 0xFFFF00},
     {"yellowgreen", 0x9ACD32},
 };
-
-D2D1_COLOR_F NamedColor(std::string_view name) {
-  std::string lower(name);
-  std::transform(lower.begin(), lower.end(), lower.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  auto found = std::lower_bound(
-      std::begin(kNamedColors), std::end(kNamedColors), lower,
-      [](auto const& entry, std::string_view key) { return entry.first < key; });
-  if (found == std::end(kNamedColors) || found->first != lower) return {0, 0, 0, 0};
-  auto channel = [rgb = found->second](int shift) { return ((rgb >> shift) & 0xFF) / 255.0f; };
-  return {channel(16), channel(8), channel(0), 1};
-}
 
 // Lightens toward white for positive `amount` and darkens toward black for negative.
 D2D1_COLOR_F Shade(D2D1_COLOR_F color, float amount) {
@@ -209,15 +193,14 @@ void PaintPatternedSide(ID2D1DeviceContext* context, ID2D1SolidColorBrush* brush
   });
 }
 
-void PaintBorder(ID2D1DeviceContext* context, const WhiskerMobileBoxPaint& paint, float w,
+void PaintBorder(ID2D1DeviceContext* context, const BoxPaint& paint, float w,
                  float h) {
   auto widths = BorderWidths(paint, w);
   if (std::all_of(widths.begin(), widths.end(), [](float v) { return v <= 0; })) return;
   winrt::com_ptr<ID2D1Factory> factory;
   context->GetFactory(factory.put());
-  std::array<D2D1_COLOR_F, 4> colors;
-  for (int side = 0; side < 4; ++side) colors[side] = ToD2DColor(paint.colors[side]);
-  auto outer = RoundedRect::From(&paint, w, h);
+  auto const& colors = paint.colors;
+  auto outer = RoundedRect::From(D2D1::RectF(0, 0, w, h), paint.radii);
   std::vector<std::pair<float, float>> ranges;
   for (int side = 0; side < 4; ++side) {
     for (auto const& band : Bands(paint.styles[side], side == 0 || side == 3)) {
@@ -273,34 +256,42 @@ void PaintBorder(ID2D1DeviceContext* context, const WhiskerMobileBoxPaint& paint
 
 }  // namespace
 
-D2D1_COLOR_F ToD2DColor(const WhiskerMobileColor& color) {
-  if (color.kind == 1) {
-    return {color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f, color.alpha};
-  }
-  return NamedColor({color.name.ptr ? color.name.ptr : "", color.name.len});
+D2D1_COLOR_F NamedColor(std::string_view name) {
+  std::string lower(name);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  auto found = std::lower_bound(
+      std::begin(kNamedColors), std::end(kNamedColors), lower,
+      [](auto const& entry, std::string_view key) { return entry.first < key; });
+  if (found == std::end(kNamedColors) || found->first != lower) return {0, 0, 0, 0};
+  auto channel = [rgb = found->second](int shift) { return ((rgb >> shift) & 0xFF) / 255.0f; };
+  return {channel(16), channel(8), channel(0), 1};
 }
 
-WhiskerMobileColor OwnedColor(const WhiskerMobileColor& color) {
-  if (color.kind == 1) return {1, color.red, color.green, color.blue, 0, color.alpha, {}};
-  auto resolved = ToD2DColor(color);
-  auto byte = [](float v) { return static_cast<uint8_t>(std::lround(v * 255.0f)); };
-  return {1, byte(resolved.r), byte(resolved.g), byte(resolved.b), 0, resolved.a, {}};
+CornerRadii CornerRadii::Read(FrameReader& frame) {
+  CornerRadii radii;
+  radii.horizontal = frame.Lengths<4>();
+  radii.vertical = frame.Lengths<4>();
+  return radii;
 }
 
-WhiskerMobileBoxPaint OwnedPaint(const WhiskerMobileBoxPaint& paint) {
-  auto owned = paint;
-  owned.background = OwnedColor(paint.background);
-  for (auto& color : owned.colors) color = OwnedColor(color);
-  return owned;
+BoxPaint BoxPaint::Read(FrameReader& frame) {
+  BoxPaint paint;
+  paint.background = frame.Color();
+  paint.widths = frame.Lengths<4>();
+  for (auto& color : paint.colors) color = frame.Color();
+  for (auto& style : paint.styles) style = frame.U32();
+  paint.radii = CornerRadii::Read(frame);
+  return paint;
 }
 
-RoundedRect RoundedRect::From(const WhiskerMobileBoxPaint* paint, float width, float height) {
-  RoundedRect rounded;
-  rounded.rect = D2D1::RectF(0, 0, width, height);
-  if (!paint) return rounded;
+RoundedRect RoundedRect::From(D2D1_RECT_F rect, const CornerRadii& radii) {
+  RoundedRect rounded{rect};
+  float width = rect.right - rect.left;
+  float height = rect.bottom - rect.top;
   for (int corner = 0; corner < 4; ++corner) {
-    float rx = std::max(0.0f, Resolve(paint->radii_horizontal[corner], width));
-    float ry = std::max(0.0f, Resolve(paint->radii_vertical[corner], height));
+    float rx = std::max(0.0f, radii.horizontal[corner].Resolve(width));
+    float ry = std::max(0.0f, radii.vertical[corner].Resolve(height));
     rounded.radii[corner] = rx == 0 || ry == 0 ? D2D1_SIZE_F{0, 0} : D2D1_SIZE_F{rx, ry};
   }
   rounded.FitRadii();
@@ -373,31 +364,30 @@ winrt::com_ptr<ID2D1PathGeometry> RoundedRect::Geometry(ID2D1Factory* factory) c
   return geometry;
 }
 
-std::array<float, 4> BorderWidths(const WhiskerMobileBoxPaint& paint, float width) {
+std::array<float, 4> BorderWidths(const BoxPaint& paint, float width) {
   std::array<float, 4> widths{};
   for (int side = 0; side < 4; ++side) {
     bool drawn = paint.styles[side] != kNone && paint.styles[side] != kHidden;
-    widths[side] = drawn ? std::max(0.0f, Resolve(paint.widths[side], width)) : 0;
+    widths[side] = drawn ? std::max(0.0f, paint.widths[side].Resolve(width)) : 0;
   }
   return widths;
 }
 
-bool NeedsBoxSurface(const WhiskerMobileBoxPaint& paint, float width, float height) {
+bool NeedsBoxSurface(const BoxPaint& paint, float width, float height) {
   auto widths = BorderWidths(paint, width);
   bool bordered = std::any_of(widths.begin(), widths.end(), [](float v) { return v > 0; });
-  return bordered || !RoundedRect::From(&paint, width, height).IsRectilinear();
+  return bordered || !RoundedRect::From(D2D1::RectF(0, 0, width, height), paint.radii).IsRectilinear();
 }
 
-void PaintBox(ID2D1DeviceContext* context, const WhiskerMobileBoxPaint& paint,
+void PaintBox(ID2D1DeviceContext* context, const BoxPaint& paint,
               const std::vector<BackgroundLayer>& layers, const std::vector<BoxShadow>& shadows,
               uint32_t image_rendering, float width, float height, D2D1_RECT_F content) {
   winrt::com_ptr<ID2D1Factory> factory;
   context->GetFactory(factory.put());
-  auto border = RoundedRect::From(&paint, width, height);
-  auto background = ToD2DColor(paint.background);
-  if (background.a > 0) {
+  auto border = RoundedRect::From(D2D1::RectF(0, 0, width, height), paint.radii);
+  if (paint.background.a > 0) {
     winrt::com_ptr<ID2D1SolidColorBrush> brush;
-    context->CreateSolidColorBrush(background, brush.put());
+    context->CreateSolidColorBrush(paint.background, brush.put());
     context->FillGeometry(border.Geometry(factory.get()).get(), brush.get());
   }
   auto widths = BorderWidths(paint, width);

@@ -19,8 +19,7 @@ void whisker_host_conformance_destroy(WhiskerHostConformance* host);
 
 WhiskerMobileHostCapabilities whisker_host_conformance_capabilities(void);
 
-bool whisker_host_conformance_present(void* host, const WhiskerMobileFrame* frame,
-                                      WhiskerMobileApplyResponse* response);
+void whisker_host_conformance_present(void* host, const uint8_t* bytes, size_t size);
 bool whisker_host_conformance_measure(void* host, const WhiskerMobileMeasureRequest* requests,
                                       size_t count, WhiskerMobileMeasureResponse* responses);
 

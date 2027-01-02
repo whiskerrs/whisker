@@ -2318,8 +2318,8 @@ once.** A batch that the Host cannot apply is a bug in Whisker, and it stops the
 because the screen would be half updated. Rebuilding the screen instead would lose
 scroll positions, typed text, and the state of videos.
 
-This works on Android, iOS, and macOS. The other Hosts still receive a frame as
-structures and can reject it, and Rust then sends the whole screen again.
+The Hosts of Linux and the Web are Rust, so they get a frame as Rust values instead of
+bytes. They can still reject it, and Rust then sends the whole screen again.
 
 **This batch is not another contract. It is how View contracts are carried.**
 Built-in elements and module Views take the same path, so there is no shortcut for

@@ -172,9 +172,10 @@ struct WhiskerView::Impl : std::enable_shared_from_this<WhiskerView::Impl> {
     creating = true;
     auto capabilities = HostCapabilities();
     handle = whisker_view_create(width, height, scale, &capabilities, &OnRequestFrame, this,
-                                 &OnBootstrap, this, &OnMeasure, this, &OnPresent, this,
+                                 &OnBootstrap, this, &OnMeasure, this, &OnUnusedFrame, this,
                                  &OnResourceCommand, this, &OnInvokeModule, &OnObserveModule, this);
     creating = false;
+    if (handle) whisker_view_present_bytes(handle, &OnPresent, this);
     return handle != nullptr;
   }
 
@@ -361,9 +362,12 @@ struct WhiskerView::Impl : std::enable_shared_from_this<WhiskerView::Impl> {
     return true;
   }
 
-  static bool OnPresent(void* data, const WhiskerMobileFrame* frame,
-                        WhiskerMobileApplyResponse* response) {
-    return static_cast<Impl*>(data)->scene->Apply(*frame, *response);
+  static bool OnUnusedFrame(void*, const WhiskerMobileFrame*, WhiskerMobileApplyResponse*) {
+    return false;
+  }
+
+  static void OnPresent(void* data, const uint8_t* bytes, size_t size) {
+    static_cast<Impl*>(data)->scene->Apply(bytes, size);
   }
 
   static bool OnResourceCommand(void* data, const WhiskerMobileResourceCommand* command) {
