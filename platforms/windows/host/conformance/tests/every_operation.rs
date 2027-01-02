@@ -131,40 +131,42 @@ fn background(image: PaintImage, size: BackgroundSize) -> BackgroundLayer {
 
 fn backgrounds() -> Vec<BackgroundLayer> {
     let explicit = |width, height| BackgroundSize::Explicit { width, height };
-    vec![
-        background(
-            PaintImage::Resource(ResourceId::new(99).unwrap()),
-            BackgroundSize::Cover,
-        ),
-        background(
-            PaintImage::LinearGradient {
-                angle_degrees: 45.0,
-                repeating: false,
-                stops: stops(),
-            },
-            explicit(Some(length(8.0)), None),
-        ),
-        background(
-            PaintImage::RadialGradient {
-                shape: RadialGradientShape::Ellipse,
-                extent: RadialGradientExtent::Explicit,
-                center: point(0.0, 0.0),
-                radii: Some((length(4.0), length(6.0))),
-                repeating: false,
-                stops: stops(),
-            },
-            explicit(None, Some(length(8.0))),
-        ),
-        background(
-            PaintImage::ConicGradient {
-                from_degrees: 30.0,
-                center: point(0.0, 0.0),
-                repeating: false,
-                stops: stops(),
-            },
-            BackgroundSize::Contain,
-        ),
+    let size = Some(length(8.0));
+    let resource = PaintImage::Resource(ResourceId::new(99).unwrap());
+    let gradients = [
+        PaintImage::LinearGradient {
+            angle_degrees: 45.0,
+            repeating: false,
+            stops: stops(),
+        },
+        PaintImage::RadialGradient {
+            shape: RadialGradientShape::Ellipse,
+            extent: RadialGradientExtent::Explicit,
+            center: point(0.0, 0.0),
+            radii: Some((length(4.0), length(6.0))),
+            repeating: false,
+            stops: stops(),
+        },
+        PaintImage::ConicGradient {
+            from_degrees: 30.0,
+            center: point(0.0, 0.0),
+            repeating: false,
+            stops: stops(),
+        },
+    ];
+    // A Host takes the other sizes of a gradient only with the `BackgroundLayers` capability.
+    let resources = [
+        BackgroundSize::Auto,
+        BackgroundSize::Cover,
+        BackgroundSize::Contain,
+        explicit(size, None),
+        explicit(None, size),
     ]
+    .map(|size| background(resource.clone(), size));
+    resources
+        .into_iter()
+        .chain(gradients.map(|image| background(image, explicit(size, size))))
+        .collect()
 }
 
 fn effects(clip: ClipShape) -> VisualEffects {
