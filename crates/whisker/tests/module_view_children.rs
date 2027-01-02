@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 
-use whisker::ViewContext;
 use whisker::prelude::*;
 use whisker::test::{mount, set_host, settled};
+use whisker::{ChildPolicy, ElementMeasurement, ViewContext};
 
 #[whisker::view(children)]
 pub struct Card {}
@@ -62,4 +62,11 @@ async fn children_show_without_an_implementation() {
     mount(render! { Card { View(element_ref: inner) } });
     settled().await;
     assert!(inner.is_bound());
+}
+
+#[test]
+fn a_host_class_in_cpp_gets_the_children() {
+    let schema = whisker::__view::cpp_element::<Card>().schema;
+    assert_eq!(schema.child_policy, ChildPolicy::Elements);
+    assert_eq!(schema.measurement, ElementMeasurement::None);
 }

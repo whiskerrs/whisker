@@ -972,6 +972,9 @@ answer with `Ask("frame", timestamp)`, which returns `std::optional<Value>`. Sev
 arguments are an array. A `NativeSurface` is not one of them but the last parameter of
 `Ask`.
 
+The class draws in `Draw`, or it is an `XamlModuleView` with a XAML element, or, only
+with [`children`](#children), a `VisualModuleView` with a Composition visual.
+
 On a platform without an implementation, a View is an empty box that shows its
 children, if it can have them, and Whisker logs a warning once for each type. Its operations do nothing.
 
@@ -992,7 +995,7 @@ one for each frame. In C++, `RequestFrame()` leads to `OnFrame`.
 | Windows | The window's `HWND`, as `Option<*mut c_void>` |
 
 `ViewContext` also has `requestFrame`, and [`container`](#children) for a View with
-`children`.
+`children`. In C++ they are `RequestFrame()` and `Container()`.
 
 Everything except `applicationContext` and the two result functions can be absent.
 Work that needs no Activity uses `applicationContext` and never has to wait.

@@ -32,6 +32,7 @@ extern "C" fn present(host: *mut c_void, bytes: *const u8, size: usize) {
 struct Scene<S> {
     host: *mut WhiskerHostConformance,
     sink: S,
+    epoch: u32,
     revision: u64,
 }
 
@@ -77,16 +78,23 @@ fn scene(class: &str) -> Scene<impl FrameSink<Error: Debug>> {
     Scene {
         host,
         sink: frame_sink(present, host.cast(), &capabilities),
+        epoch: 1,
         revision: 0,
     }
 }
 
 impl<S: FrameSink<Error: Debug>> Scene<S> {
+    /// Makes the next frame a snapshot, which replaces everything.
+    fn restart(&mut self) {
+        self.epoch += 1;
+        self.revision = 0;
+    }
+
     fn show(&mut self, operations: Vec<Operation>) -> impl Fn(u32, u32) -> [u8; 3] + use<S> {
         let header = FrameHeader {
             version: ProtocolVersion::CURRENT,
             surface: SurfaceId::new(1).unwrap(),
-            scene_epoch: 1,
+            scene_epoch: self.epoch,
             frame_id: self.revision + 1,
             base_revision: self.revision,
             target_revision: self.revision + 1,
@@ -280,6 +288,26 @@ fn children_go_inside_the_visual_of_the_class() {
     ]);
     assert_eq!(pixel(25, 25), ORANGE);
     assert_eq!(pixel(80, 35), RED);
+
+    let pixel = scene.show(vec![
+        clip(OverflowClip::Hidden),
+        layout(node(2), [10.0, 10.0, 80.0, 50.0], 10.0),
+    ]);
+    assert_eq!(pixel(80, 35), RED, "the clip follows the size");
+
+    scene.restart();
+    let pixel = scene.show(snapshot());
+    assert_eq!(pixel(21, 21), GREEN);
+    assert_eq!(pixel(41, 41), ORANGE);
+
+    let pixel = scene.show(vec![
+        Operation::RemoveChild {
+            parent: node(1),
+            child: node(2),
+        },
+        Operation::DeleteNode { node: node(2) },
+    ]);
+    assert_eq!([pixel(21, 21), pixel(41, 41), pixel(80, 35)], [WHITE; 3]);
 }
 
 fn a_class_without_its_container_stops_the_app() {
