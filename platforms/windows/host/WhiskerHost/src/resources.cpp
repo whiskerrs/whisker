@@ -22,10 +22,6 @@ namespace whisker {
 
 namespace {
 
-std::string_view View(const WhiskerStringRef& value) {
-  return {value.ptr ? value.ptr : "", value.len};
-}
-
 std::optional<std::vector<uint8_t>> Base64(std::string_view text) {
   DWORD size = 0;
   if (!CryptStringToBinaryA(text.data(), static_cast<DWORD>(text.size()), CRYPT_STRING_BASE64,
