@@ -444,10 +444,12 @@ impl SurfaceRuntime {
         registry: ElementRegistry,
         protocol: whisker_protocol::ProtocolVersion,
     ) -> Self {
+        let mut engine = SurfaceEngine::with_protocol(surface, protocol);
+        engine.set_display_scale(environment.scale_factor());
         Self {
             id: surface,
             state: Rc::new(RefCell::new(BindingState {
-                surface: SurfaceEngine::with_protocol(surface, protocol),
+                surface: engine,
                 environment,
                 registry,
                 last_element: None,
@@ -1869,6 +1871,7 @@ impl BindingState {
         }
         Self::reapply_active_transitions(&self.elements, &mut surface)?;
 
+        surface.set_display_scale(environment.scale_factor());
         self.surface = surface;
         self.background_resources = background_resources;
         self.enqueue_automatic_commands(resource_commands);
@@ -3326,6 +3329,55 @@ mod layout_observer_tests {
             assert_eq!(children_of(root), vec![c, slot]);
             assert_eq!(children_of(slot), vec![a, b]);
         });
+    }
+
+    #[test]
+    fn sub_pixel_changes_are_measured_at_the_scale_of_the_display() {
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(95).unwrap(),
+            StyleEnvironment::new(320.0, 480.0, 3.0, 14.0),
+        );
+        let root = with_installed_renderer(surface.renderer(), || {
+            let root = create_element(ElementTag::View);
+            set_specified_style(root, &absolute_box(40.0, 60.0));
+            crate::view::set_root(root);
+            root
+        });
+        let mut renderer = whisker_engine::RecordingRenderer::new(surface.surface());
+        let mut is_held_back = |from: f32, to: f32| {
+            let translate = |x: f32| {
+                let mut transform = whisker_protocol::Transform::IDENTITY;
+                transform.0[12] = x;
+                transform
+            };
+            let node = {
+                let mut state = surface.state.borrow_mut();
+                let node = state.element(root).unwrap().node.unwrap();
+                state.surface.set_transform(node, translate(from)).unwrap();
+                node
+            };
+            surface
+                .render_frame(
+                    LayoutSize::new(320.0, 480.0),
+                    1,
+                    1,
+                    &mut NoMeasurements,
+                    &mut renderer,
+                    LayoutOptions::default(),
+                )
+                .unwrap();
+            let mut state = surface.state.borrow_mut();
+            state.surface.set_transform(node, translate(to)).unwrap();
+            state.surface.has_deferred_presentation()
+        };
+        // The first layout replaces the transform, so nothing is compared yet.
+        is_held_back(0.0, 5.0);
+        // 0.1 logical pixels is 0.3 physical pixels at 3x and 0.1 at 1x.
+        assert!(!is_held_back(10.0, 10.1));
+        surface
+            .update_environment(StyleEnvironment::new(320.0, 480.0, 1.0, 14.0))
+            .unwrap();
+        assert!(is_held_back(20.0, 20.1));
     }
 
     #[test]

@@ -323,6 +323,7 @@ pub struct Scene {
     journal: ChangeJournal,
     pending: Option<FramePacket>,
     deferred: BTreeMap<NodeId, DeferredPresentation>,
+    display_scale: f32,
 }
 
 /// Property values held back from the Host because they would not change any pixel.
@@ -337,25 +338,40 @@ struct DeferredPresentation {
     touched: bool,
 }
 
-/// Largest translation, in logical pixels, a Host is not sent while it keeps changing.
-const DEFERRED_TRANSLATION: f32 = 0.25;
-/// Largest change of any other matrix entry a Host is not sent while it keeps changing.
+/// Distance, in physical pixels, a node's corners may be from where the Host shows them while its
+/// transform keeps changing.
+const DEFERRED_DISTANCE: f32 = 0.25;
+/// Largest change of a linear matrix entry a Host is not sent while it keeps changing.
+///
+/// The corners do not bound descendants that overflow the node, or any descendant of an empty one.
 const DEFERRED_LINEAR: f32 = 1.0e-4;
 
-/// True when `next` places every point within a quarter logical pixel of where `sent` does.
-fn transform_visually_equal(sent: &Transform, next: &Transform) -> bool {
+/// True when no entry changed by an amount that grows visibly outside the node's own box.
+///
+/// Projective entries must be equal because their effect scales with the square of the distance.
+fn transform_entries_close(sent: &Transform, next: &Transform) -> bool {
     sent.0
         .iter()
         .zip(next.0.iter())
         .enumerate()
-        .all(|(index, (a, b))| {
-            let limit = if (12..15).contains(&index) {
-                DEFERRED_TRANSLATION
-            } else {
-                DEFERRED_LINEAR
-            };
-            (a - b).abs() < limit
+        .all(|(index, (a, b))| match index {
+            12 | 13 => true,
+            3 | 7 | 15 => a == b,
+            _ => (a - b).abs() < DEFERRED_LINEAR,
         })
+}
+
+/// Maps a point on the local plane, or returns NaN for a point behind the viewer.
+fn project(transform: &Transform, [x, y]: [f32; 2]) -> [f32; 2] {
+    let matrix = &transform.0;
+    let w = matrix[3] * x + matrix[7] * y + matrix[15];
+    if w <= 0.0 {
+        return [f32::NAN; 2];
+    }
+    [
+        (matrix[0] * x + matrix[4] * y + matrix[12]) / w,
+        (matrix[1] * x + matrix[5] * y + matrix[13]) / w,
+    ]
 }
 
 /// True when both opacities composite to the same 8-bit alpha.
@@ -384,6 +400,7 @@ impl Scene {
             journal: ChangeJournal::default(),
             pending: None,
             deferred: BTreeMap::new(),
+            display_scale: 1.0,
         }
     }
 
@@ -443,6 +460,46 @@ impl Scene {
     /// Returns whether a value was held back from the Host and still has to be sent exactly.
     pub fn has_deferred_presentation(&self) -> bool {
         !self.deferred.is_empty()
+    }
+
+    /// Sets how many physical pixels the display has per logical pixel.
+    ///
+    /// The scene uses this only to decide whether a transform change is too small to see, so
+    /// changing it does not produce a frame. It is `1.0` until set.
+    pub fn set_display_scale(&mut self, scale: f32) {
+        self.display_scale = scale;
+    }
+
+    /// True when `next` shows every corner of `node` within [`DEFERRED_DISTANCE`] of where `sent`
+    /// does, after the transforms of its ancestors.
+    fn transform_visually_equal(&self, node: NodeId, sent: &Transform, next: &Transform) -> bool {
+        let mut current = &self.nodes[&node];
+        let Some(layout) = current.layout else {
+            return false;
+        };
+        if !transform_entries_close(sent, next) {
+            return false;
+        }
+        let [width, height] = [layout.border_box.width, layout.border_box.height];
+        let mut corners = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]]
+            .map(|corner| [project(sent, corner), project(next, corner)]);
+        while let Some(parent) = current.parent {
+            let parent = &self.nodes[&parent];
+            let origin = current.layout.unwrap_or_default().border_box;
+            let scroll = parent.host_scroll_offset;
+            let transform = parent.transform.unwrap_or(Transform::IDENTITY);
+            for [x, y] in corners.as_flattened_mut() {
+                [*x, *y] = project(
+                    &transform,
+                    [*x + origin.x - scroll[0], *y + origin.y - scroll[1]],
+                );
+            }
+            current = parent;
+        }
+        // A NaN corner fails the comparison, so it is never held back.
+        corners.iter().all(|[sent, next]| {
+            (sent[0] - next[0]).hypot(sent[1] - next[1]) * self.display_scale < DEFERRED_DISTANCE
+        })
     }
 
     fn clear_deferred_transform(&mut self, node: NodeId) {
@@ -780,9 +837,9 @@ impl Scene {
             .map(Arc::make_mut)
             .expect("node checked above")
             .transform = Some(transform);
-        if let Some(sent) =
-            sent.filter(|sent| !self.needs_snapshot && transform_visually_equal(sent, &transform))
-        {
+        if let Some(sent) = sent.filter(|sent| {
+            !self.needs_snapshot && self.transform_visually_equal(node, sent, &transform)
+        }) {
             let deferred = self.deferred.entry(node).or_default();
             deferred.transform = Some(sent);
             deferred.touched = true;
@@ -1922,9 +1979,43 @@ mod tests {
         transform
     }
 
+    fn laid_out_scene() -> (Scene, RecordingRenderer, NodeId, NodeId) {
+        let (mut scene, mut renderer, root, child) = initialized_scene();
+        let rect = |x, y, width, height| LayoutRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        scene
+            .set_layout(root, rect(0.0, 0.0, 400.0, 800.0))
+            .expect("root layout");
+        scene
+            .set_layout(child, rect(50.0, 100.0, 300.0, 200.0))
+            .expect("child layout");
+        present_and_accept(&mut scene, &mut renderer);
+        (scene, renderer, root, child)
+    }
+
+    /// Shows `from`, then changes to `to` and returns whether the change was held back.
+    fn is_held_back(
+        scene: &mut Scene,
+        renderer: &mut RecordingRenderer,
+        node: NodeId,
+        from: Transform,
+        to: Transform,
+    ) -> bool {
+        // A snapshot sends `from` exactly whatever was shown before.
+        scene.require_snapshot().expect("snapshot");
+        scene.set_transform(node, from).expect("from");
+        present_and_accept(scene, renderer);
+        scene.set_transform(node, to).expect("to");
+        scene.has_deferred_presentation()
+    }
+
     #[test]
     fn sub_pixel_motion_is_held_back_and_sent_exactly_once_it_stops() {
-        let (mut scene, mut renderer, _, child) = initialized_scene();
+        let (mut scene, mut renderer, _, child) = laid_out_scene();
         scene
             .set_transform(child, translate(0.0, 10.0))
             .expect("start");
@@ -1987,7 +2078,7 @@ mod tests {
 
     #[test]
     fn visible_changes_and_snapshots_are_never_held_back() {
-        let (mut scene, mut renderer, _, child) = initialized_scene();
+        let (mut scene, mut renderer, _, child) = laid_out_scene();
         scene
             .set_transform(child, translate(0.0, 0.0))
             .expect("start");
@@ -2035,7 +2126,7 @@ mod tests {
 
     #[test]
     fn visible_changes_and_deleted_nodes_drop_held_back_values() {
-        let (mut scene, mut renderer, root, child) = initialized_scene();
+        let (mut scene, mut renderer, root, child) = laid_out_scene();
         scene
             .set_transform(child, translate(0.0, 0.0))
             .expect("start");
@@ -2075,6 +2166,109 @@ mod tests {
         );
         assert!(!scene.has_deferred_presentation());
         assert!(scene.node(root).expect("root").children().is_empty());
+    }
+
+    #[test]
+    fn holding_back_measures_physical_pixels_through_every_ancestor() {
+        let (mut scene, mut renderer, root, child) = laid_out_scene();
+        let (from, to) = (translate(0.0, 10.0), translate(0.0, 10.1));
+        assert!(is_held_back(&mut scene, &mut renderer, child, from, to));
+
+        // 0.1 logical pixels is 0.3 physical pixels on a 3x display.
+        scene.set_display_scale(3.0);
+        assert!(!is_held_back(&mut scene, &mut renderer, child, from, to));
+
+        // A container zoomed 4x moves the child 0.4 pixels on a 1x display.
+        scene.set_display_scale(1.0);
+        let mut zoomed = Transform::IDENTITY;
+        zoomed.0[0] = 4.0;
+        zoomed.0[5] = 4.0;
+        scene.set_transform(root, zoomed).expect("zoom");
+        assert!(!is_held_back(&mut scene, &mut renderer, child, from, to));
+        assert!(is_held_back(
+            &mut scene,
+            &mut renderer,
+            child,
+            from,
+            translate(0.0, 10.05)
+        ));
+    }
+
+    #[test]
+    fn perspective_and_unmeasurable_changes_are_never_held_back() {
+        let (mut scene, mut renderer, root, child) = laid_out_scene();
+        let projective = |entry| {
+            let mut transform = Transform::IDENTITY;
+            transform.0[3] = entry;
+            transform
+        };
+        // At x = 300 this moves the edge of the node by about 8 pixels.
+        assert!(!is_held_back(
+            &mut scene,
+            &mut renderer,
+            child,
+            projective(0.0),
+            projective(0.9e-4)
+        ));
+
+        // A constant perspective still allows holding, unless a corner is behind the viewer.
+        let moved = |entry| {
+            let mut transform = projective(entry);
+            transform.0[12] = 0.1;
+            transform
+        };
+        for (entry, held) in [(1.0e-3, true), (-1.0e-2, false)] {
+            assert_eq!(
+                is_held_back(
+                    &mut scene,
+                    &mut renderer,
+                    child,
+                    projective(entry),
+                    moved(entry)
+                ),
+                held
+            );
+        }
+
+        // Small linear changes add up over the size of the node.
+        let mut scaled = Transform::IDENTITY;
+        scaled.0[0] += 0.9e-4;
+        assert!(is_held_back(
+            &mut scene,
+            &mut renderer,
+            child,
+            Transform::IDENTITY,
+            scaled
+        ));
+        scene
+            .set_layout(
+                child,
+                LayoutRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 4000.0,
+                    height: 200.0,
+                },
+            )
+            .expect("wide");
+        assert!(!is_held_back(
+            &mut scene,
+            &mut renderer,
+            child,
+            Transform::IDENTITY,
+            scaled
+        ));
+
+        // Without layout there is nothing to measure.
+        let bare = scene.create_node(element_type(2)).expect("create");
+        scene.insert_child(root, bare, 1).expect("attach");
+        assert!(!is_held_back(
+            &mut scene,
+            &mut renderer,
+            bare,
+            translate(0.0, 0.0),
+            translate(0.0, 0.1)
+        ));
     }
 
     #[test]
