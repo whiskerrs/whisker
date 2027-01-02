@@ -1,0 +1,36 @@
+// Gradle build for the `whisker-secure-store` module's Android half.
+
+plugins {
+    id("com.android.library")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "rs.whisker.modules.securestore"
+    compileSdk = 34
+
+    defaultConfig {
+        // Tink's Android Keystore master key (envelope-encrypting the
+        // keyset) requires API 23. Below that the keyset would be stored
+        // unwrapped, defeating the point — so this module floors at 23
+        // (vs. whisker-local-store's 21).
+        minSdk = 23
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    implementation("rs.whisker:whisker-module-android:0.1.21")
+
+    // Google Tink — AES-256-GCM payload crypto with an Android
+    // Keystore-wrapped keyset. Google's recommended replacement for the
+    // deprecated androidx.security EncryptedSharedPreferences.
+    implementation("com.google.crypto.tink:tink-android:1.13.0")
+}

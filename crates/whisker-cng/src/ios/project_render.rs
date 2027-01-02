@@ -3,13 +3,16 @@ use super::*;
 use crate::project_files::{check_destination, insert, stage_declared};
 use crate::project_plist::plist_xml;
 use anyhow::{bail, ensure};
-use whisker_plugin::project::*;
+use whisker_plugin::project::{__private::apple_targets, *};
 mod scheme;
 
 /// Final declarations and filesystem/build context outside the native model.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct IosProjectInputs {
-    pub project: IosProjectIr,
+    pub project: AppleProject,
+    /// Where links to packages lead.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
@@ -17,16 +20,39 @@ pub struct IosProjectInputs {
 }
 /// Preflight every output and copied input before replacing the managed tree.
 pub fn sync_project(out: &Path, inputs: &IosProjectInputs) -> Result<bool> {
-    sync_files(out, inputs, render_project(inputs)?, &inputs.project_name)
+    sync_files(
+        out,
+        inputs,
+        render_project(inputs)?,
+        &links(&inputs.project.files, &inputs.packages)?,
+        &inputs.project_name,
+    )
+}
+/// The links of `files`, with the paths they point to.
+pub(crate) fn links(
+    files: &ProjectFiles,
+    packages: &crate::PackageFolders,
+) -> Result<BTreeMap<ProjectPath, PathBuf>> {
+    let mut links = BTreeMap::new();
+    for (path, file) in files {
+        if let ProjectFile::PackageLink { source } = file {
+            let target = packages
+                .resolve(source)
+                .with_context(|| format!("link {}", path.as_str()))?;
+            links.insert(path.clone(), target);
+        }
+    }
+    Ok(links)
 }
 /// Replace the managed tree with `files` unless `inputs` and `files` are unchanged.
 pub(crate) fn sync_files(
     out: &Path,
     inputs: &impl serde::Serialize,
     files: BTreeMap<ProjectPath, FileEntry>,
+    links: &BTreeMap<ProjectPath, PathBuf>,
     project_name: &str,
 ) -> Result<bool> {
-    let fp = fingerprint::fingerprint(&serde_json::to_vec(&(inputs, &files, 1u32))?);
+    let fp = fingerprint::fingerprint(&serde_json::to_vec(&(inputs, &files, links, 1u32))?);
     let stamp = out.join(".whisker-fingerprint");
     if std::fs::read_to_string(&stamp)
         .ok()
@@ -43,35 +69,37 @@ pub(crate) fn sync_files(
         write_file(&path, &entry.to_bytes()?)?;
         apply_mode(&path, entry.mode)?;
     }
+    for (path, target) in links {
+        crate::project_files::link(target, &out.join(path.as_str()))?;
+    }
     std::fs::write(stamp, fp)?;
     Ok(true)
 }
 /// Render all native metadata and stage declared source/resource files.
 pub fn render_project(inputs: &IosProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     render_apple(
-        &ProjectIr::Ios(inputs.project.clone()),
+        &Project::Ios(Box::new(inputs.project.clone())),
         &inputs.project_name,
         inputs.app_crate_dir.as_deref(),
     )
 }
 /// Serialize any Apple project declaration to an Xcode project plus staged files.
 pub(crate) fn render_apple(
-    project: &ProjectIr,
+    project: &Project,
     project_name: &str,
     app_crate_dir: Option<&Path>,
 ) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     project.validate_structure()?;
     component(project_name)?;
     let apple = match project {
-        ProjectIr::Ios(ios) => &ios.apple,
-        ProjectIr::Macos(macos) => &macos.apple,
+        Project::Ios(apple) | Project::Macos(apple) => apple,
         _ => bail!("Xcode projects serialize only Apple declarations"),
     };
     let mut files = BTreeMap::new();
     let mut pbx = Pbx::default();
     let mut targets = Vec::new();
     let mut products = Vec::new();
-    for (id, target) in &apple.targets {
+    for (id, target) in apple_targets(apple) {
         component(id)?;
         component(&target.product_name)?;
         if target.kind == AppleTargetKind::Native {
@@ -108,7 +136,7 @@ pub(crate) fn render_apple(
         apple.configurations.keys().cloned().collect()
     };
     let default = apple.default_configuration.as_deref().unwrap_or(&names[0]);
-    for target in apple.targets.values() {
+    for target in apple_targets(apple).values() {
         for name in target.configurations.keys() {
             ensure!(names.contains(name), "unknown target configuration: {name}");
         }
@@ -134,7 +162,7 @@ pub(crate) fn render_apple(
         &apple.build_settings,
         &apple.configurations,
     )?;
-    for (id, target) in &apple.targets {
+    for (id, target) in apple_targets(apple) {
         targets.push(pbx.target(id, target, apple, &names, default, &mut files)?);
     }
     let product_group = pbx.object(
@@ -187,16 +215,20 @@ pub(crate) fn render_apple(
     }
     stage_declared(&mut files, &apple.files, app_crate_dir)?;
     crate::project_files::validate(&files)?;
-    reject_case_collisions(&files)?;
+    let links = apple
+        .files
+        .iter()
+        .filter_map(|(path, file)| matches!(file, ProjectFile::PackageLink { .. }).then_some(path));
+    reject_collisions(files.keys().chain(links))?;
     Ok(files)
 }
-/// Apple's default filesystems are case-insensitive, so such outputs would overwrite each other.
-fn reject_case_collisions(files: &BTreeMap<ProjectPath, FileEntry>) -> Result<()> {
+/// Compares paths without case, because Apple's default filesystems do.
+fn reject_collisions<'a>(paths: impl Iterator<Item = &'a ProjectPath>) -> Result<()> {
     let mut lowered = std::collections::BTreeSet::new();
-    for path in files.keys() {
+    for path in paths {
         ensure!(
             lowered.insert(path.as_str().to_lowercase()),
-            "generated paths differ only by case: {}",
+            "several outputs at {}, without regard to case",
             path.as_str()
         );
     }
@@ -204,7 +236,7 @@ fn reject_case_collisions(files: &BTreeMap<ProjectPath, FileEntry>) -> Result<()
         for (i, _) in path.match_indices('/') {
             ensure!(
                 !lowered.contains(&path[..i]),
-                "generated file overlaps a directory differing only by case: {path}"
+                "an output is inside another one, without regard to case: {path}"
             );
         }
     }
@@ -299,7 +331,8 @@ fn product_kind(t: &AppleTarget) -> Result<(&'static str, &'static str, &'static
             "com.apple.product-type.library.static" => (".a", "archive.ar", "lib"),
             "com.apple.product-type.library.dynamic" => (".dylib", "compiled.mach-o.dylib", "lib"),
             "com.apple.product-type.tool" => ("", "compiled.mach-o.executable", ""),
-            other => bail!("unsupported Xcode product type: {other}"),
+            // Xcode names the product of every type itself, whatever the project file says.
+            _ => ("", "wrapper.cfbundle", ""),
         },
     )
 }
@@ -352,12 +385,15 @@ impl Pbx {
     }
     fn file(&mut self, path: &str, tree: &str, ty: Option<&str>) -> Result<String> {
         let seed = format!("file:{tree}:{path}:{}", ty.unwrap_or(""));
+        let known_type = ty
+            .or_else(|| file_type(path))
+            .map(|ty| format!("lastKnownFileType = {ty}; "))
+            .unwrap_or_default();
         let r = self.object(
             &seed,
             path,
             format!(
-                "isa = PBXFileReference; lastKnownFileType = {}; path = {}; sourceTree = {};",
-                ty.unwrap_or_else(|| file_type(path)),
+                "isa = PBXFileReference; {known_type}path = {}; sourceTree = {};",
                 q(path),
                 if tree == "SOURCE_ROOT" || tree == "SDKROOT" || tree == "BUILT_PRODUCTS_DIR" {
                     tree.into()
@@ -487,7 +523,7 @@ impl Pbx {
         &mut self,
         id: &str,
         t: &AppleTarget,
-        apple: &AppleProjectIr,
+        apple: &AppleProject,
         names: &[String],
         default: &str,
         files: &mut BTreeMap<ProjectPath, FileEntry>,
@@ -783,17 +819,11 @@ impl Pbx {
                         false,
                     )
                 }
-                AppleEmbedSource::File { path } => {
-                    ensure!(
-                        !path.as_str().ends_with(".xcframework"),
-                        "embedding a staged XCFramework requires explicit slice selection"
-                    );
-                    (
-                        self.file(path.as_str(), "SOURCE_ROOT", None)?,
-                        path.as_str().into(),
-                        false,
-                    )
-                }
+                AppleEmbedSource::File { path } => (
+                    self.file(path.as_str(), "SOURCE_ROOT", None)?,
+                    path.as_str().into(),
+                    false,
+                ),
                 AppleEmbedSource::BuildOutput { path } => {
                     (self.build_path(path)?, path_text(path).into(), false)
                 }
@@ -844,7 +874,7 @@ impl Pbx {
         }
         let mut deps = Vec::new();
         for (target, filters) in dependencies {
-            let proxy = self.object(&format!("proxy:{id}:{target}"),&target,format!("isa = PBXContainerItemProxy; containerPortal = {}; proxyType = 1; remoteGlobalIDString = {}; remoteInfo = {};",pbxproj_uuid("project"),pbxproj_uuid(&format!("target:{target}")),q(&apple.targets[&target].product_name)))?;
+            let proxy = self.object(&format!("proxy:{id}:{target}"),&target,format!("isa = PBXContainerItemProxy; containerPortal = {}; proxyType = 1; remoteGlobalIDString = {}; remoteInfo = {};",pbxproj_uuid("project"),pbxproj_uuid(&format!("target:{target}")),q(&apple_targets(apple)[target.as_str()].product_name)))?;
             deps.push(self.object(
                 &format!("dependency:{id}:{target}"),
                 &target,
@@ -906,8 +936,8 @@ impl Pbx {
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
-fn file_type(path: &str) -> &'static str {
-    match Path::new(path).extension().and_then(|s| s.to_str()) {
+fn file_type(path: &str) -> Option<&'static str> {
+    Some(match Path::new(path).extension().and_then(|s| s.to_str()) {
         Some("framework") => "wrapper.framework",
         Some("xcframework") => "wrapper.xcframework",
         Some("a") => "archive.ar",
@@ -916,6 +946,6 @@ fn file_type(path: &str) -> &'static str {
         Some("cpp" | "cc") => "sourcecode.cpp.cpp",
         Some("metal") => "sourcecode.metal",
         Some("xcconfig") => "text.xcconfig",
-        _ => last_known_file_type(Path::new(path)),
-    }
+        _ => return last_known_file_type(Path::new(path)),
+    })
 }

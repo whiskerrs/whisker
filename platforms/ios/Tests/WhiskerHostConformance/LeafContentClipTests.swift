@@ -9,17 +9,6 @@ import XCTest
 
 private let solidContentElement = "whisker.test/SolidContent"
 
-private final class SolidContentModule: Module {
-    override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("SolidContent")
-            View(WhiskerElementFactory(name: solidContentElement) {
-                UIView(frame: .zero)
-            }) {}
-        }
-    }
-}
-
 private var solidContentInstalled = false
 
 extension HostConformanceTests {
@@ -30,7 +19,9 @@ extension HostConformanceTests {
         topLeftRadius: Float? = nil
     ) throws -> WhiskerNodeView {
         if !solidContentInstalled {
-            WhiskerModuleKernel.install(SolidContentModule())
+            WhiskerElementRegistry.register(WhiskerElementFactory(name: solidContentElement) {
+                UIView(frame: .zero)
+            })
             solidContentInstalled = true
         }
         let registration = WhiskerElementRegistration(

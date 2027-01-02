@@ -422,6 +422,11 @@ impl Scene {
         self.pointer_captures.get(&pointer).copied()
     }
 
+    /// Returns whether any pointer capture is retained.
+    pub fn has_pointer_captures(&self) -> bool {
+        !self.pointer_captures.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_scene_epoch_for_tests(&mut self, scene_epoch: u32) {
         self.scene_epoch = scene_epoch;
@@ -1171,7 +1176,7 @@ impl Scene {
         let operations = if mode == FrameMode::Snapshot {
             self.snapshot_operations()
         } else {
-            self.journal.operations.clone()
+            self.delta_operations()
         };
         self.pending = Some(FramePacket {
             header: FrameHeader {
@@ -1280,6 +1285,27 @@ impl Scene {
             cursor = self.nodes.get(&node).and_then(|entry| entry.parent);
         }
         false
+    }
+
+    /// Omits the members of deleted Views, because Hosts apply members after the other operations.
+    fn delta_operations(&self) -> Vec<Operation> {
+        let journal = &self.journal.operations;
+        let mut operations = Vec::with_capacity(journal.len());
+        operations.extend(
+            journal
+                .iter()
+                .filter(|operation| match operation {
+                    Operation::SetProperty { node, property, .. } => {
+                        property.as_view_member().is_none() || self.nodes.contains_key(node)
+                    }
+                    Operation::InvokeCommand { node, command, .. } => {
+                        command.as_view_member().is_none() || self.nodes.contains_key(node)
+                    }
+                    _ => true,
+                })
+                .cloned(),
+        );
+        operations
     }
 
     fn snapshot_operations(&self) -> Vec<Operation> {
@@ -2061,10 +2087,12 @@ mod tests {
             .set_pointer_capture(child, pointer(2))
             .expect("capture second");
         present_and_accept(&mut scene, &mut renderer);
+        assert!(scene.has_pointer_captures());
 
         scene.release_pointer_captures().expect("release all");
         assert_eq!(scene.pointer_capture_target(pointer(1)), None);
         assert_eq!(scene.pointer_capture_target(pointer(2)), None);
+        assert!(!scene.has_pointer_captures());
         let packet = present_and_accept(&mut scene, &mut renderer);
         assert_eq!(
             packet.operations,
@@ -2305,6 +2333,52 @@ mod tests {
     }
 
     #[test]
+    fn a_delta_omits_the_members_of_deleted_views() {
+        let (mut scene, mut renderer, root, _) = initialized_scene();
+        let [parent, deleted, live] =
+            [1, 2, 2].map(|kind| scene.create_node(element_type(kind)).expect("create node"));
+        scene.insert_child(root, parent, 0).expect("attach parent");
+        scene.insert_child(parent, deleted, 0).expect("attach view");
+        scene.insert_child(root, live, 1).expect("attach view");
+        for view in [deleted, live] {
+            for property in [PropertyId::view_member(0), property(1)] {
+                scene
+                    .set_property(view, property, WhiskerValue::Null)
+                    .expect("property");
+            }
+            for command in [CommandId::view_member(3), command(1)] {
+                scene
+                    .invoke_command(view, command, WhiskerValue::Null)
+                    .expect("command");
+            }
+        }
+        scene.delete_node(parent).expect("delete subtree");
+
+        let packet = present_and_accept(&mut scene, &mut renderer);
+        assert_eq!(packet.header.mode, FrameMode::Delta);
+        let sent: Vec<_> = packet
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                Operation::SetProperty { node, property, .. } => Some((*node, property.get())),
+                Operation::InvokeCommand { node, command, .. } => Some((*node, command.get())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (deleted, 1),
+                (deleted, 1),
+                (live, PropertyId::view_member(0).get()),
+                (live, 1),
+                (live, CommandId::view_member(3).get()),
+                (live, 1),
+            ]
+        );
+    }
+
+    #[test]
     fn mutation_validation_preserves_the_retained_tree() {
         let (mut scene, _, root, child) = initialized_scene();
         let missing = node(99);
@@ -2380,6 +2454,7 @@ mod tests {
             scene.delete_node(missing),
             scene.set_layout(missing, LayoutRect::default()),
             scene.set_box_paint(missing, box_paint("missing")),
+            scene.set_background_layers(missing, vec![resource_background(1)]),
             scene.set_visual_effects(missing, VisualEffects::default()),
             scene.set_clip(
                 missing,
@@ -2429,6 +2504,12 @@ mod tests {
         assert_eq!(
             scene.set_box_paint(root, invalid_paint),
             Err(SceneError::InvalidBoxPaint)
+        );
+        let mut invalid_background = resource_background(1);
+        invalid_background.position.x.length = f32::NAN;
+        assert_eq!(
+            scene.set_background_layers(root, vec![invalid_background]),
+            Err(SceneError::InvalidBackgroundLayers)
         );
         let invalid_effects = VisualEffects {
             backdrop_blur: Some(-1.0),

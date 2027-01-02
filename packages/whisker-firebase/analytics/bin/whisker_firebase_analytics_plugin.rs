@@ -1,5 +1,3 @@
 fn main() -> anyhow::Result<()> {
-    whisker_plugin::project::protocol::run_as_subprocess(
-        whisker_firebase_analytics::WhiskerFirebaseAnalytics,
-    )
+    whisker_plugin::run_as_subprocess(whisker_firebase_analytics::WhiskerFirebaseAnalytics)
 }

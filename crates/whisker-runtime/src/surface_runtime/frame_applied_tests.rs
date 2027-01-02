@@ -155,7 +155,7 @@ fn unfinished_list_pass_keeps_runtime_awake_until_initial_layout_is_applied() {
         SurfaceId::new(99).unwrap(),
         StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
     );
-    let mut runtime =
+    let runtime =
         crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
     let passes = Rc::new(Cell::new(0));
     let hits = Rc::new(Cell::new(0));

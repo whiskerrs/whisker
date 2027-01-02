@@ -1,39 +1,36 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use whisker_plugin::{
-    PluginConfig,
-    project::{ProjectContext, ProjectPlugin, ProjectUpdate},
-};
+use std::path::{Path, PathBuf};
+use whisker_plugin::{Plugin, project::Project};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixtureConfig {
-    pub update: Option<ProjectUpdate>,
-    pub expected: Option<ProjectContext>,
+    /// The project after this plugin. Without it the plugin changes nothing.
+    pub result: Option<Project>,
+    pub expected: Option<Project>,
+    pub expected_app_dir: Option<PathBuf>,
     #[serde(default)]
     pub reject: bool,
 }
-impl PluginConfig for FixtureConfig {
-    const NAME: &'static str = "fixture-project";
-}
 pub struct Fixture;
-impl ProjectPlugin for Fixture {
+impl Plugin for Fixture {
+    const NAME: &'static str = "fixture-project";
     type Config = FixtureConfig;
     fn validate(&self, config: &FixtureConfig) -> Result<()> {
         ensure!(!config.reject, "fixture configuration rejected");
         Ok(())
     }
-    fn contribute(
-        &self,
-        context: &ProjectContext,
-        config: &FixtureConfig,
-    ) -> Result<ProjectUpdate> {
+    fn apply(&self, project: &mut Project, app_dir: &Path, config: &FixtureConfig) -> Result<()> {
         if let Some(expected) = &config.expected {
-            ensure!(
-                context == expected,
-                "preceding declarations or app root were lost"
-            );
+            ensure!(project == expected, "edits of earlier plugins were lost");
         }
-        Ok(config.update.clone().unwrap_or(ProjectUpdate::Keep))
+        if let Some(expected) = &config.expected_app_dir {
+            ensure!(app_dir == expected, "app directory was lost");
+        }
+        if let Some(result) = &config.result {
+            *project = result.clone();
+        }
+        Ok(())
     }
 }

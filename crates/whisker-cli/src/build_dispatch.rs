@@ -1,7 +1,7 @@
 //! Internal build-tool dispatch — the entry points the **generated
 //! native projects** invoke to cross-compile the user's Rust crate
 //! into the platform artifact (iOS `WhiskerDriver.framework` /
-//! Android `lib*.so`) and to discover Whisker modules.
+//! Android `lib*.so`).
 //!
 //! They live in the `whisker` CLI (which already links
 //! `whisker-build` as a library) rather than a second binary, so
@@ -20,9 +20,6 @@
 //! whisker build-android \
 //!     --workspace="$WS" --package="$PKG" --profile=debug \
 //!     --abi=arm64-v8a --jni-libs-dir="$DIR" --min-sdk=24
-//!
-//! # Gradle Settings plugin module discovery → JSON on stdout:
-//! whisker modules --workspace="$WS" --package="$PKG"
 //! ```
 
 use anyhow::{Context, Result, anyhow};
@@ -101,29 +98,6 @@ pub struct AndroidArgs {
     features: Vec<String>,
 }
 
-/// Inputs for the `modules` discovery subcommand. Workspace + app
-/// crate name are enough — the JSON carries per-platform availability
-/// flags inline.
-#[derive(Args, Debug)]
-pub struct ModulesArgs {
-    #[command(flatten)]
-    cargo: crate::manifest::FeatureArgs,
-    /// Rust target triple. Defaults to the saved Android project selection.
-    #[arg(long)]
-    target: Option<String>,
-    /// Refresh the report consumed by Gradle without printing JSON.
-    #[arg(long)]
-    write_cache: bool,
-    /// Workspace root containing the user app's top-level `Cargo.toml`.
-    #[arg(long)]
-    workspace: PathBuf,
-
-    /// User app crate name. Discovery walks the cargo dep graph rooted
-    /// at this package.
-    #[arg(long)]
-    package: String,
-}
-
 /// Resolve the workspace path to its canonical form (`..` collapsed,
 /// symlinks resolved) before anything downstream consumes it.
 ///
@@ -134,40 +108,9 @@ pub struct ModulesArgs {
 /// same package into two identities and breaks the SwiftPM build-tool
 /// plugin dependency chain.
 fn canonicalize_workspace(p: &PathBuf) -> Result<PathBuf> {
-    std::fs::canonicalize(p).with_context(|| format!("canonicalize workspace {}", p.display()))
-}
-
-pub fn run_modules(args: ModulesArgs) -> Result<()> {
-    let workspace = canonicalize_workspace(&args.workspace)?;
-    let mut selection = whisker_cng::CargoSelection::load(
-        &workspace,
-        &args.package,
-        whisker_cng::GenerationTarget::Android,
-    )?;
-    if args.cargo.no_default_features || !args.cargo.features.is_empty() || args.target.is_some() {
-        selection = args.cargo.selection();
-        selection.target = args.target;
-        selection = selection.for_platform(whisker_cng::GenerationTarget::Android);
-    }
-    let report = whisker_build::modules::build_modules_report_with_selection(
-        &workspace,
-        &args.package,
-        &selection,
-    )
-    .with_context(|| {
-        format!(
-            "build modules report for `{}` (workspace={})",
-            args.package,
-            workspace.display(),
-        )
-    })?;
-    if args.write_cache {
-        return whisker_build::modules::write_gradle_report(&workspace, &report);
-    }
-    // Pretty-printed for humans; the Gradle plugin parses either form.
-    let json = serde_json::to_string_pretty(&report).context("serialize modules report")?;
-    println!("{json}");
-    Ok(())
+    let workspace = std::fs::canonicalize(p)
+        .with_context(|| format!("canonicalize workspace {}", p.display()))?;
+    Ok(whisker_cng::without_verbatim_prefix(&workspace))
 }
 
 pub fn run_ios(args: IosArgs) -> Result<()> {
@@ -180,6 +123,7 @@ pub fn run_ios(args: IosArgs) -> Result<()> {
             platform: &args.platform,
             archs: &archs,
             features: &args.features,
+            capture: None,
         },
         &args.built_products_dir,
     )

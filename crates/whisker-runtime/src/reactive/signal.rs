@@ -1,7 +1,7 @@
 //! Signal primitives: [`ReadSignal`], [`WriteSignal`], [`RwSignal`],
 //! and the [`signal`] constructor.
 //!
-//! All three handle types are `Copy` newtypes over a [`NodeId`]; the
+//! All three handle types are `Copy`; the
 //! actual value lives in the runtime arena and is shared via an
 //! `Rc<RefCell<dyn Any>>`. Cloning a handle is free; passing one into
 //! a `move ||` closure doesn't tie any lifetime.
@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::runtime::{NodeData, NodeId, ReactiveNode, Scope};
+use super::runtime::{NodeData, NodeId, ReactiveNode};
 use super::scheduler;
 use super::with_runtime;
 
@@ -62,7 +62,7 @@ fn alloc_signal_node<T: 'static>(initial: T) -> NodeId {
             // `Owner::with` (tests, pre-mount startup) still need a
             // lifecycle pin; only `__reset_for_tests` / explicit dispose
             // will free them.
-            let detached = rt.owners.insert(Scope::new(None));
+            let detached = rt.insert_root();
             rt.owner_stack.push(detached);
             detached
         });
@@ -156,11 +156,22 @@ impl<T: 'static> Copy for WriteSignal<T> {}
 
 impl<T: 'static> WriteSignal<T> {
     /// Replace the value, notifying subscribers.
+    ///
+    /// Does nothing once the signal is disposed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside the Whisker runtime, such as on a worker
+    /// thread. Write from there with
+    /// [`RuntimeDispatcher::post`](crate::RuntimeDispatcher::post).
+    #[track_caller]
     pub fn set(self, value: T) {
         self.update(move |slot| *slot = value);
     }
 
-    /// Mutate the value in place, notifying subscribers.
+    /// Mutate the value in place, notifying subscribers. Panics like
+    /// [`Self::set`].
+    #[track_caller]
     pub fn update(self, f: impl FnOnce(&mut T)) {
         write_and_notify(self.id, f, /* notify = */ true);
     }
@@ -168,7 +179,9 @@ impl<T: 'static> WriteSignal<T> {
     /// Mutate without notifying subscribers — escape hatch for cases
     /// where you want to update internal state without triggering a
     /// re-render. Use sparingly; the typical reason this is wrong is
-    /// that you actually do want subscribers to see the change.
+    /// that you actually do want subscribers to see the change. Panics like
+    /// [`Self::set`].
+    #[track_caller]
     pub fn update_untracked(self, f: impl FnOnce(&mut T)) {
         write_and_notify(self.id, f, /* notify = */ false);
     }
@@ -221,6 +234,10 @@ impl<T: 'static> RwSignal<T> {
         }
     }
 
+    pub(crate) fn node(self) -> NodeId {
+        self.id
+    }
+
     /// Project to a write-only handle pointing at the same underlying
     /// value. Mirror of [`read_only`](RwSignal::read_only); useful when
     /// handing the signal to consumers that should only write.
@@ -264,6 +281,8 @@ impl<T: 'static> RwSignal<T> {
         .with_untracked(f)
     }
 
+    /// Mutate the value in place. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn update(self, f: impl FnOnce(&mut T)) {
         WriteSignal::<T> {
             id: self.id,
@@ -272,6 +291,8 @@ impl<T: 'static> RwSignal<T> {
         .update(f);
     }
 
+    /// Mutate without notifying subscribers. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn update_untracked(self, f: impl FnOnce(&mut T)) {
         WriteSignal::<T> {
             id: self.id,
@@ -280,6 +301,8 @@ impl<T: 'static> RwSignal<T> {
         .update_untracked(f);
     }
 
+    /// Replace the value. Panics like [`WriteSignal::set`].
+    #[track_caller]
     pub fn set(self, value: T) {
         WriteSignal::<T> {
             id: self.id,
@@ -290,7 +313,8 @@ impl<T: 'static> RwSignal<T> {
 
     /// Non-panicking variant of [`Self::set`]. Returns `true` if the write
     /// happened, `false` if the underlying signal has already been
-    /// disposed (e.g. its owner was torn down). Used by callers that
+    /// disposed (e.g. its owner was torn down) or the runtime is not
+    /// active on this thread. Used by callers that
     /// legitimately race owner disposal — the canonical example is
     /// `ElementRef::__unbind`, called from an `on_cleanup` callback
     /// that may fire after the signal's owner has freed its nodes.
@@ -361,7 +385,7 @@ fn register_arc_in_current_owner<T: 'static>(arc: super::arc_signal::ArcRwSignal
     }
     with_runtime(|rt| {
         let owner = rt.current_owner().unwrap_or_else(|| {
-            let detached = rt.owners.insert(Scope::new(None));
+            let detached = rt.insert_root();
             rt.owner_stack.push(detached);
             detached
         });
@@ -465,13 +489,17 @@ fn read_value<T: 'static, R>(id: NodeId, track: bool, f: impl FnOnce(&T) -> R) -
 }
 
 /// Mutate the value of signal `id` under `f`, optionally notifying
-/// subscribers afterwards.
+/// subscribers afterwards. A disposed signal is left alone.
+#[track_caller]
 fn write_and_notify<T: 'static>(id: NodeId, f: impl FnOnce(&mut T), notify: bool) {
-    let _ = try_write_and_notify(id, f, notify);
+    assert!(
+        try_write_and_notify(id, f, notify) || crate::runtime_context::is_active(),
+        "WriteSignal: written outside the Whisker runtime; use RuntimeDispatcher::post"
+    );
 }
 
-/// `write_and_notify` variant that returns `false` instead of
-/// panicking when the signal is disposed. Used by callers that
+/// `write_and_notify` variant that returns `false` when the signal is
+/// disposed or the runtime is not active. Used by callers that
 /// legitimately race owner disposal — `ElementRef::__unbind` runs from
 /// an `on_cleanup` callback that may fire after the underlying
 /// RwSignal's owner has freed its nodes.

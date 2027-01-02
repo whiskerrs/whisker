@@ -5,7 +5,7 @@ WinUI 3 Host that drives a Whisker app through the mobile C ABI
 
 - `WhiskerHost/` — static library; `whisker::WhiskerView` presents Rust frames
   as Composition visuals and measures/draws text with DirectWrite, and
-  `whisker_windows_run` opens a window around it. Packed as the
+  `whisker_windows_run` runs the app and opens a window around each view. Packed as the
   `Whisker.WindowsHost` NuGet package (`nuget/`) that the `whisker-windows`
   crate restores and links.
 - `WhiskerHostConformance/` — C entry points that present into a detached

@@ -9,33 +9,34 @@
 use std::error::Error;
 use std::fmt;
 
-use whisker::{Element, ElementModuleDefinition};
+use whisker::__main_runtime::Application;
+use whisker::Element;
 
-pub use app::request_view_frame;
 pub use gtk4;
-pub use module::{LinuxEventEmitter, LinuxModuleDefinition, LinuxView, LinuxViewDefinition};
+pub use view::LinuxView;
+pub use window::request_view_frame;
 
 mod app;
 mod color;
 mod cursor;
-mod module;
 mod node;
 mod paint;
 mod scene;
 mod text;
+mod view;
+mod window;
 
 #[cfg(all(test, feature = "host-conformance"))]
 #[path = "../tests/host_conformance/mod.rs"]
 mod host_conformance_tests;
 
-/// Configuration for one standalone Linux window.
+/// Configuration of the app and of its first window.
 #[derive(Clone, Debug)]
 pub struct LinuxAppConfig {
     title: String,
     width: i32,
     height: i32,
     background_rgb: [u8; 3],
-    modules: Vec<LinuxModuleDefinition>,
 }
 
 impl LinuxAppConfig {
@@ -46,23 +47,12 @@ impl LinuxAppConfig {
             width: 1024,
             height: 720,
             background_rgb: [255, 255, 255],
-            modules: Vec::new(),
         }
     }
 
     /// Sets the window background shown behind Whisker content.
     pub fn with_background_rgb(mut self, red: u8, green: u8, blue: u8) -> Self {
         self.background_rgb = [red, green, blue];
-        self
-    }
-
-    /// Installs one module's element schema and Host implementation.
-    pub fn with_module(
-        mut self,
-        _elements: ElementModuleDefinition,
-        host: impl Into<LinuxModuleDefinition>,
-    ) -> Self {
-        self.modules.push(host.into());
         self
     }
 }
@@ -90,5 +80,17 @@ pub fn run_with_application_hash(
     application: fn() -> Element,
     application_hash: fn() -> u64,
 ) -> Result<(), LinuxError> {
-    app::run_application(config, application, application_hash)
+    let application = Application::Window(application);
+    app::run(config, None, application, application_hash)
+}
+
+/// The entry point of generated apps, for both forms of `app()`. An app runs once for each `app_id`.
+#[doc(hidden)]
+pub fn __run(
+    config: LinuxAppConfig,
+    app_id: &str,
+    application: Application,
+    application_hash: fn() -> u64,
+) -> Result<(), LinuxError> {
+    app::run(config, Some(app_id), application, application_hash)
 }

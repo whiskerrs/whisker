@@ -10,6 +10,13 @@ impl SurfaceRuntime {
         }
         let mut state = self.state.borrow_mut();
         state.take_binding_error()?;
+        if !state.elements.values().any(|entry| {
+            has_active_transition(entry)
+                || !entry.animations.is_empty()
+                || !entry.pending_motion_events.is_empty()
+        }) {
+            return Ok(false);
+        }
         let mut motion_events = state
             .elements
             .values_mut()
@@ -19,6 +26,7 @@ impl SurfaceRuntime {
             .elements
             .iter()
             .filter_map(|(element, entry)| {
+                entry.transform_transition.as_ref()?;
                 let layout = state.surface.node(entry.node?)?.layout()?;
                 Some((
                     *element,
@@ -414,6 +422,9 @@ pub(super) struct RgbaColor {
     pub(super) alpha: f32,
 }
 
+/// The property is the one through which a View receives its color.
+pub(super) type TextColorUpdate = (Element, NodeId, Option<PropertyId>, RgbaColor);
+
 #[derive(Clone)]
 pub(super) struct MotionSnapshot {
     pub(super) element: Element,
@@ -785,6 +796,15 @@ impl RgbaColor {
             blue: channel(self.blue, target.blue),
             alpha,
         }
+    }
+
+    /// `0xAARRGGBB`
+    pub(super) fn argb(self) -> i64 {
+        [self.alpha, self.red, self.green, self.blue]
+            .into_iter()
+            .fold(0, |packed, channel| {
+                packed << 8 | (channel.clamp(0.0, 1.0) * 255.0).round() as i64
+            })
     }
 
     pub(super) fn into_paint(self) -> PaintColor {
@@ -1180,25 +1200,31 @@ impl BindingState {
 
     pub(super) fn active_text_color_updates(
         elements: &FxHashMap<Element, BoundElement>,
-    ) -> Vec<(Element, NodeId, RgbaColor)> {
+    ) -> Vec<TextColorUpdate> {
         elements
             .iter()
             .filter_map(|(element, entry)| {
                 let node = entry.node?;
-                if entry.text.is_none() && !entry.kind.receives_text_style() {
+                let prop = entry.color_property();
+                if entry.text.is_none() && !entry.kind.receives_text_style() && prop.is_none() {
                     return None;
                 }
-                Self::active_text_color(*element, elements).map(|color| (*element, node, color))
+                Self::active_text_color(*element, elements)
+                    .map(|color| (*element, node, prop, color))
             })
             .collect()
     }
 
     pub(super) fn apply_text_color_updates(
-        updates: Vec<(Element, NodeId, RgbaColor)>,
+        updates: Vec<TextColorUpdate>,
         surface: &mut SurfaceEngine,
     ) -> Result<(), RuntimeBindingError> {
-        for (element, node, color) in updates {
-            if let Some(mut content) = surface.node(node).and_then(|node| node.text()).cloned() {
+        for (element, node, prop, color) in updates {
+            if let Some(prop) = prop {
+                surface.set_property(node, prop, WhiskerValue::Int(color.argb()))?;
+            } else if let Some(mut content) =
+                surface.node(node).and_then(|node| node.text()).cloned()
+            {
                 content.paint.foreground = color.into_paint();
                 surface.set_text_content(node, content)?;
             } else if let Some(mut style) = surface
@@ -1463,7 +1489,7 @@ impl BindingState {
         entry.pending_motion_events.extend(canceled);
         entry.animations = animations;
         if needs_frame {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1633,7 +1659,7 @@ impl BindingState {
             entry.layout_transitions = None;
         }
         if started {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1707,7 +1733,7 @@ impl BindingState {
             start_emitted: false,
         }));
         self.surface.set_opacity(node, previous_current)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -1812,7 +1838,7 @@ impl BindingState {
         }
         self.surface.set_box_paint(node, current)?;
         if started {
-            crate::runtime_wake::wake_runtime();
+            crate::runtime_wake::wake_window();
         }
         Ok(())
     }
@@ -1876,7 +1902,7 @@ impl BindingState {
             current_progress: 0.0,
             start_emitted: false,
         }));
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -1968,7 +1994,7 @@ impl BindingState {
             .current
             .clone();
         Self::apply_transform_update(node, &current, &mut self.surface)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 }

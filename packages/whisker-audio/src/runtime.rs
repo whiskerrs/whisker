@@ -1,11 +1,4 @@
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use whisker::platform_module::WhiskerValue;
-use whisker::runtime::module::ModuleSubscription;
-use whisker::{ArcReadSignal, ArcRwSignal, ReadSignal, module};
+use whisker::{ModuleError, ReadSignal, RwSignal};
 
 /// Current playback state. Updated by the native side and read
 /// through the reactive signal returned by [`Player::status`].
@@ -20,6 +13,7 @@ use whisker::{ArcReadSignal, ArcRwSignal, ReadSignal, module};
 /// duration, .. }` is the supported destructure form. Construction
 /// from outside the crate is deliberately unsupported — the value is
 /// produced by the native module, never by the consumer.
+#[whisker::data]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[non_exhaustive]
 pub struct PlaybackStatus {
@@ -38,305 +32,440 @@ pub struct PlaybackStatus {
     pub is_playing: bool,
 }
 
-/// Typed handle for one audio player. Cheap to clone (`Rc`-based
-/// refcount); the underlying native player releases only after the
-/// last clone drops.
+/// One audio player.
 ///
-/// # Example
+/// It lasts as long as the component that created it, and is `Copy`, so
+/// closures can use it without cloning. To play on after the user leaves the
+/// screen, create it in [`runtime_local!`](whisker::runtime_local), or keep it
+/// with [`shared`](Self::shared).
 ///
 /// ```ignore
-/// use whisker_audio::Player;
-///
-/// let player = Player::new("https://example.com/clip.mp3");
+/// let player = Player::new("https://example.com/clip.mp3")?;
 /// player.play();
-/// // Drop the last `player` clone to release the native engine.
 /// ```
 ///
-/// Methods are fire-and-forget — the native side reports state
-/// changes through [`Player::status`] rather than method returns.
-#[derive(Clone)]
+/// Methods report nothing. Their effects appear in [`status`](Self::status).
+#[whisker::module]
 pub struct Player {
-    inner: Rc<PlayerInner>,
+    status: RwSignal<PlaybackStatus>,
 }
 
-// Owned half of `Player`. Stashes the bridge-side id and runs
-// `release` from `Drop`, so the last clone disposing releases the
-// native player without manual book-keeping.
-struct PlayerInner {
-    id: u64,
-    status: ArcRwSignal<PlaybackStatus>,
-    runtime: Rc<RefCell<AudioRuntimeState>>,
+/// What each platform implements for [`Player`]. A test can install its own
+/// implementation with `whisker::test::set_host`.
+#[whisker::methods(Player)]
+pub trait PlayerSpec {
+    /// Creates a player for `source`, an `https://`, `http://` or `file://`
+    /// URL, and starts loading it. An empty string loads nothing.
+    ///
+    /// Returns [`ModuleError::Unavailable`] on macOS, Windows and Linux.
+    fn new(source: &str) -> Result<Self, ModuleError>;
+
+    /// Starts or resumes playback. While the source still loads, playback
+    /// starts once it can.
+    fn play(&self);
+
+    /// Pauses at the current position.
+    fn pause(&self);
+
+    /// Pauses and goes back to the start. The source stays loaded.
+    fn stop(&self);
+
+    /// Goes to a position in seconds from the start, limited to the length of
+    /// the source. Does not start or pause playback.
+    fn seek_to(&self, position_seconds: f64);
+
+    /// Replaces the source, even when it is the same one again.
+    ///
+    /// The status is reset until the new source has loaded. An empty string
+    /// only releases the current source.
+    fn set_source(&self, source: &str);
+
+    /// Sets the volume from `0.0` to `1.0`. Other values are limited to that
+    /// range.
+    fn set_volume(&self, value: f64);
+
+    /// Whether playback starts again from the beginning when it reaches the
+    /// end.
+    fn set_loop(&self, looping: bool);
 }
 
-impl PlayerInner {
-    fn invoke(&self, method: &str, mut args: Vec<WhiskerValue>) -> WhiskerValue {
-        // Native side keys its player map on arg 0; prepend so
-        // callers don't have to remember the convention.
-        args.insert(0, WhiskerValue::Int(self.id as i64));
-        module!("WhiskerAudio").invoke(method, args)
-    }
-}
-
-impl Drop for PlayerInner {
-    fn drop(&mut self) {
-        // Best-effort: a bridge teardown before us turns this into a
-        // silent `WhiskerValue::Error`; the OS reclaims at exit.
-        let _ = module!("WhiskerAudio").invoke("release", vec![WhiskerValue::Int(self.id as i64)]);
-        self.runtime.borrow_mut().entries.remove(&self.id);
+#[whisker::handlers]
+impl Player {
+    fn on_status(&self, status: PlaybackStatus) {
+        self.status.set(status);
     }
 }
 
 impl Player {
-    /// Construct a new player playing from `source` (HTTP/HTTPS or
-    /// `file://`). The native player starts loading immediately;
-    /// playback begins when [`Player::play`] is called.
-    ///
-    /// Returns a `Player` handle. The native player stays alive as
-    /// long as at least one clone of the handle does — drop the
-    /// last clone (typically by letting the surrounding component
-    /// owner dispose) to release.
-    pub fn new(source: impl Into<String>) -> Self {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let source = source.into();
-        let runtime = AUDIO.with(Clone::clone);
-        let status = ArcRwSignal::new(PlaybackStatus::default());
-        runtime.borrow_mut().entries.insert(id, status.clone());
-        module!("WhiskerAudio").invoke(
-            "create",
-            vec![WhiskerValue::Int(id as i64), WhiskerValue::String(source)],
-        );
-        Self {
-            inner: Rc::new(PlayerInner {
-                id,
-                status,
-                runtime,
-            }),
-        }
-    }
-
-    /// Start or resume playback from the current position.
-    ///
-    /// No-op if no source is loaded yet — the player will not start
-    /// queuing playback ahead of the load completing; call again
-    /// after `is_loaded` transitions to `true` (or simply call once
-    /// at user gesture time and let the native player schedule).
-    ///
-    /// `PlaybackStatus` effect: `is_playing` → `true` (the next
-    /// status tick); `position` resumes ticking from the current
-    /// value.
-    pub fn play(&self) {
-        let _ = self.inner.invoke("play", vec![]);
-    }
-
-    /// Pause playback at the current position.
-    ///
-    /// `PlaybackStatus` effect: `is_playing` → `false`; `position`
-    /// stops advancing but keeps its current value. The source and
-    /// loaded state are untouched, so [`Self::play`] resumes from
-    /// the same spot.
-    pub fn pause(&self) {
-        let _ = self.inner.invoke("pause", vec![]);
-    }
-
-    /// Stop playback and rewind to position 0. The native player
-    /// stays loaded — [`Self::play`] resumes from the start
-    /// without re-fetching.
-    ///
-    /// `PlaybackStatus` effect: `is_playing` → `false`; `position`
-    /// → `0.0`. `duration` and `is_loaded` are preserved.
-    pub fn stop(&self) {
-        let _ = self.inner.invoke("stop", vec![]);
-    }
-
-    /// Seek to an absolute position (seconds from the start).
-    ///
-    /// Values outside `[0, duration]` are clamped on the native
-    /// side. Seeking on a paused player keeps it paused; seeking
-    /// while playing keeps it playing — there is no implicit
-    /// play / pause toggle.
-    ///
-    /// `PlaybackStatus` effect: `position` jumps to the requested
-    /// value on the next status tick. If the destination falls
-    /// outside the buffered region the native player may stall
-    /// briefly while re-buffering — surface to users via the
-    /// `is_loaded` flag if needed (the platform side flips
-    /// `is_loaded` back to `false` while it waits).
-    pub fn seek_to(&self, position_seconds: f64) {
-        let _ = self
-            .inner
-            .invoke("seekTo", vec![WhiskerValue::Float(position_seconds)]);
-    }
-
-    /// Replace the loaded media with `source`. Pass an empty string
-    /// to release the current source without queueing a new one.
-    ///
-    /// **The player is reset by this call.** `PlaybackStatus`
-    /// effects: `is_loaded` → `false` (until the new source's
-    /// headers arrive); `duration` → `0.0`; `position` → `0.0`;
-    /// `is_playing` → `false`. Equivalently to constructing a fresh
-    /// [`Player`], you should re-call [`Self::play`] after the
-    /// status reports `is_loaded = true` if you want auto-resume
-    /// behaviour across source swaps.
-    ///
-    /// Passing the same source string again is *not* a no-op — the
-    /// native player still tears down and re-loads. Compare with
-    /// the previous source in user code if you want to skip the
-    /// reload.
-    pub fn set_source(&self, source: impl Into<String>) {
-        let _ = self
-            .inner
-            .invoke("setSource", vec![WhiskerValue::String(source.into())]);
-    }
-
-    /// Set output gain on `[0.0, 1.0]`. Values outside the range
-    /// get clamped on the native side.
-    ///
-    /// Does not affect `PlaybackStatus` — `is_playing` and
-    /// `position` stay where they are. Setting volume to `0.0` is
-    /// the conventional "mute" path; the native player keeps
-    /// running.
-    pub fn set_volume(&self, value: f64) {
-        let _ = self
-            .inner
-            .invoke("setVolume", vec![WhiskerValue::Float(value)]);
-    }
-
-    /// Loop the source: when playback reaches the end, the native
-    /// player rewinds to 0 and resumes. Idempotent — calling with
-    /// the same flag again is a no-op.
-    ///
-    /// Does not affect `PlaybackStatus` until a loop boundary
-    /// actually fires. At the wrap point the `position` resets to
-    /// `0.0` and `is_playing` stays `true` (no momentary
-    /// `false`-tick).
-    pub fn set_loop(&self, looping: bool) {
-        let _ = self
-            .inner
-            .invoke("setLoop", vec![WhiskerValue::Bool(looping)]);
-    }
-
-    /// Reactive playback status (position / duration / loaded /
-    /// playing flags). First call from any clone installs the
-    /// per-player signal and the process-level subscription that
-    /// dispatches `statusChanged` events to the matching handle.
-    ///
-    /// Reads from the returned `ReadSignal<PlaybackStatus>` register
-    /// the calling effect / computed as a dependent, so a `text`
-    /// bound to `status.get().position` re-renders as the native
-    /// player ticks through the file.
-    ///
-    /// Tick cadence: ≈ 200 ms while playing, plus an immediate
-    /// tick on every state transition (`play` / `pause` / `stop`
-    /// / `seekTo` / `setSource` / load-completion / loop-wrap).
-    /// The first tick after `Player::new` lands once the native
-    /// side has resolved the source URL and reports a non-zero
-    /// `duration` — at that point `is_loaded` flips to `true`.
-    /// All clones of the same `Player` see the identical signal.
+    /// The state of playback. It changes on every transition, and about every
+    /// 200 ms while playing.
     pub fn status(&self) -> ReadSignal<PlaybackStatus> {
-        let (read, _write): (ArcReadSignal<_>, _) = self.inner.status.clone().split();
-        read.into()
+        self.status.read_only()
     }
 }
 
-// Atomic so any thread that managed to construct a `Player` can
-// allocate; the dispatch path that consumes the id is main-thread-only.
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// How the app's audio session treats the silent switch and other
+/// apps' audio, passed to [`set_audio_mode`]
+///
+/// This is an app-wide setting, not a per-[`Player`] one: every player
+/// in the process shares one audio session. It mirrors the
+/// `playsInSilentMode` and `interruptionMode` options of Expo's
+/// `setAudioModeAsync`, but the [`Default`] keeps Whisker's existing
+/// behavior (`plays_in_silent_mode: true` with
+/// [`InterruptionMode::DoNotMix`]) where Expo defaults to
+/// `mixWithOthers`.
+///
+/// On iOS the two fields select the session category:
+///
+/// | `plays_in_silent_mode` | `interruption_mode` | category |
+/// |---|---|---|
+/// | `false` | [`MixWithOthers`](InterruptionMode::MixWithOthers) | `.ambient` |
+/// | `false` | [`DoNotMix`](InterruptionMode::DoNotMix) | `.soloAmbient` |
+/// | `false` | [`DuckOthers`](InterruptionMode::DuckOthers) | rejected, see [`AudioModeError`] |
+/// | `true` | [`MixWithOthers`](InterruptionMode::MixWithOthers) | `.playback` + `.mixWithOthers` |
+/// | `true` | [`DuckOthers`](InterruptionMode::DuckOthers) | `.playback` + `.duckOthers` |
+/// | `true` | [`DoNotMix`](InterruptionMode::DoNotMix) | `.playback` |
+///
+/// # Example
+///
+/// ```rust
+/// use whisker_audio::{AudioMode, InterruptionMode};
+///
+/// // Interface sounds: muted by the silent switch, mixed with music
+/// // that another app is playing.
+/// let mode = AudioMode {
+///     plays_in_silent_mode: false,
+///     interruption_mode: InterruptionMode::MixWithOthers,
+/// };
+/// assert!(mode.validate().is_ok());
+/// ```
+///
+/// # Trade-off
+///
+/// A session that follows the silent switch (`plays_in_silent_mode:
+/// false`) also stops when the screen locks, even if the app sets
+/// `enable_background_playback` in its `WhiskerAudio` plugin config.
+/// Keep `plays_in_silent_mode: true` for music, podcasts and other
+/// playback that should continue in the background.
+///
+/// # Platform support
+///
+/// - **iOS:** both fields apply as in the table above.
+/// - **Android:** both fields are ignored for now. Playback is not
+///   suppressed when the ringer mode is silent or vibrate, and no
+///   audio focus is requested, so players always mix with other apps.
+/// - **Web:** both fields are ignored; browsers expose neither a silent
+///   switch nor audio-focus control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioMode {
+    /// `true` keeps players audible while the iOS Ring/Silent switch
+    /// is set to silent. `false` lets the switch mute them.
+    pub plays_in_silent_mode: bool,
+    /// How playback interacts with audio from other apps.
+    pub interruption_mode: InterruptionMode,
+}
 
-#[derive(Default)]
-struct AudioRuntimeState {
-    entries: HashMap<u64, ArcRwSignal<PlaybackStatus>>,
-    subscription: Option<ModuleSubscription>,
+impl Default for AudioMode {
+    fn default() -> Self {
+        Self {
+            plays_in_silent_mode: true,
+            interruption_mode: InterruptionMode::DoNotMix,
+        }
+    }
+}
+
+impl AudioMode {
+    /// Check that the platform can honor this combination
+    ///
+    /// [`set_audio_mode`] runs the same check before it reaches the
+    /// host, so calling this directly is only needed to validate a
+    /// mode ahead of time, for example when it comes from user
+    /// settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioModeError::DuckOthersInSilentMode`] when
+    /// `plays_in_silent_mode` is `false` and `interruption_mode` is
+    /// [`InterruptionMode::DuckOthers`]. iOS has no session category
+    /// that follows the silent switch and lowers other apps' volume.
+    pub fn validate(&self) -> Result<(), AudioModeError> {
+        if !self.plays_in_silent_mode && self.interruption_mode == InterruptionMode::DuckOthers {
+            return Err(AudioModeError::DuckOthersInSilentMode);
+        }
+        Ok(())
+    }
+}
+
+/// How the app's playback interacts with audio from other apps
+///
+/// Part of [`AudioMode`]. Mirrors Expo's `interruptionMode`; Expo's
+/// Android-only `doNotMixPersistent` has no counterpart yet. The
+/// enum is `#[non_exhaustive]` so variants can be added without a
+/// breaking change. Ignored on Android and Web for now, see
+/// [`AudioMode`]'s platform notes.
+#[whisker::data]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InterruptionMode {
+    /// Play alongside other apps' audio at full volume.
+    MixWithOthers,
+    /// Pause or silence other apps' audio while playing. The default,
+    /// matching Whisker's behavior before [`set_audio_mode`] existed.
+    #[default]
+    DoNotMix,
+    /// Lower other apps' volume while playing. Requires
+    /// `plays_in_silent_mode: true`.
+    DuckOthers,
+}
+
+/// Why [`set_audio_mode`] or [`AudioMode::validate`] refused a mode
+///
+/// `#[non_exhaustive]` so new platform restrictions can be reported
+/// without a breaking change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AudioModeError {
+    /// [`InterruptionMode::DuckOthers`] was combined with
+    /// `plays_in_silent_mode: false`. iOS cannot duck other audio
+    /// from a session that follows the silent switch.
+    DuckOthersInSilentMode,
+}
+
+impl std::fmt::Display for AudioModeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuckOthersInSilentMode => {
+                f.write_str("InterruptionMode::DuckOthers requires plays_in_silent_mode: true")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AudioModeError {}
+
+/// Set how every [`Player`] in the app treats the silent switch and
+/// other apps' audio
+///
+/// The mode is validated first; an impossible combination returns an
+/// error and leaves the current mode unchanged. A valid mode takes
+/// effect the next time a player is created. Players that already
+/// exist keep the session they started with until then. Without a
+/// call, the [`AudioMode::default`] applies, which matches Whisker's
+/// behavior before this setting existed. See [`AudioMode`] for the
+/// iOS mapping and the settings Android and Web ignore.
+///
+/// # Example
+///
+/// ```ignore
+/// use whisker_audio::{AudioMode, InterruptionMode, Player, set_audio_mode};
+///
+/// set_audio_mode(AudioMode {
+///     plays_in_silent_mode: false,
+///     interruption_mode: InterruptionMode::MixWithOthers,
+/// })
+/// .expect("ambient interface sounds are a valid mode");
+/// let tap = Player::new("https://example.com/tap.wav")?;
+/// tap.play();
+/// ```
+///
+/// # Errors
+///
+/// Returns the [`AudioModeError`] from [`AudioMode::validate`].
+///
+/// # Panics
+///
+/// Panics outside the UI thread.
+pub fn set_audio_mode(mode: AudioMode) -> Result<(), AudioModeError> {
+    mode.validate()?;
+    if let Some(session) = SESSION.with(|session| *session) {
+        session.set_mode(mode.plays_in_silent_mode, mode.interruption_mode);
+    }
+    Ok(())
+}
+
+#[whisker::module]
+struct AudioSession {}
+
+#[whisker::methods(AudioSession)]
+trait AudioSessionSpec {
+    fn new() -> Result<Self, ModuleError>;
+    fn set_mode(&self, plays_in_silent_mode: bool, interruption_mode: InterruptionMode);
 }
 
 whisker::runtime_local! {
-    static AUDIO: Rc<RefCell<AudioRuntimeState>> = {
-        let runtime = Rc::new(RefCell::new(AudioRuntimeState::default()));
-        install_status_listener(&runtime);
-        runtime
+    static SESSION: Option<AudioSession> = match AudioSession::new() {
+        Ok(session) => Some(session),
+        Err(ModuleError::Unavailable) => None,
+        Err(error) => panic!("the audio session could not be created: {error}"),
     };
-}
-
-/// One-shot install of the `statusChanged` subscription. Stale
-/// events for ids that were already released drop silently.
-fn install_status_listener(runtime: &Rc<RefCell<AudioRuntimeState>>) {
-    if runtime.borrow().subscription.is_some() {
-        return;
-    }
-    let weak_runtime = Rc::downgrade(runtime);
-    let sub = module!("WhiskerAudio").on_event("statusChanged", move |payload| {
-        let Some(runtime) = weak_runtime.upgrade() else {
-            return;
-        };
-        let WhiskerValue::Map(fields) = payload else {
-            return;
-        };
-        let id = match fields.get("playerId") {
-            Some(WhiskerValue::Int(v)) => *v as u64,
-            Some(WhiskerValue::Float(v)) => *v as u64,
-            _ => return,
-        };
-        let status = PlaybackStatus {
-            position: read_f64(&fields, "position"),
-            duration: read_f64(&fields, "duration"),
-            is_loaded: read_bool(&fields, "isLoaded"),
-            is_playing: read_bool(&fields, "isPlaying"),
-        };
-        let runtime = runtime.borrow();
-        if let Some(rw) = runtime.entries.get(&id) {
-            rw.set(status);
-        }
-    });
-    runtime.borrow_mut().subscription = Some(sub);
-}
-
-fn read_f64(fields: &BTreeMap<String, WhiskerValue>, key: &str) -> f64 {
-    match fields.get(key) {
-        Some(WhiskerValue::Float(v)) => *v,
-        Some(WhiskerValue::Int(v)) => *v as f64,
-        _ => 0.0,
-    }
-}
-
-fn read_bool(fields: &BTreeMap<String, WhiskerValue>, key: &str) -> bool {
-    matches!(fields.get(key), Some(WhiskerValue::Bool(true)))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use whisker::test::{set_host, settled};
+    use whisker::{Handlers, ModuleContext, Owner};
+
     use super::*;
-    use whisker::Owner;
-    use whisker::runtime::module::{ModuleHost, with_module_host};
-    use whisker::runtime::{RuntimeContext, RuntimeWakeHandle};
+
+    struct Speaker {
+        handlers: Handlers<Player>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl Speaker {
+        fn log(&self, call: impl Into<String>) {
+            self.calls.borrow_mut().push(call.into());
+        }
+    }
+
+    impl PlayerSpec for Speaker {
+        fn new(context: ModuleContext<Player>, source: &str) -> Result<Self, ModuleError> {
+            Ok(Self {
+                handlers: context.handlers,
+                calls: RefCell::new(vec![format!("new {source}")]),
+            })
+        }
+
+        fn play(&self) {
+            self.log("play");
+            self.handlers.on_status(PlaybackStatus {
+                position: 12.0,
+                is_playing: true,
+                ..PlaybackStatus::default()
+            });
+        }
+
+        fn pause(&self) {
+            self.log("pause");
+        }
+
+        fn stop(&self) {
+            self.log("stop");
+        }
+
+        fn seek_to(&self, position_seconds: f64) {
+            self.log(format!("seek {position_seconds}"));
+        }
+
+        fn set_source(&self, source: &str) {
+            self.log(format!("source {source}"));
+        }
+
+        fn set_volume(&self, value: f64) {
+            self.log(format!("volume {value}"));
+        }
+
+        fn set_loop(&self, looping: bool) {
+            self.log(format!("loop {looping}"));
+        }
+    }
+
+    #[whisker::test]
+    async fn the_status_follows_the_player_until_its_component_is_gone() {
+        let speakers = set_host::<Player, Speaker>();
+        let screen = Owner::new(None);
+        let player = screen.with(|| Player::new("a.mp3")).unwrap();
+        let status = player.status();
+        assert_eq!(status.get(), PlaybackStatus::default());
+        player.play();
+        settled().await;
+        assert!(status.get().is_playing);
+        assert_eq!(status.get().position, 12.0);
+        player.seek_to(1.5);
+        assert_eq!(
+            *speakers.alive()[0].calls.borrow(),
+            ["new a.mp3", "play", "seek 1.5"]
+        );
+        screen.dispose();
+        settled().await;
+        assert!(speakers.alive().is_empty());
+        // A closure can outlive the screen.
+        player.play();
+    }
+
+    #[whisker::test]
+    async fn a_shared_player_goes_on_after_its_component_is_gone() {
+        let speakers = set_host::<Player, Speaker>();
+        let screen = Owner::new(None);
+        let shared = screen.with(|| Player::new("a.mp3")).unwrap().shared();
+        screen.dispose();
+        settled().await;
+        let player = shared.get();
+        player.play();
+        settled().await;
+        assert_eq!(player.status().get().position, 12.0);
+        assert_eq!(speakers.alive().len(), 1);
+    }
+
+    #[whisker::test]
+    async fn without_an_implementation_a_player_is_unavailable() {
+        assert_eq!(Player::new("a.mp3").err(), Some(ModuleError::Unavailable));
+        assert_eq!(set_audio_mode(AudioMode::default()), Ok(()));
+    }
+
+    struct Session(RefCell<Vec<(bool, InterruptionMode)>>);
+
+    impl AudioSessionSpec for Session {
+        fn new(_: ModuleContext<AudioSession>) -> Result<Self, ModuleError> {
+            Ok(Self(RefCell::default()))
+        }
+
+        fn set_mode(&self, plays_in_silent_mode: bool, interruption_mode: InterruptionMode) {
+            self.0
+                .borrow_mut()
+                .push((plays_in_silent_mode, interruption_mode));
+        }
+    }
 
     #[test]
-    fn status_subscription_outlives_the_first_component_and_ends_with_its_runtime() {
-        let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let observations = Rc::new(RefCell::new(Vec::new()));
-        let log = observations.clone();
-        let host = ModuleHost::new(
-            |_, _, _, _, _| false,
-            move |_, _, active| log.borrow_mut().push(active),
+    fn default_audio_mode_keeps_playback_without_mixing() {
+        assert_eq!(
+            AudioMode::default(),
+            AudioMode {
+                plays_in_silent_mode: true,
+                interruption_mode: InterruptionMode::DoNotMix,
+            }
         );
-        let player = runtime.enter(|| {
-            with_module_host(&host, || {
-                let owner = Owner::new(None);
-                let player = owner.with(|| Player::new("test.mp3"));
-                owner.dispose();
-                host.dispatch_event(
-                    module!("WhiskerAudio").name(),
-                    "statusChanged",
-                    WhiskerValue::Map(BTreeMap::from([
-                        ("playerId".into(), WhiskerValue::Int(player.inner.id as i64)),
-                        ("position".into(), WhiskerValue::Float(12.0)),
-                    ])),
-                );
-                assert_eq!(player.inner.status.get().position, 12.0);
-                assert_eq!(*observations.borrow(), vec![true]);
-                player
-            })
-        });
-        runtime.shutdown();
-        assert_eq!(*observations.borrow(), vec![true, false]);
-        drop(player);
+    }
+
+    #[whisker::test]
+    async fn set_audio_mode_sends_both_settings() {
+        let sessions = set_host::<AudioSession, Session>();
+        let modes = [
+            (false, InterruptionMode::MixWithOthers),
+            (false, InterruptionMode::DoNotMix),
+            (true, InterruptionMode::MixWithOthers),
+            (true, InterruptionMode::DoNotMix),
+            (true, InterruptionMode::DuckOthers),
+        ];
+        for (plays_in_silent_mode, interruption_mode) in modes {
+            let mode = AudioMode {
+                plays_in_silent_mode,
+                interruption_mode,
+            };
+            assert_eq!(set_audio_mode(mode), Ok(()));
+        }
+        assert_eq!(*sessions.alive()[0].0.borrow(), modes);
+    }
+
+    #[whisker::test]
+    async fn set_audio_mode_rejects_ducking_in_silent_mode_before_the_host() {
+        let sessions = set_host::<AudioSession, Session>();
+        let mode = AudioMode {
+            plays_in_silent_mode: false,
+            interruption_mode: InterruptionMode::DuckOthers,
+        };
+        assert_eq!(mode.validate(), Err(AudioModeError::DuckOthersInSilentMode));
+        assert_eq!(
+            set_audio_mode(mode),
+            Err(AudioModeError::DuckOthersInSilentMode)
+        );
+        assert!(sessions.alive().is_empty());
+        assert_eq!(
+            AudioModeError::DuckOthersInSilentMode.to_string(),
+            "InterruptionMode::DuckOthers requires plays_in_silent_mode: true"
+        );
     }
 }

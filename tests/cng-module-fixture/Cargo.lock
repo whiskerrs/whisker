@@ -15,17 +15,5 @@ name = "cng-test-service"
 version = "0.0.0"
 
 [[package]]
-name = "cng-test-service-web"
-version = "0.0.0"
-
-[[package]]
 name = "cng-test-widget"
-version = "0.0.0"
-
-[[package]]
-name = "cng-test-widget-linux"
-version = "0.0.0"
-
-[[package]]
-name = "cng-test-widget-web"
 version = "0.0.0"

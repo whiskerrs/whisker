@@ -1,10 +1,10 @@
 //! [`Signal<T>`] — the unified prop-value type used by built-in tags,
-//! `#[component]`, and `#[whisker::module_element]` builders.
+//! `#[component]`, and `#[whisker::view]` builders.
 //!
 //! ## Why this type exists
 //!
 //! Whisker's three "component" surfaces — built-in tags (`view`,
-//! `text`, …), user `#[component]`s, and `#[whisker::module_element]`
+//! `text`, …), user `#[component]`s, and `#[whisker::view]`
 //! — share a single calling convention for props:
 //!
 //! ```ignore
@@ -77,7 +77,7 @@ use super::stored::StoredValue;
 /// Prop value: either a static `T` or a reactive [`ReadSignal<T>`].
 ///
 /// Built-in tag builders / `#[component]` generated builders /
-/// `#[whisker::module_element]` generated builders all accept
+/// `#[whisker::view]` generated builders all accept
 /// `impl Into<Signal<T>>`. The variant determines whether the
 /// builder sets the attribute once ([`Stored`]) or wraps the read
 /// in an `effect` ([`Dynamic`]).
@@ -88,12 +88,10 @@ use super::stored::StoredValue;
 /// `Copy` (and `Clone`) regardless of whether `T: Clone` — the
 /// `Stored` arm holds an owner-bound [`StoredValue<T>`] (itself a
 /// `Copy` arena handle) rather than an inline `T`, and the `Dynamic`
-/// arm is a `Copy` [`ReadSignal`] handle (internally a [`NodeId`]).
+/// arm is a `Copy` [`ReadSignal`] handle.
 /// This is what lets `#[component]` bodies (`FnMut`) move a
 /// `Signal<T>` prop into several nested `move` closures without
 /// `.clone()`.
-///
-/// [`NodeId`]: super::NodeId
 //
 // `Clone`/`Copy` are hand-written: `#[derive]` would add a spurious
 // `T: Copy` bound, but both arms are arena handles and so `Copy` for
@@ -147,7 +145,7 @@ impl<T: 'static + Clone> Signal<T> {
     ///   stack. Outside any tracking scope this is just a value
     ///   read.
     ///
-    /// User-facing `#[component]` / `#[whisker::module_element]`
+    /// User-facing `#[component]` / `#[whisker::view]`
     /// bodies use this to read a `Signal<T>` prop:
     ///
     /// ```ignore
@@ -186,10 +184,6 @@ impl<T: 'static> From<T> for Signal<T> {
     }
 }
 
-// A prop the caller omits falls back to `unwrap_or_default()` in
-// `#[whisker::module_element]`'s builder, which needs to produce a
-// reasonable "attribute not set" value (`""` for `Signal<String>`,
-// `false` for `Signal<bool>`).
 impl<T: 'static + Default> Default for Signal<T> {
     fn default() -> Self {
         Signal::Stored(StoredValue::new(T::default()))

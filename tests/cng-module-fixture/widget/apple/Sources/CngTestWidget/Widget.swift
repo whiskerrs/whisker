@@ -1,0 +1,1 @@
+final class Widget: WidgetSpec {}

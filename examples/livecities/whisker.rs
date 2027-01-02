@@ -5,7 +5,7 @@ fn main() {
             .version("0.1.0")
             .build_number(1)
             .background("#F7F1E3");
-        app.project_plugin::<whisker_asset::WhiskerAsset>(|assets| {
+        app.plugin::<whisker_asset::WhiskerAsset>(|assets| {
             assets.dir("assets/faces");
         });
         app.web(|web| {
@@ -13,9 +13,7 @@ fn main() {
         });
         app.android(|android| {
             android
-                .package("rs.whisker.livecities")
                 .application_id("rs.whisker.livecities")
-                .launcher_activity(".MainActivity")
                 .min_sdk(24)
                 .target_sdk(36);
         });

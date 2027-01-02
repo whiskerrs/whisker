@@ -23,4 +23,3 @@ whisker-cng = { path = "../../../crates/whisker-cng", version = "0.19.0", defaul
 whisker = { workspace = true }
 whisker-map = { path = ".." }
 whisker-safe-area = { path = "../../whisker-safe-area" }
-serde_json = "1"

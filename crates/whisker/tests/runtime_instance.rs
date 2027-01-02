@@ -139,7 +139,7 @@ fn ready_raster(resource: ResourceId, generation: u64) -> ResourceEvent {
 
 fn render_ready_background(surface_id: u64, style: Css) -> BackgroundLayer {
     let surface = surface(surface_id);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || render! { View(style: style) })
         .unwrap();
@@ -181,7 +181,7 @@ fn render_ready_background(surface_id: u64, style: Css) -> BackgroundLayer {
 
 fn render_gradient(surface_id: u64, gradient: Gradient) -> PaintImage {
     let surface = surface(surface_id);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || {
             render! {
@@ -272,7 +272,7 @@ fn host_drives_mount_frame_pause_resume_and_unmount() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let wake_count = Arc::clone(&wakes);
     let surface = surface(31);
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface.clone(),
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -325,7 +325,7 @@ fn host_drives_mount_frame_pause_resume_and_unmount() {
 #[test]
 fn runtime_drive_requests_frames_until_an_opacity_transition_finishes() {
     let surface = surface(52);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let transition = || {
         Transition::new(TransitionPropertyKind::name("opacity"))
             .duration(100.ms())
@@ -415,7 +415,7 @@ fn current_resource_completion_wakes_running_but_not_paused_runtime() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let wake_count = Arc::clone(&wakes);
     let surface = surface(39);
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface.clone(),
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -468,7 +468,7 @@ fn current_resource_completion_wakes_running_but_not_paused_runtime() {
 #[test]
 fn background_url_loads_out_of_frame_and_is_emitted_only_after_ready() {
     let surface = surface(40);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(|| {
             render! {
@@ -639,7 +639,7 @@ fn background_shorthand_preserves_geometry_for_each_url_layer() {
             ),
     );
     let surface = surface(46);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || render! { View(style: style) })
         .unwrap();
@@ -961,7 +961,7 @@ fn background_url_is_shared_and_released_only_after_the_last_clear_is_accepted()
     let surface = surface(41);
     let desired_visibility = Rc::new(Cell::new((true, true)));
     let mounted_visibility = Rc::clone(&desired_visibility);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || {
             let first = RwSignal::new(true);
@@ -1111,7 +1111,7 @@ fn background_url_reacquired_before_clear_ack_keeps_the_current_generation() {
     let surface = surface(42);
     let desired_visibility = Rc::new(Cell::new(true));
     let mounted_visibility = Rc::clone(&desired_visibility);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || {
             let visible = RwSignal::new(true);
@@ -1205,7 +1205,7 @@ fn stale_ready_for_a_released_background_does_not_affect_its_replacement() {
     let surface = surface(43);
     let desired_visibility = Rc::new(Cell::new(true));
     let mounted_visibility = Rc::clone(&desired_visibility);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(move || {
             let visible = RwSignal::new(true);
@@ -1362,7 +1362,7 @@ fn stale_ready_for_a_released_background_does_not_affect_its_replacement() {
 #[test]
 fn host_viewport_updates_re_resolve_styles_layout_and_measurement() {
     let surface = surface(36);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(|| {
             render! {
@@ -1518,7 +1518,7 @@ fn host_viewport_updates_re_resolve_styles_layout_and_measurement() {
 #[test]
 fn render_root_flex_grow_fills_host_viewport_without_a_protocol_node() {
     let surface = surface(37);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(|| render! { View(style: css!(flex_grow: 1.0)) })
         .unwrap();
@@ -1561,7 +1561,7 @@ fn render_root_flex_grow_fills_host_viewport_without_a_protocol_node() {
 #[test]
 fn pointer_hit_test_routes_capture_target_and_bubble_in_rust() {
     let surface = surface(32);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let log = Rc::new(RefCell::new(Vec::new()));
     let root_capture = Rc::clone(&log);
     let root_bubble = Rc::clone(&log);
@@ -1626,7 +1626,7 @@ fn pointer_hit_test_routes_capture_target_and_bubble_in_rust() {
 #[test]
 fn raw_touch_stream_synthesizes_tap_but_drag_does_not() {
     let surface = surface(36);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let taps = Rc::new(Cell::new(0));
     let tap_count = Rc::clone(&taps);
 
@@ -1695,7 +1695,7 @@ fn raw_touch_stream_synthesizes_tap_but_drag_does_not() {
 #[test]
 fn touch_stream_stays_routed_to_its_pointer_down_target() {
     let surface = surface(38);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let log = Rc::new(RefCell::new(Vec::new()));
     let first_start = Rc::clone(&log);
     let first_move = Rc::clone(&log);
@@ -1802,7 +1802,7 @@ struct TouchSurface {
 impl TouchSurface {
     fn mount(id: u64) -> Self {
         let surface = surface(id);
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let log = Rc::new(RefCell::new(Vec::new()));
         let record = {
             let log = Rc::clone(&log);
@@ -1959,7 +1959,7 @@ fn tap_reports_the_lifted_finger_as_its_touch() {
 
 #[test]
 fn touches_forgets_fingers_whose_end_was_lost_to_a_pause() {
-    let mut surface = TouchSurface::mount(94);
+    let surface = TouchSurface::mount(94);
 
     surface.touch(2.0, InputEventKind::PointerDown, 4, 20.0);
     surface.runtime.pause().unwrap();
@@ -1976,7 +1976,7 @@ fn touches_forgets_fingers_whose_end_was_lost_to_a_pause() {
 #[test]
 fn raw_mouse_stream_synthesizes_cross_host_tap_and_mouse_click() {
     let surface = surface(37);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let taps = Rc::new(Cell::new(0));
     let clicks = Rc::new(Cell::new(0));
     let tap_count = Rc::clone(&taps);
@@ -2042,7 +2042,7 @@ fn background_completion_parks_while_paused_and_resumes_on_host_drive() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let wake_count = Arc::clone(&wakes);
     let surface = surface(33);
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface.clone(),
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -2056,14 +2056,15 @@ fn background_completion_parks_while_paused_and_resumes_on_host_drive() {
 
     runtime
         .mount(move || {
-            whisker::spawn_local(async move {
-                let value = whisker::run_blocking(move || {
+            whisker::task::spawn_local(async move {
+                let value = whisker::task::spawn_blocking(move || {
                     started_tx.send(()).unwrap();
                     finish_rx.recv().unwrap();
                     completed_tx.send(()).unwrap();
                     42
                 })
-                .await;
+                .await
+                .unwrap();
                 task_result.set(value);
             });
             render! { View(style: css!(width: px(100), height: px(100))) }
@@ -2196,7 +2197,7 @@ fn deferred_measurement_event_wakes_and_completes_the_next_frame() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let wake_count = Arc::clone(&wakes);
     let surface = surface(35);
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface.clone(),
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -2279,7 +2280,7 @@ mod longpress {
             let tapped = taps.clone();
             let wakes = Arc::new(AtomicUsize::new(0));
             let wake_count = wakes.clone();
-            let mut runtime = RuntimeInstance::new(
+            let runtime = RuntimeInstance::new(
                 surface.clone(),
                 RuntimeWakeHandle::new(move || {
                     wake_count.fetch_add(1, Ordering::Relaxed);
@@ -2481,7 +2482,7 @@ fn mount_panics() -> Element {
 #[test]
 fn on_mount_panic_reaches_its_boundary_on_the_next_frame() {
     let surface = surface(41);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime
         .mount(|| {
             render! {
@@ -2518,7 +2519,7 @@ fn on_mount_panic_reaches_its_boundary_on_the_next_frame() {
 #[test]
 fn frame_timing_counts_host_measurement_only_while_enabled() {
     let surface = surface(91);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     runtime.mount(|| render! { Text(value: "timed") }).unwrap();
     let mut measurements = ReadyTextMeasurement::default();
     let mut sink = RecordingRenderer::new(surface.surface());
@@ -2550,7 +2551,7 @@ fn frame_timing_counts_host_measurement_only_while_enabled() {
 #[test]
 fn viewport_signal_follows_host_resizes() {
     let surface = surface(32);
-    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&seen);
     runtime
@@ -2825,4 +2826,176 @@ fn a_wheel_during_a_press_leaves_the_tap_alone() {
         .unwrap();
 
     assert_eq!(TAPS.with(Cell::get), 1);
+}
+
+#[test]
+fn posted_work_wakes_the_host_once_until_it_has_run() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let runtime = RuntimeInstance::new(
+        surface(77),
+        RuntimeWakeHandle::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let dispatcher = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&dispatcher);
+    runtime
+        .mount(move || {
+            *slot.borrow_mut() = whisker::runtime::runtime_dispatcher();
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    let dispatcher = dispatcher.borrow().clone().unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let post = |dispatcher: &whisker::runtime::RuntimeDispatcher| {
+        let ran = Arc::clone(&ran);
+        dispatcher.post(move || {
+            ran.fetch_add(1, Ordering::SeqCst);
+        });
+    };
+
+    let before = wakes.load(Ordering::SeqCst);
+    post(&dispatcher);
+    post(&dispatcher);
+    assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
+    runtime.drive_background().unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+
+    let before = wakes.load(Ordering::SeqCst);
+    let again = dispatcher.clone();
+    dispatcher.post(move || {
+        again.post(|| {});
+    });
+    runtime.drive_background().unwrap();
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        before + 2,
+        "work posted while running"
+    );
+    runtime.drive_background().unwrap();
+
+    runtime.pause().unwrap();
+    post(&dispatcher);
+    runtime.resume().unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 3);
+    let before = wakes.load(Ordering::SeqCst);
+    post(&dispatcher);
+    assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
+}
+
+#[whisker::view]
+struct Clip {}
+
+#[whisker::methods(Clip)]
+trait ClipSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    fn play(&self);
+}
+
+#[derive(Default)]
+struct FakeClip(RefCell<Vec<String>>);
+
+impl ClipSpec for FakeClip {
+    fn new(_: whisker::ViewContext<Clip>) -> Self {
+        Self::default()
+    }
+
+    fn set_src(&self, src: &str) {
+        self.0.borrow_mut().push(src.into());
+    }
+
+    fn play(&self) {
+        self.0.borrow_mut().push("play".into());
+    }
+}
+
+/// Refuses the second frame without applying it.
+#[derive(Default)]
+struct ForgetfulViews {
+    frames: usize,
+    views: whisker_runtime::module_object::RustViews,
+}
+
+impl FrameSink for ForgetfulViews {
+    type Error = Infallible;
+
+    fn capabilities(&self) -> RenderCapabilities {
+        RenderCapabilities::all_frame_native()
+    }
+
+    fn present(&mut self, packet: &FramePacket) -> Result<ApplyResult, Self::Error> {
+        self.frames += 1;
+        if self.frames == 2 {
+            return Ok(ApplyResult::NeedSnapshot {
+                receiver_revision: packet.header.base_revision,
+            });
+        }
+        let is_snapshot = packet.header.mode == FrameMode::Snapshot;
+        self.views.apply(&packet.operations, is_snapshot, |_, _| {});
+        Ok(ApplyResult::Accepted {
+            revision: packet.header.target_revision,
+        })
+    }
+}
+
+#[test]
+fn a_snapshot_creates_views_again_and_keeps_the_operations_of_the_refused_frame() {
+    let surface = surface(97);
+    let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+    let (fakes, clip) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(None)));
+    let (set_fakes, set_clip) = (fakes.clone(), clip.clone());
+    runtime
+        .mount(move || {
+            *set_fakes.borrow_mut() = Some(whisker::test::set_host::<Clip, FakeClip>());
+            let clip = ElementRef::<Clip>::new();
+            set_clip.set(Some(clip));
+            let src = signal(String::from("a"));
+            render! {
+                View(
+                    style: css!(width: px(100), height: px(100)),
+                    on_tap: move |_| {
+                        src.set("b".into());
+                        clip.play();
+                    },
+                ) {
+                    Clip(element_ref: clip, src: src)
+                }
+            }
+        })
+        .unwrap();
+    let mut views = ForgetfulViews::default();
+    let mut drive = |runtime: &mut RuntimeInstance, time: f64| {
+        runtime
+            .drive_frame(
+                time,
+                StyleEnvironment::new(200.0, 100.0, 1.0, 14.0),
+                1,
+                1,
+                &mut NoMeasurement,
+                &mut views,
+                LayoutOptions::default(),
+            )
+            .unwrap()
+            .frame
+            .presentation
+    };
+    let calls = || {
+        let alive = fakes.borrow().as_ref().unwrap().alive();
+        assert_eq!(alive.len(), 1);
+        alive[0].0.take()
+    };
+    drive(&mut runtime, 1.0);
+    assert_eq!(calls(), ["a"]);
+
+    dispatch_control_tap(&runtime, &surface, 1.5);
+    assert!(matches!(
+        drive(&mut runtime, 2.0),
+        Some(ApplyResult::NeedSnapshot { .. })
+    ));
+    assert!(calls().is_empty());
+    drive(&mut runtime, 3.0);
+    assert_eq!(calls(), ["b", "play"]);
 }

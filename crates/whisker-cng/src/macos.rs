@@ -9,13 +9,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
 use whisker_plugin::FileEntry;
-use whisker_plugin::project::{MacosProjectIr, ProjectIr};
+use whisker_plugin::project::{AppleProject, Project};
 
-use crate::modules::ResolvedModule;
 use crate::render::render;
 
 pub mod application;
-pub(crate) mod icon;
 
 const APP_DELEGATE_SWIFT: &str = include_str!("templates/macos/Sources/AppDelegate.swift");
 
@@ -41,16 +39,8 @@ pub struct MacosInputs {
     pub user_crate_path: PathBuf,
     /// Cargo workspace root the run-script phase builds from.
     pub workspace_root: PathBuf,
-    /// Modules whose macOS SwiftPM packages join the aggregator.
-    pub modules: Vec<ResolvedModule>,
-    /// Local Swift package root for the Host SDK, named `whisker`. `None`
-    /// resolves the released package unless `workspace_root` is a Whisker
-    /// source checkout.
-    pub host_sdk: Option<PathBuf>,
     /// `MACOSX_DEPLOYMENT_TARGET` of the application target.
     pub minimum_system_version: String,
-    /// Source PNG configured through the shared AppIcon plugin.
-    pub app_icon_png: Option<Vec<u8>>,
     /// Bumped whenever the generated project shape changes.
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
@@ -60,30 +50,14 @@ pub struct MacosInputs {
 /// Final declarations and filesystem context for one macOS Xcode project.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MacosProjectInputs {
-    pub project: MacosProjectIr,
+    pub project: AppleProject,
+    /// Where links to packages lead.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub project_name: String,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
-}
-
-/// Generates or reuses the complete `gen/macos` project.
-pub fn sync(out_dir: &Path, inputs: &MacosInputs) -> Result<bool> {
-    let result = crate::ProjectEngine::with_macos_application(inputs.clone())
-        .compose(&Config::default(), &ProjectIr::Macos(Default::default()))?;
-    let ProjectIr::Macos(project) = result.project else {
-        unreachable!()
-    };
-    sync_project(
-        out_dir,
-        &MacosProjectInputs {
-            project,
-            project_name: inputs.app_name.clone(),
-            app_crate_dir: Some(inputs.user_crate_path.clone()),
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
 }
 
 /// Render all native metadata and stage declared source/resource files.
@@ -91,7 +65,7 @@ pub fn render_project(
     inputs: &MacosProjectInputs,
 ) -> Result<BTreeMap<whisker_plugin::project::ProjectPath, FileEntry>> {
     crate::ios::render_apple(
-        &ProjectIr::Macos(inputs.project.clone()),
+        &Project::Macos(Box::new(inputs.project.clone())),
         &inputs.project_name,
         inputs.app_crate_dir.as_deref(),
     )
@@ -99,7 +73,13 @@ pub fn render_project(
 
 /// Preflight every output and copied input before replacing the managed tree.
 pub fn sync_project(out: &Path, inputs: &MacosProjectInputs) -> Result<bool> {
-    crate::ios::sync_files(out, inputs, render_project(inputs)?, &inputs.project_name)
+    crate::ios::sync_files(
+        out,
+        inputs,
+        render_project(inputs)?,
+        &crate::ios::links(&inputs.project.files, &inputs.packages)?,
+        &inputs.project_name,
+    )
 }
 
 /// Resolves macOS fields from the declarative application config.
@@ -109,15 +89,14 @@ pub fn inputs_from(
     user_crate_path: PathBuf,
     workspace_root: PathBuf,
 ) -> Result<MacosInputs> {
-    let crate::plugins::application::MacosApplication {
+    let crate::application::MacosApplication {
         app_name,
         bundle_id,
         version,
         build_number,
         minimum_system_version,
-    } = crate::plugins::application::macos(app_config)?;
+    } = crate::application::macos(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
-    let app_icon_png = icon::source(app_config, &user_crate_path)?;
     Ok(MacosInputs {
         app_name,
         background: background.hex().to_string(),
@@ -127,11 +106,8 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         workspace_root,
-        modules: Vec::new(),
-        host_sdk: None,
         minimum_system_version,
-        app_icon_png,
-        template_version: 15,
+        template_version: 18,
         cargo_selection: crate::CargoSelection::default(),
     })
 }

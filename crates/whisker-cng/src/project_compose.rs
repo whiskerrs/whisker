@@ -1,94 +1,51 @@
-//! Declarative project composition, independent of the legacy renderer pipeline.
+//! Runs plugins on a platform project.
 //!
-//! The caller supplies a platform composition input, which may be empty.
-//! An initializer can declare the application through the same plugin contract.
-//! ProjectEngine runs typed or versioned subprocess plugins, owns
-//! merging/replacement, and validates the final graph. It never writes projects
-//! itself. Android, iOS, macOS, Windows, Linux, and Web generation register their application plugins and consume the result.
+//! The caller supplies the standard project of the platform. The engine runs typed
+//! or subprocess plugins on it one after another and checks the result. It never
+//! writes files.
 
+use crate::{Overwrite, overwrites::Writers, plugin_order::Step};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use whisker_config::Config;
-use whisker_plugin::project::protocol::{self, Descriptor, Request, Response};
-use whisker_plugin::project::{ProjectContext, ProjectIr, ProjectPlugin, ProjectUpdate};
+use whisker_plugin::protocol::{self, Descriptor, Request, Response};
+use whisker_plugin::{Plugin, project::Project};
 
-/// Engine-owned account of each plugin operation, in execution order.
-/// This is not a field-level ownership journal or a renderer fingerprint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ProjectStep {
-    /// Plugin returned no contribution.
-    Keep {
-        /// Stable plugin identity.
-        plugin: String,
-    },
-    /// Declarations were merged with conflict checks.
-    Merge {
-        /// Stable plugin identity.
-        plugin: String,
-    },
-    /// Plugin deliberately replaced the project.
-    Replace {
-        /// Stable plugin identity.
-        plugin: String,
-        /// Explanation supplied by the plugin.
-        reason: String,
-    },
-}
-
-/// A structurally valid project and the operations used to produce it.
+/// A structurally valid project that every plugin has edited.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectComposition {
     /// Final declarations. Native schema/build validation belongs to a backend.
-    pub project: ProjectIr,
-    /// Engine-owned trace; subprocess responses cannot rewrite earlier steps.
-    pub steps: Vec<ProjectStep>,
+    pub project: Project,
+    /// Values of one plugin that a later plugin changed or removed.
+    pub overwrites: Vec<Overwrite>,
 }
 
-/// Registry for the declarative project plugin contract.
+/// The plugins of one app.
 ///
-/// All subprocesses are preflighted before any plugin contribution executes.
-/// Ordering is shared with the legacy engine: duplicate names, missing ordering
-/// references, and cycles are errors. Registered plugins run with default config
-/// if absent; empty configuration is not an implicit enable/disable flag.
-#[derive(Default)]
+/// All subprocesses are preflighted before any plugin edits the project. Duplicate
+/// names, missing ordering references, and cycles are errors. A plugin without
+/// options in the configuration runs with its defaults.
+///
+/// [`AppIcon`](crate::AppIcon) is a plugin of every engine.
 pub struct ProjectEngine {
     plugins: Vec<Box<dyn Runner>>,
-    app_crate_dir: Option<PathBuf>,
-    initializer: bool,
+    app_dir: PathBuf,
 }
 
 impl ProjectEngine {
-    /// Create an empty registry, without any implicit application declarations.
-    pub fn new() -> Self {
-        Self::default()
+    /// An engine for the app crate in `app_dir`.
+    pub fn new(app_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            plugins: vec![Box::new(Typed(crate::AppIcon))],
+            app_dir: app_dir.into(),
+        }
     }
 
-    /// Create a registry whose first plugin must precede every other plugin.
-    ///
-    /// The initializer uses the normal configuration, contribution, conflict
-    /// checking, and reporting contract. It does not bypass preflight or final
-    /// validation. Contradictory before/after constraints are ordering errors.
-    /// No application or platform-specific defaults are supplied by the engine.
-    pub fn with_initializer<P: ProjectPlugin + 'static>(plugin: P) -> Self {
-        let mut engine = Self::new();
-        engine.register(plugin);
-        engine.initializer = true;
-        engine
-    }
-
-    /// Set the app root passed as read-only input to every plugin.
-    pub fn with_app_crate_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.app_crate_dir = Some(dir.into());
-        self
-    }
-
-    /// Register a typed declarative project plugin.
-    pub fn register<P: ProjectPlugin + 'static>(&mut self, plugin: P) -> &mut Self {
+    /// Register a plugin of this process.
+    pub fn register<P: Plugin + 'static>(&mut self, plugin: P) -> &mut Self {
         self.plugins.push(Box::new(Typed(plugin)));
         self
     }
@@ -108,119 +65,97 @@ impl ProjectEngine {
         self
     }
 
-    /// Compose one platform, leaving the caller's input unchanged on error.
+    /// Run every plugin on `project`: first those `config` does not name, in name order,
+    /// then those it names and its own edits, in its order.
     ///
-    /// `initial` may be incomplete, including an empty Android or iOS IR. An application
-    /// plugin can supply defaults and main products. Only Config.plugins is
-    /// consumed here; original app values are never reapplied after plugins.
-    /// No renderer-specific defaults
-    /// are invented. Graph references may be incomplete until the final check.
-    ///
-    /// Merge uses the IR's transactional declaration rules, including conflicts
-    /// with initial values. Replace acknowledges an intentional edit of the
-    /// whole current project. Plugin file/network side effects cannot be undone.
-    pub fn compose(&self, config: &Config, initial: &ProjectIr) -> Result<ProjectComposition> {
+    /// References between declarations may be incomplete until the last plugin has run.
+    pub fn compose(&self, config: &Config, mut project: Project) -> Result<ProjectComposition> {
         let descriptors = self
             .plugins
             .iter()
-            .map(|p| p.describe())
+            .map(|plugin| plugin.describe())
             .collect::<Result<Vec<_>>>()
-            .context("preflight project plugins")?;
-        let order = crate::plugin_order::sort(
-            &descriptors
-                .iter()
-                .enumerate()
-                .map(|(index, p)| crate::plugin_order::Order {
-                    name: &p.name,
-                    after: p
-                        .after
-                        .iter()
-                        .map(String::as_str)
-                        .chain(
-                            (self.initializer && index != 0).then(|| descriptors[0].name.as_str()),
-                        )
-                        .collect(),
-                    before: p.before.iter().map(String::as_str).collect(),
-                })
-                .collect::<Vec<_>>(),
-        )?;
-        for name in config.plugins.keys() {
+            .context("preflight plugins")?;
+        for (name, _) in config.plugins.plugins() {
             ensure!(
-                descriptors.iter().any(|p| &p.name == name),
-                "project plugin `{name}` is configured but not registered"
+                descriptors.iter().any(|plugin| plugin.name == name),
+                "plugin `{name}` is configured but not registered"
             );
         }
-        let mut context = ProjectContext {
-            project: initial.clone(),
-            app_crate_dir: self.app_crate_dir.clone(),
-        };
-        let mut steps = Vec::new();
-        for index in order {
-            let descriptor = &descriptors[index];
-            let config = config.plugins.get(&descriptor.name).unwrap_or(&Value::Null);
-            let update = self.plugins[index]
-                .contribute(descriptor, &context, config)
-                .with_context(|| format!("project plugin `{}` failed", descriptor.name))?;
-            update.apply_to(&mut context.project).with_context(|| {
-                format!(
-                    "apply project plugin `{}` after initial input and plugins {:?}",
-                    descriptor.name,
-                    steps
-                        .iter()
-                        .map(|s: &ProjectStep| match s {
-                            ProjectStep::Keep { plugin }
-                            | ProjectStep::Merge { plugin }
-                            | ProjectStep::Replace { plugin, .. } => plugin.as_str(),
-                        })
-                        .collect::<Vec<_>>()
-                )
-            })?;
-            steps.push(match update {
-                ProjectUpdate::Keep => ProjectStep::Keep {
-                    plugin: descriptor.name.clone(),
-                },
-                ProjectUpdate::Merge { .. } => ProjectStep::Merge {
-                    plugin: descriptor.name.clone(),
-                },
-                ProjectUpdate::Replace { reason, .. } => ProjectStep::Replace {
-                    plugin: descriptor.name.clone(),
-                    reason,
-                },
-            });
+        let edits: Vec<_> = config.plugins.edits().collect();
+        let steps: Vec<_> = descriptors
+            .iter()
+            .map(|plugin| Step {
+                name: &plugin.name,
+                after: plugin.after.iter().map(String::as_str).collect(),
+                before: plugin.before.iter().map(String::as_str).collect(),
+            })
+            .chain(edits.iter().map(|(name, _)| Step {
+                name,
+                after: Vec::new(),
+                before: Vec::new(),
+            }))
+            .collect();
+        let mut writers = None;
+        for index in crate::plugin_order::sort(&steps, config.plugins.names())? {
+            let name = steps[index].name;
+            let before = project.clone();
+            match self.plugins.get(index) {
+                Some(plugin) => plugin.apply(
+                    &descriptors[index],
+                    &mut project,
+                    &self.app_dir,
+                    config.plugins.get(name).unwrap_or(&Value::Null),
+                ),
+                None => edits[index - self.plugins.len()].1.apply(&mut project),
+            }
+            .with_context(|| format!("`{name}` failed"))?;
+            ensure!(
+                std::mem::discriminant(&before) == std::mem::discriminant(&project),
+                "`{name}` changed the platform"
+            );
+            if project != before {
+                let writers = match &mut writers {
+                    Some(writers) => writers,
+                    None => writers.insert(Writers::new(&before)?),
+                };
+                writers.record(name, &project)?;
+            }
         }
-        context
-            .project
+        project
             .validate_structure()
             .context("validate composed project structure")?;
         Ok(ProjectComposition {
-            project: context.project,
-            steps,
+            project,
+            overwrites: writers.map(Writers::finish).unwrap_or_default(),
         })
     }
 }
 
 trait Runner {
     fn describe(&self) -> Result<Descriptor>;
-    fn contribute(
+    fn apply(
         &self,
         descriptor: &Descriptor,
-        context: &ProjectContext,
+        project: &mut Project,
+        app_dir: &Path,
         config: &Value,
-    ) -> Result<ProjectUpdate>;
+    ) -> Result<()>;
 }
 
 struct Typed<P>(P);
-impl<P: ProjectPlugin> Runner for Typed<P> {
+impl<P: Plugin> Runner for Typed<P> {
     fn describe(&self) -> Result<Descriptor> {
         Ok(Descriptor::of(&self.0))
     }
-    fn contribute(
+    fn apply(
         &self,
         _: &Descriptor,
-        context: &ProjectContext,
+        project: &mut Project,
+        app_dir: &Path,
         config: &Value,
-    ) -> Result<ProjectUpdate> {
-        protocol::contribute(&self.0, context, config)
+    ) -> Result<()> {
+        protocol::apply(&self.0, project, app_dir, config)
     }
 }
 
@@ -234,43 +169,43 @@ impl Runner for Subprocess {
             Response::Describe { descriptor } => {
                 ensure!(
                     descriptor.name == self.name,
-                    "project plugin identity mismatch: expected `{}`, received `{}`",
+                    "plugin identity mismatch: expected `{}`, received `{}`",
                     self.name,
                     descriptor.name
                 );
                 Ok(descriptor)
             }
-            _ => bail!(
-                "project plugin `{}` returned a contribution during preflight",
-                self.name
-            ),
+            _ => bail!("plugin `{}` returned a project during preflight", self.name),
         }
     }
-    fn contribute(
+    fn apply(
         &self,
         descriptor: &Descriptor,
-        context: &ProjectContext,
+        project: &mut Project,
+        app_dir: &Path,
         config: &Value,
-    ) -> Result<ProjectUpdate> {
-        let request = Request::Contribute {
+    ) -> Result<()> {
+        let request = Request::Apply {
             descriptor: descriptor.clone(),
             config: config.clone(),
-            context: Box::new(context.clone()),
+            project: Box::new(project.clone()),
+            app_dir: app_dir.into(),
         };
         match exchange(&self.binary, &self.name, &request)? {
-            Response::Contribute {
+            Response::Apply {
                 descriptor: actual,
-                update,
+                project: edited,
             } => {
                 ensure!(
                     &actual == descriptor,
-                    "project plugin `{}` changed its descriptor after preflight",
+                    "plugin `{}` changed its descriptor after preflight",
                     self.name
                 );
-                Ok(update)
+                *project = *edited;
+                Ok(())
             }
             _ => bail!(
-                "project plugin `{}` returned a descriptor instead of a contribution",
+                "plugin `{}` returned a descriptor instead of a project",
                 self.name
             ),
         }
@@ -284,7 +219,7 @@ fn exchange(binary: &Path, name: &str, request: &Request) -> Result<Response> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .with_context(|| format!("spawn project plugin `{name}` ({})", binary.display()))?;
+        .with_context(|| format!("spawn plugin `{name}` ({})", binary.display()))?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     // Drain stdout concurrently with writing stdin. A rejecting child may reply
     // before consuming a large request; a valid response may also exceed pipe size.
@@ -292,18 +227,17 @@ fn exchange(binary: &Path, name: &str, request: &Request) -> Result<Response> {
         let writer = scope.spawn(move || stdin.write_all(&bytes));
         let output = child
             .wait_with_output()
-            .with_context(|| format!("wait for project plugin `{name}`"))?;
+            .with_context(|| format!("wait for plugin `{name}`"))?;
         let written = writer
             .join()
-            .map_err(|_| anyhow::anyhow!("project plugin writer panicked"))?;
+            .map_err(|_| anyhow::anyhow!("plugin writer panicked"))?;
         ensure!(
             output.status.success(),
-            "project plugin `{name}` exited with {}; check stderr",
+            "plugin `{name}` exited with {}; check stderr",
             output.status
         );
-        written.with_context(|| format!("write request to project plugin `{name}`"))?;
+        written.with_context(|| format!("write request to plugin `{name}`"))?;
         Ok(output)
     })?;
-    protocol::decode(&output.stdout)
-        .with_context(|| format!("response from project plugin `{name}`"))
+    protocol::decode(&output.stdout).with_context(|| format!("response from plugin `{name}`"))
 }

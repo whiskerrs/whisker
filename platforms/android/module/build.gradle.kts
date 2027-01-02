@@ -1,9 +1,6 @@
 // `whisker-module` — minimal Android surface for third-party
-// Whisker modules. Carries `WhiskerValue`, `WhiskerUI` /
-// `WhiskerContext` typealiases, `WhiskerApplication`. Separate from
-// `:whisker-runtime` so modules pull in just the types they need
-// (no host-side `WhiskerActivity` / `WhiskerView` /
-// `WhiskerModuleRegistry`).
+// Whisker modules. Separate from `:whisker-runtime` so modules pull in
+// just the types they need (no host-side `WhiskerActivity` / `WhiskerView`).
 //
 // Published independently as `rs.whisker:whisker-module-android` so native
 // modules can depend on the authoring API without pulling in WhiskerView and
@@ -46,6 +43,10 @@ android {
         jvmTarget = "17"
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     publishing {
         singleVariant("release") {
             withSourcesJar()
@@ -61,13 +62,13 @@ dependencies {
     // modules see `WindowInsetsCompat` on their compile classpath when
     // they write an inset callback.
     api("androidx.core:core-ktx:1.13.1")
+    // `launchForResult` takes its `ActivityResultContract`. The version every generated app has.
+    api("androidx.activity:activity:1.8.2")
+    // The version `androidx.lifecycle` already brings into every app.
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     testImplementation("junit:junit:4.13.2")
-
-    // No annotation re-export needed (Phase M / Issue #59): a
-    // module's `build.gradle.kts` depends on this AAR alone for
-    // runtime types; the `ksp(...)` processor stays separate as a
-    // build-time dep.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
 }
 
 publishing {

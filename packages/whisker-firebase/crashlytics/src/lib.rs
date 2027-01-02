@@ -25,36 +25,86 @@ pub use whisker_firebase_core::{FirebaseError, Result};
 
 use std::cell::Cell;
 use std::sync::Once;
-use whisker::platform_module::WhiskerValue as Wire;
-use whisker_firebase_core::__private::unwrap_response;
+use whisker::ModuleError;
+use whisker_firebase_core::__private::describe;
 use whisker_firebase_core::FirebaseApp;
 
 const SERVICE: &str = "crashlytics";
 
-fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseCrashlytics")
+#[whisker::module]
+struct CrashlyticsClient {}
+
+#[whisker::methods(CrashlyticsClient)]
+trait CrashlyticsClientSpec {
+    fn new() -> Result<Self, NativeError>;
+    fn log(&self, message: &str) -> Result<(), NativeError>;
+    fn set_user_id(&self, id: &str) -> Result<(), NativeError>;
+    fn set_custom_key(&self, key: &str, value: CustomValue) -> Result<(), NativeError>;
+    fn record_error(&self, report: Report) -> Result<(), NativeError>;
+    /// Ends the process.
+    fn record_panic(&self, report: Report) -> Result<(), NativeError>;
+    fn is_collection_enabled(&self) -> Result<bool, NativeError>;
+    fn set_collection_enabled(&self, enabled: bool) -> Result<(), NativeError>;
+    async fn check_for_unsent_reports(&self) -> Result<bool, NativeError>;
+    fn send_unsent_reports(&self) -> Result<(), NativeError>;
+    fn delete_unsent_reports(&self) -> Result<(), NativeError>;
+    fn did_crash_on_previous_execution(&self) -> Result<bool, NativeError>;
+    fn crash(&self) -> Result<(), NativeError>;
 }
 
-fn invoke(method: &str, args: Vec<Wire>) -> Result<Wire> {
-    unwrap_response(SERVICE, module().invoke(method, args))
+/// An [`ErrorReport`] for the Host.
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
+struct Report {
+    name: String,
+    reason: String,
+    frames: Vec<ReportFrame>,
 }
 
-fn unit(method: &str, args: Vec<Wire>) -> Result<()> {
-    match invoke(method, args)? {
-        Wire::Null => Ok(()),
-        _ => Err(response("expected an empty result")),
+#[whisker::data]
+#[derive(Clone, Debug, PartialEq)]
+struct ReportFrame {
+    symbol: String,
+    file: Option<String>,
+    line: Option<i64>,
+}
+
+/// An error of the Host. Its code belongs to [`FirebaseError`].
+#[whisker::data]
+#[derive(Clone, Debug)]
+struct NativeError {
+    code: String,
+    message: String,
+}
+
+impl From<ModuleError> for NativeError {
+    fn from(error: ModuleError) -> Self {
+        let (code, message) = describe(error);
+        Self { code, message }
     }
 }
 
-fn boolean(wire: Wire) -> Result<bool> {
-    match wire {
-        Wire::Bool(value) => Ok(value),
-        _ => Err(response("expected a boolean")),
+impl From<NativeError> for FirebaseError {
+    fn from(error: NativeError) -> Self {
+        Self::new(SERVICE, error.code, error.message)
     }
 }
 
-fn response(message: &str) -> FirebaseError {
-    FirebaseError::invalid_response(SERVICE, message)
+whisker::runtime_local! {
+    static CLIENT: Result<CrashlyticsClient, NativeError> = CrashlyticsClient::new();
+}
+
+thread_local! {
+    /// The object in `CLIENT` for the panic hook, in which nothing may panic.
+    static PANIC_CLIENT: Cell<Option<CrashlyticsClient>> = const { Cell::new(None) };
+}
+
+/// `Crashlytics` can be sent to another thread, where nothing can reach the Host.
+fn client() -> Result<CrashlyticsClient, NativeError> {
+    if whisker::runtime_dispatcher().is_none() {
+        return Err(ModuleError::Unavailable.into());
+    }
+    CLIENT.with(Clone::clone)
 }
 
 /// Firebase Crashlytics for the default app.
@@ -67,27 +117,22 @@ impl Crashlytics {
     /// Initialize the default Firebase app if needed and return its Crashlytics instance.
     pub fn instance() -> Result<Self> {
         FirebaseApp::initialize()?;
+        PANIC_CLIENT.set(Some(client()?));
         Ok(Self { _private: () })
     }
 
     /// Add a breadcrumb included with the next crash or non-fatal report.
     pub fn log(&self, message: &str) -> Result<()> {
-        unit("log", vec![Wire::String(message.into())])
+        Ok(client()?.log(message)?)
     }
 
     pub fn set_user_id(&self, id: &str) -> Result<()> {
-        unit("setUserId", vec![Wire::String(id.into())])
+        Ok(client()?.set_user_id(id)?)
     }
 
     /// Attach a key/value to later reports (up to 64 keys).
     pub fn set_custom_key(&self, key: &str, value: impl Into<CustomValue>) -> Result<()> {
-        let value = match value.into() {
-            CustomValue::String(value) => Wire::String(value),
-            CustomValue::Integer(value) => Wire::Int(value),
-            CustomValue::Double(value) => Wire::Float(value),
-            CustomValue::Bool(value) => Wire::Bool(value),
-        };
-        unit("setCustomKey", vec![Wire::String(key.into()), value])
+        Ok(client()?.set_custom_key(key, value.into())?)
     }
 
     /// Report a non-fatal error with its `source()` chain and the current Rust backtrace.
@@ -107,7 +152,7 @@ impl Crashlytics {
 
     /// Report a non-fatal error with explicit contents.
     pub fn record_report(&self, report: &ErrorReport) -> Result<()> {
-        unit("recordError", vec![report.encode()])
+        Ok(client()?.record_error(report.to_native())?)
     }
 
     /// Report each Rust panic as the app's crash, named `RustPanic` with the panic message,
@@ -128,45 +173,43 @@ impl Crashlytics {
 
     /// Whether reports are sent automatically. Persisted across launches.
     pub fn is_collection_enabled(&self) -> Result<bool> {
-        boolean(invoke("isCollectionEnabled", vec![])?)
+        Ok(client()?.is_collection_enabled()?)
     }
 
     /// Persisted across launches. When disabled, crash reports stay on the device until
     /// [`send_unsent_reports`](Self::send_unsent_reports) or collection is re-enabled.
     pub fn set_collection_enabled(&self, enabled: bool) -> Result<()> {
-        unit("setCollectionEnabled", vec![Wire::Bool(enabled)])
+        Ok(client()?.set_collection_enabled(enabled)?)
     }
 
     /// Whether reports from earlier crashes are waiting to be sent (collection disabled).
     pub async fn check_for_unsent_reports(&self) -> Result<bool> {
-        boolean(unwrap_response(
-            SERVICE,
-            module().invoke_async("checkForUnsentReports", vec![]).await,
-        )?)
+        Ok(client()?.check_for_unsent_reports().await?)
     }
 
     pub fn send_unsent_reports(&self) -> Result<()> {
-        unit("sendUnsentReports", vec![])
+        Ok(client()?.send_unsent_reports()?)
     }
 
     pub fn delete_unsent_reports(&self) -> Result<()> {
-        unit("deleteUnsentReports", vec![])
+        Ok(client()?.delete_unsent_reports()?)
     }
 
     /// Whether the previous run of the app ended in a crash.
     pub fn did_crash_on_previous_execution(&self) -> Result<bool> {
-        boolean(invoke("didCrashOnPreviousExecution", vec![])?)
+        Ok(client()?.did_crash_on_previous_execution()?)
     }
 
     /// Crash the app from native code to test the setup. The report arrives on the next launch;
     /// on iOS, run without the debugger attached.
     pub fn crash(&self) -> ! {
-        let _ = module().invoke("crash", vec![]);
+        let _ = client().and_then(|client| client.crash());
         std::process::abort()
     }
 }
 
 /// A custom key value.
+#[whisker::data]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CustomValue {
     String(String),
@@ -200,35 +243,19 @@ pub struct ErrorReport {
 }
 
 impl ErrorReport {
-    fn encode(&self) -> Wire {
-        let frames = self
-            .frames
-            .iter()
-            .map(|frame| {
-                Wire::Map(
-                    [
-                        ("symbol".to_owned(), Wire::String(frame.symbol.clone())),
-                        (
-                            "file".to_owned(),
-                            frame.file.clone().map_or(Wire::Null, Wire::String),
-                        ),
-                        (
-                            "line".to_owned(),
-                            frame.line.map_or(Wire::Null, |line| Wire::Int(line.into())),
-                        ),
-                    ]
-                    .into(),
-                )
-            })
-            .collect();
-        Wire::Map(
-            [
-                ("name".to_owned(), Wire::String(self.name.clone())),
-                ("reason".to_owned(), Wire::String(self.reason.clone())),
-                ("frames".to_owned(), Wire::Array(frames)),
-            ]
-            .into(),
-        )
+    fn to_native(&self) -> Report {
+        let frames = self.frames.iter().cloned();
+        Report {
+            name: self.name.clone(),
+            reason: self.reason.clone(),
+            frames: frames
+                .map(|frame| ReportFrame {
+                    symbol: frame.symbol,
+                    file: frame.file,
+                    line: frame.line.map(i64::from),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -243,6 +270,9 @@ thread_local! {
 }
 
 fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let Ok(Some(client)) = PANIC_CLIENT.try_with(Cell::get) else {
+        return;
+    };
     // A panic inside the recording call itself must not recurse.
     if IN_PANIC_HOOK.with(|flag| flag.replace(true)) {
         return;
@@ -262,18 +292,93 @@ fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
         reason: format!("{message}{location}"),
         frames: backtrace::capture(),
     };
-    let method = if whisker::error::panic_will_be_caught(info.payload()) {
-        "recordError"
+    let report = report.to_native();
+    let _ = if whisker::error::panic_will_be_caught(info.payload()) {
+        client.record_error(report)
     } else {
-        "recordPanic"
+        client.record_panic(report)
     };
-    let _ = std::panic::catch_unwind(|| module().invoke(method, vec![report.encode()]));
     IN_PANIC_HOOK.with(|flag| flag.set(false));
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use whisker::ModuleContext;
+
     use super::*;
+
+    thread_local!(static RECORDED: RefCell<Vec<(&'static str, Report)>> = const { RefCell::new(Vec::new()) });
+
+    struct FakeCrashlytics;
+
+    fn recorded(method: &'static str, report: Report) -> Result<(), NativeError> {
+        RECORDED.with_borrow_mut(|reports| reports.push((method, report)));
+        Ok(())
+    }
+
+    impl CrashlyticsClientSpec for FakeCrashlytics {
+        fn new(_: ModuleContext<CrashlyticsClient>) -> Result<Self, NativeError> {
+            Ok(Self)
+        }
+        fn log(&self, _: &str) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn set_user_id(&self, _: &str) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn set_custom_key(&self, _: &str, _: CustomValue) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn record_error(&self, report: Report) -> Result<(), NativeError> {
+            recorded("error", report)
+        }
+        fn record_panic(&self, report: Report) -> Result<(), NativeError> {
+            recorded("panic", report)
+        }
+        fn is_collection_enabled(&self) -> Result<bool, NativeError> {
+            Ok(true)
+        }
+        fn set_collection_enabled(&self, _: bool) -> Result<(), NativeError> {
+            Ok(())
+        }
+        async fn check_for_unsent_reports(&self) -> Result<bool, NativeError> {
+            Ok(false)
+        }
+        fn send_unsent_reports(&self) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn delete_unsent_reports(&self) -> Result<(), NativeError> {
+            Ok(())
+        }
+        fn did_crash_on_previous_execution(&self) -> Result<bool, NativeError> {
+            Ok(false)
+        }
+        fn crash(&self) -> Result<(), NativeError> {
+            Ok(())
+        }
+    }
+
+    #[whisker::test]
+    async fn panics_reach_the_host_from_the_ui_thread_only() {
+        whisker::test::set_host::<CrashlyticsClient, FakeCrashlytics>();
+        PANIC_CLIENT.set(Some(client().unwrap()));
+        let crashlytics = Crashlytics { _private: () };
+        crashlytics.record_panics();
+
+        assert!(std::panic::catch_unwind(|| panic!("on the UI thread")).is_err());
+        let reports = RECORDED.take();
+        assert_eq!((reports.len(), reports[0].0), (1, "panic"));
+        assert!(reports[0].1.reason.starts_with("on the UI thread at "));
+
+        let elsewhere = std::thread::spawn(move || {
+            assert_eq!(crashlytics.log("lost").unwrap_err().service, "crashlytics");
+            panic!("on another thread")
+        });
+        assert!(elsewhere.join().is_err());
+        assert!(RECORDED.take().is_empty());
+    }
 
     #[derive(Debug)]
     struct Outer(std::io::Error);
@@ -301,12 +406,10 @@ mod tests {
                 line: Some(12),
             }],
         };
-        let Wire::Map(fields) = report.encode() else {
-            panic!()
-        };
-        let Wire::Array(frames) = &fields["frames"] else {
-            panic!()
-        };
-        assert_eq!(frames.len(), 1);
+        let native = report.to_native();
+        assert_eq!(
+            (native.name.as_str(), native.frames[0].line),
+            ("Outer", Some(12))
+        );
     }
 }

@@ -486,14 +486,8 @@ fn check_credentials() -> Vec<Check> {
     }
 
     // Inspect identifiers recorded by the last successful generation.
-    if let Some(bundle_id) = m
-        .config
-        .ios
-        .bundle_id
-        .clone()
-        .or_else(|| m.config.bundle_id.clone())
-    {
-        match store.resolve_ios_rel(&bundle_id) {
+    if let Ok(bundle_id) = m.bundle_id() {
+        match store.resolve_ios_rel(bundle_id) {
             Some(rel) => out.push(Check::ok(format!("ios {bundle_id}"), rel)),
             None => out.push(Check::warn(
                 format!("ios {bundle_id}"),
@@ -501,11 +495,11 @@ fn check_credentials() -> Vec<Check> {
             )),
         }
     }
-    if let Some(application_id) = crate::manifest::android_application_id(&m.config) {
-        if store.has(&whisker_credentials::android_keystore_rel(&application_id)) {
+    if let Ok(application_id) = m.application_id() {
+        if store.has(&whisker_credentials::android_keystore_rel(application_id)) {
             out.push(Check::ok(
                 format!("android {application_id}"),
-                whisker_credentials::android_keystore_rel(&application_id),
+                whisker_credentials::android_keystore_rel(application_id),
             ));
         } else {
             out.push(Check::warn(
@@ -513,7 +507,7 @@ fn check_credentials() -> Vec<Check> {
                 "no upload keystore — run `whisker credential android`",
             ));
         }
-        match store.resolve_playstore_rel(&application_id) {
+        match store.resolve_playstore_rel(application_id) {
             Some(rel) => out.push(Check::ok(format!("playstore {application_id}"), rel)),
             None => out.push(Check::warn(
                 format!("playstore {application_id}"),

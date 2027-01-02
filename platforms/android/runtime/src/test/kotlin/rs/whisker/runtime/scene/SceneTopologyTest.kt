@@ -14,7 +14,6 @@ class SceneTopologyTest {
         tree.attach(6, 7)
         assertEquals(2L, tree.detach(4))
         assertEquals(setOf(2L, 3L), tree.removeSubtree(2).toSet())
-        assertEquals(0, tree.childCount(1))
         assertNull(tree.parentOf(4))
         assertEquals(4L, tree.parentOf(5))
         assertEquals(6L, tree.parentOf(7))
@@ -23,23 +22,6 @@ class SceneTopologyTest {
         assertTrue(1L in tree)
         assertTrue(8L in tree)
         assertTrue(tree.removeSubtree(6).isEmpty())
-    }
-
-    @Test fun stagedChangesAreIsolatedFromTheLiveTree() {
-        val live = SceneTopology()
-        (1L..4L).forEach { live.add(it) }
-        live.attach(1, 2)
-        live.attach(2, 3)
-        val staged = live.copy()
-        staged.detach(2)
-        staged.attach(4, 2)
-        staged.removeSubtree(4)
-        assertEquals(1L, live.parentOf(2))
-        assertEquals(2L, live.parentOf(3))
-        assertEquals(setOf(1L, 2L), live.parentIds())
-        assertEquals(1, live.childCount(1))
-        assertTrue(4L in live)
-        assertTrue(1L in staged)
     }
 
     @Test fun deepTreesCanBeRemovedWithoutRecursion() {
@@ -62,7 +44,6 @@ class SceneTopologyTest {
         assertThrows(IllegalStateException::class.java) { tree.attach(3, 1) }
         assertThrows(IllegalStateException::class.java) { tree.attach(1, 3) }
         assertThrows(IllegalStateException::class.java) { tree.attach(4, 1) }
-        assertTrue(tree.isDescendantOrSelf(3, 1))
         assertEquals(setOf(1L, 2L, 3L), tree.removeSubtree(1).toSet())
         tree.add(4)
         tree.clear()

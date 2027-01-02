@@ -1,6 +1,7 @@
 use super::theme::{self, size, space};
 use whisker::css::{Cursor, FontStyle, FontWeight, TextDecorationLine, TextDecorationStyle};
 use whisker::prelude::*;
+use whisker::task::spawn_local;
 
 mod highlight;
 mod model;
@@ -99,9 +100,7 @@ fn inline(span: Span) -> Element {
         text = text.on_tap(move |_| {
             let url = url.clone();
             spawn_local(async move {
-                if let whisker_web_browser::BrowserResult::Error(error) =
-                    whisker_web_browser::open_browser_async(&url).await
-                {
+                if let Err(error) = whisker_web_browser::open(&url).await {
                     eprintln!("Unable to open link: {error}");
                 }
             });

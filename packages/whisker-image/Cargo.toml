@@ -1,6 +1,6 @@
 [package]
 name = "whisker-image"
-version = "0.14.9"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,42 +12,40 @@ categories.workspace = true
 description = "Network image component for Whisker — fetches HTTP(S) URLs and renders into a native image view (Kingfisher on iOS, Coil on Android) with built-in memory + disk caching."
 readme = "../../README.md"
 
-# Explicit `include` list — mirrors `whisker-video`. A `cargo publish`
-# ships the Kotlin + Swift platform sources alongside `src/lib.rs`,
-# but never the local Gradle / Xcode build artifacts that would
-# accidentally bloat the published crate if a stale build dir lingers.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
     "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
+    "apple/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
     "windows/**/*.cpp",
-    "android/**/*.kt",
-    "ios/**/*.swift",
-    "README.md",
 ]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-macos = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
-linux = { manifest = "linux/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.image" }
+ios = { manifest = "apple/Package.swift" }
+macos = { manifest = "apple/Package.swift" }
+web = { manifest = "web/package.json" }
+linux = { module = "linux", feature = "gtk" }
 windows = { sources = "windows" }
 
+[features]
+gtk = ["dep:base64", "dep:image", "dep:lru", "dep:ureq", "dep:whisker-linux"]
+
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.3" }
-# Event payloads cross as JSON bodies; `bind_typed` deserialises them.
-serde = { workspace = true, features = ["derive"] }
+whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 base64 = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
 lru = { version = "0.18.2", optional = true }
-serde_json = { workspace = true, optional = true }
 ureq = { version = "2.12", optional = true }
+whisker-linux = { path = "../../platforms/linux", version = "0.19.6", optional = true }
 
-[features]
-# Fetch/decode/fit pipeline used by the Hosts that draw images themselves.
-loader = ["dep:base64", "dep:image", "dep:lru", "dep:serde_json", "dep:ureq"]
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

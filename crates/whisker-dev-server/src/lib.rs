@@ -44,6 +44,7 @@
 //! `Config` (the cli is one; an editor plugin could be another).
 
 mod hot_reload;
+pub mod ios_native_cache;
 
 use hot_reload::*;
 
@@ -214,9 +215,8 @@ impl Config {
 
 /// Flat Android install/launch parameters. Populated by `whisker-cli`
 /// from the user's `whisker.rs::configure(&mut Config)` plus a few
-/// hard defaults (jniLibs lives at `<project_dir>/app/src/main/jniLibs`,
-/// APK at `<project_dir>/app/build/outputs/apk/debug/app-debug.apk`,
-/// etc.). The dev-server never invents these values — if any are
+/// hard defaults (jniLibs lives at `<project_dir>/app/src/main/jniLibs`).
+/// The dev-server never invents these values — if any are
 /// missing the cli is expected to error out before constructing
 /// `Config`.
 #[derive(Debug, Clone)]
@@ -225,13 +225,6 @@ pub struct AndroidParams {
     /// `app/build.gradle.kts`). For the in-workspace podcast
     /// example this is `examples/podcast/android/`.
     pub project_dir: PathBuf,
-    /// `applicationId` — used by `adb am start -n
-    /// <application_id>/<launcher_activity>`.
-    pub application_id: String,
-    /// Launcher activity. Always starts with a dot
-    /// (e.g. `.MainActivity`); `am start` expands it against
-    /// `application_id`.
-    pub launcher_activity: String,
     /// ABI directory under `jniLibs/` (e.g. `"arm64-v8a"`). Hard-
     /// coded by the cli for now; multi-ABI builds aren't on the
     /// dev loop's path.
@@ -251,9 +244,6 @@ pub struct IosParams {
     /// produces (`<Scheme>.app`). With XcodeGen this always
     /// matches the project name.
     pub scheme: String,
-    /// CFBundleIdentifier. Used by `simctl install / terminate /
-    /// launch` as the right-hand identifier.
-    pub bundle_id: String,
     /// Optional simulator-device override; usually `None` to let
     /// the cli pick the first available iPhone. Honored if set.
     pub device_override: Option<String>,
@@ -277,8 +267,8 @@ pub struct LinuxParams {
     pub project_dir: PathBuf,
     /// Dedicated Cargo output directory, shared with `whisker build linux`.
     pub target_dir: PathBuf,
-    /// Generated package and executable name.
-    pub generated_package: String,
+    /// Cargo target and file name of the app, without `.exe`.
+    pub executable: String,
 }
 
 /// Flat parameters for the generated Windows Cargo Host.
@@ -288,8 +278,8 @@ pub struct WindowsParams {
     pub project_dir: PathBuf,
     /// Dedicated Cargo output directory, shared with `whisker build windows`.
     pub target_dir: PathBuf,
-    /// Generated package and executable name.
-    pub generated_package: String,
+    /// Cargo target and file name of the app, without `.exe`.
+    pub executable: String,
 }
 
 /// Flat parameters for Whisker's generated browser Host.

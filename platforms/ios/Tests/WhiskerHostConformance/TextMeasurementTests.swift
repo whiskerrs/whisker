@@ -86,8 +86,7 @@ final class TextMeasurementTests: XCTestCase {
         let fixture = try paragraph("styled")
         let first = try measure(view, fixture: fixture)
         let layout = try XCTUnwrap(view.preparedParagraphs.layout(first.raw.key))
-        var response = WhiskerMobileApplyResponse()
-        _ = view.applyFrame(WhiskerMobileFrame(), response: &response)
+        view.present(WhiskerMobileFrame())
         let second = try measure(view, fixture: fixture)
         XCTAssertFalse(view.preparedParagraphs.layout(second.raw.key) === layout)
         XCTAssertTrue(view.preparedParagraphs.layout(first.raw.key) === layout)
@@ -155,8 +154,7 @@ final class TextMeasurementTests: XCTestCase {
             XCTAssertNotNil(layout)
         }
         XCTAssertNotNil(layout)
-        var response = WhiskerMobileApplyResponse()
-        _ = view.applyFrame(WhiskerMobileFrame(), response: &response)
+        view.present(WhiskerMobileFrame())
         XCTAssertNil(layout)
     }
 
@@ -255,14 +253,33 @@ final class TextMeasurementTests: XCTestCase {
         assertEqual(same, try measure(WhiskerView(frame: .zero), fixture: long, change: tighter))
     }
 
+    func testGlyphClippedToANarrowWidthDoesNotServeWiderWidths() throws {
+        // TextKit clips a glyph wider than the container to the container, so "X" laid out
+        // at 1pt reports one complete 1pt line. Reusing it at a wider width drew an empty label.
+        let view = WhiskerView(frame: .zero)
+        let fixture: (String, WhiskerValue?) = ("X", nil)
+        let bold: (inout WhiskerMobileMeasureRequest) -> Void = { $0.font_weight = 700 }
+        let clipped = try measure(view, fixture: fixture) { bold(&$0); $0.available_width = 1 }
+        XCTAssertEqual(clipped.raw.width, 1)
+        let wide: (inout WhiskerMobileMeasureRequest) -> Void = { bold(&$0); $0.available_width = 300 }
+        let widened = try measure(view, fixture: fixture, change: wide)
+        XCTAssertGreaterThan(widened.raw.width, 1)
+        XCTAssertFalse(view.preparedParagraphs.layout(widened.raw.key) === view.preparedParagraphs.layout(clipped.raw.key))
+        assertEqual(widened, try measure(WhiskerView(frame: .zero), fixture: fixture, change: wide))
+
+        let layout = try XCTUnwrap(view.preparedParagraphs.layout(clipped.raw.key))
+        XCTAssertFalse(layout.keepsLines(atWiderWidth: 300))
+        let natural = try XCTUnwrap(view.preparedParagraphs.layout(widened.raw.key))
+        XCTAssertTrue(natural.keepsLines(atWiderWidth: 400))
+    }
+
     func testMinContentProbeIsMeasuredOncePerTextAndStyle() throws {
         let view = WhiskerView(frame: .zero)
         let fixture: (String, WhiskerValue?) = ("Words to break", nil)
         let probe: (inout WhiskerMobileMeasureRequest) -> Void = { $0.available_width_kind = 1 }
         let first = try measure(view, fixture: fixture, change: probe)
         XCTAssertNil(view.preparedParagraphs.layout(first.raw.key))
-        var response = WhiskerMobileApplyResponse()
-        _ = view.applyFrame(WhiskerMobileFrame(), response: &response)
+        view.present(WhiskerMobileFrame())
         assertEqual(try measure(view, fixture: fixture) { $0.available_width_kind = 1; $0.node = 2 }, first)
         assertEqual(try measure(view, fixture: fixture) { $0.available_width_kind = 1; $0.font_size = 32 },
             try measure(WhiskerView(frame: .zero), fixture: fixture) { $0.available_width_kind = 1; $0.font_size = 32 })
@@ -314,7 +331,7 @@ final class TextMeasurementTests: XCTestCase {
                     withUnsafePointer(to: &payload) { paragraph in
                         request.text = WhiskerStringRef(ptr: text.baseAddress, len: text.count)
                         request.paragraph = fixture.1 == nil ? nil : paragraph
-                        return whiskerIOSMeasure(Unmanaged.passUnretained(view).toOpaque(), &request, 1, &response)
+                        return whiskerIOSMeasure(hostData(view), &request, 1, &response)
                     }
                 }
             }

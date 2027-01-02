@@ -14,23 +14,13 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.math.roundToInt
+import rs.whisker.runtime.bridge.MobileAbi
 import rs.whisker.runtime.paint.HostRasterResourceStore
 import rs.whisker.runtime.scene.HostScene
-import rs.whisker.runtime.scene.HostSceneOperation
-import rs.whisker.runtime.scene.OP_CREATE
-import rs.whisker.runtime.scene.OP_LAYOUT
-import rs.whisker.runtime.scene.OP_PAINT
 
 private class SolidContentView(context: Context) : View(context) {
     init {
         setBackgroundColor(Color.RED)
-    }
-}
-
-private class SolidContentModule : Module() {
-    override fun definition(): ModuleDefinition = ModuleDefinition {
-        Name("SolidContent")
-        View(SOLID_ELEMENT, SolidContentView::class.java) {}
     }
 }
 
@@ -41,8 +31,8 @@ class LeafContentClipTest {
     companion object {
         @JvmStatic
         @BeforeClass
-        fun registerModules() {
-            WhiskerModuleKernel.install(SolidContentModule())
+        fun registerElement() {
+            WhiskerElementRegistry.register(WhiskerElementFactory(SOLID_ELEMENT, makeView = ::SolidContentView))
         }
     }
 
@@ -103,29 +93,27 @@ class LeafContentClipTest {
                 HostRasterResourceStore(),
                 elements,
             )
-            assertEquals(0, scene.beginFrame(0, 1, 0, 1))
-            assertTrue(scene.stage(operation(OP_CREATE, member = 1)))
-            assertTrue(
-                scene.stage(
-                    operation(
-                        OP_LAYOUT,
-                        numbers = floatArrayOf(
-                            0f, 0f, SIZE, SIZE,
-                            inset, inset, SIZE - inset * 2, SIZE - inset * 2,
+            scene.applyFrame(
+                frameBytes(
+                    epoch = 1,
+                    target = 1,
+                    listOf(
+                        operation(MobileAbi.OP_CREATE, member = 1),
+                        operation(
+                            MobileAbi.OP_LAYOUT,
+                            numbers = floatArrayOf(
+                                0f, 0f, SIZE, SIZE,
+                                inset, inset, SIZE - inset * 2, SIZE - inset * 2,
+                            ),
+                        ),
+                        operation(
+                            MobileAbi.OP_PAINT,
+                            numbers = boxPaint(radius),
+                            names = Array(5) { "transparent" },
                         ),
                     ),
                 ),
             )
-            assertTrue(
-                scene.stage(
-                    operation(
-                        OP_PAINT,
-                        numbers = boxPaint(radius),
-                        names = Array(5) { "transparent" },
-                    ),
-                ),
-            )
-            assertTrue(scene.commit())
 
             val density = context.resources.displayMetrics.density
             val pixels = (SIZE * density).roundToInt()

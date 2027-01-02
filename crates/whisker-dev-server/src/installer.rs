@@ -148,7 +148,7 @@ impl Installer {
                 let executable = whisker_build::desktop::linux_executable(
                     &params.target_dir,
                     whisker_build::Profile::Debug,
-                    &params.generated_package,
+                    &params.executable,
                 );
                 self.launch_host(&executable).await
             }
@@ -159,7 +159,7 @@ impl Installer {
                 let executable = whisker_build::desktop::windows_executable(
                     &params.target_dir,
                     whisker_build::Profile::Debug,
-                    &params.generated_package,
+                    &params.executable,
                 );
                 self.launch_host(&executable).await
             }
@@ -229,13 +229,21 @@ impl Installer {
                 // since the install, and its property may hold a previous
                 // session's secret.
                 android_prepare_dev_channel(self.dev_port, self.dev_token.as_deref()).await?;
-                android_launch(params).await
+                let apk = whisker_build::android::built_apk(
+                    &params.project_dir,
+                    whisker_build::Profile::Debug,
+                )?;
+                android_launch(&apk.application_id).await
             }
             Target::IosSimulator => {
                 let params = self.ios.as_ref().context(
                     "target=IosSimulator but no IosParams — cli must populate Config.ios",
                 )?;
-                ios_launch(params, self.dev_port, self.dev_token.as_deref()).await
+                let app = crate::ios_native_cache::app_path(
+                    &ios_derived_data(&self.workspace_root, &self.package),
+                    &params.scheme,
+                );
+                ios_launch(params, &app, self.dev_port, self.dev_token.as_deref()).await
             }
             Target::Macos | Target::Linux | Target::Windows => self.install_and_launch().await,
             Target::Web => Ok(()),
@@ -458,57 +466,76 @@ async fn android_install_and_launch(
     dev_port: u16,
     dev_token: Option<&str>,
 ) -> Result<()> {
-    let apk = p
-        .project_dir
-        .join("app/build/outputs/apk/debug/app-debug.apk");
-    if !apk.is_file() {
-        anyhow::bail!("APK missing at {}", apk.display());
-    }
+    let apk = whisker_build::android::built_apk(&p.project_dir, whisker_build::Profile::Debug)?;
 
     android_prepare_dev_channel(dev_port, dev_token).await?;
 
     let install_step = whisker_build::ui::step(
         whisker_build::ui::OperationKind::Install,
-        apk.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "app-debug.apk".into()),
+        apk.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
     );
     let mut install_cmd = adb();
-    install_cmd.args(["install", "-r"]).arg(&apk);
+    install_cmd.args(["install", "-r"]).arg(&apk.path);
     let install = run_filtered(install_cmd, SimctlNoise::AdbInstall)
         .await
         .context("spawn adb install")?;
     if !install.success() {
         install_step.fail(format!("{install}"));
-        anyhow::bail!("adb install -r {} failed ({install})", apk.display());
+        anyhow::bail!("adb install -r {} failed ({install})", apk.path.display());
     }
     install_step.done("");
 
-    android_launch(p).await
+    android_launch(&apk.application_id).await
 }
 
-async fn android_launch(p: &AndroidParams) -> Result<()> {
+/// The Activity that the launcher starts: the first one that `cmd package query-activities
+/// --brief` lists for the app.
+fn launcher_component<'a>(output: &'a str, application_id: &str) -> Option<&'a str> {
+    output.lines().map(str::trim).find(|line| {
+        line.strip_prefix(application_id)
+            .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+async fn android_launch(application_id: &str) -> Result<()> {
     // force-stop first, so the relaunch really re-bootstraps.
     let mut stop_cmd = adb();
-    stop_cmd.args(["shell", "am", "force-stop", &p.application_id]);
+    stop_cmd.args(["shell", "am", "force-stop", application_id]);
     let _ = run_filtered(stop_cmd, SimctlNoise::Other).await;
 
-    let component = format!("{}/{}", p.application_id, p.launcher_activity);
-    let launch_step =
-        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, component.clone());
-    let mut launch_cmd = adb();
-    // Launcher action/category so a later launcher tap resumes this task instead of stacking a new Activity.
-    launch_cmd.args([
-        "shell",
-        "am",
-        "start",
+    const LAUNCHER: [&str; 4] = [
         "-a",
         "android.intent.action.MAIN",
         "-c",
         "android.intent.category.LAUNCHER",
-        "-n",
-        &component,
-    ]);
+    ];
+    let query = adb()
+        .args(["shell", "cmd", "package", "query-activities", "--brief"])
+        .args(LAUNCHER)
+        .arg(application_id)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .context("spawn adb shell cmd package")?;
+    let output = String::from_utf8_lossy(&query.stdout);
+    let component = launcher_component(&output, application_id)
+        .with_context(|| {
+            let error = String::from_utf8_lossy(&query.stderr);
+            format!("{application_id} has no Activity for the launcher\n{output}{error}")
+        })?
+        .to_owned();
+    let launch_step =
+        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, component.clone());
+    let mut launch_cmd = adb();
+    // Launcher action/category so a later launcher tap resumes this task instead of stacking a new Activity.
+    launch_cmd
+        .args(["shell", "am", "start"])
+        .args(LAUNCHER)
+        .args(["-n", &component]);
     let launch = run_filtered(launch_cmd, SimctlNoise::AdbAmStart)
         .await
         .context("spawn adb am start")?;
@@ -536,72 +563,103 @@ async fn ios_install_and_launch(
             xcode_project.display()
         );
     }
-    let derived = workspace_root
-        .join("target/.whisker/ios-derived")
-        .join(package);
+    let derived = ios_derived_data(workspace_root, package);
 
     let xc_step = whisker_build::ui::step(
         whisker_build::ui::OperationKind::Xcodebuild,
         p.scheme.clone(),
     );
-    let mut xc_cmd = Command::new("xcodebuild");
-    use_current_whisker_cli(&mut xc_cmd)?;
-    xc_cmd
-        .arg("-project")
-        .arg(&xcode_project)
-        .args(["-scheme", &p.scheme])
-        .args(["-configuration", "Debug"])
-        .args(["-destination", "generic/platform=iOS Simulator"])
-        .arg("-derivedDataPath")
-        .arg(&derived)
-        // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
-        .arg("-skipPackagePluginValidation")
-        .arg("-skipMacroValidation")
-        // The generic destination otherwise requests every Simulator slice, forcing an extra Rust target install.
-        .arg(format!(
-            "ARCHS={}",
-            whisker_build::ios::host_simulator_arch()
-        ))
-        .args(["-quiet", "build"]);
-    // No `WHISKER_IOS_RUNTIME` / `WHISKER_IOS_MACROS` injection:
-    // WhiskerRuntime and the codegen plugin resolve from the remote
-    // `whisker` SwiftPM package (`whisker_build::ios::WHISKER_IOS_SPM_URL`).
-    // The framework is produced by a Build Phase inside this very
-    // xcodebuild run, so the capture envs have to ride along on it:
-    // they propagate xcodebuild → shell Build Phase → `whisker
-    // build-ios` subprocess → cargo, where the shims intercept rustc
-    // and the linker. `None` (not `HotPatchMode::HotReload`) runs
-    // xcodebuild without them and the loop falls back to full
-    // reloads.
-    if let Some(c) = capture {
-        let sim_triple = "aarch64-apple-ios-sim";
-        for (k, v) in whisker_build::capture_env_vars_for_triple(c, Some(sim_triple)) {
-            xc_cmd.env(k, v);
+    let native_inputs = crate::ios_native_cache::NativeInputs {
+        project_dir: &p.project_dir,
+        derived: &derived,
+        scheme: &p.scheme,
+        features,
+        hot_reload: capture.is_some(),
+    };
+    let reused = !crate::ios_native_cache::disabled()
+        && match crate::ios_native_cache::fingerprint(&native_inputs) {
+            Ok(fp) if crate::ios_native_cache::is_fresh(&native_inputs, &fp) => {
+                match crate::ios_native_cache::embed_framework(&derived, &p.scheme) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        whisker_build::ui::debug(format!("native build reuse failed: {e:#}"));
+                        false
+                    }
+                }
+            }
+            Ok(_) => false,
+            Err(e) => {
+                whisker_build::ui::debug(format!("native input fingerprint failed: {e:#}"));
+                false
+            }
+        };
+    if reused {
+        xc_step.done("native inputs unchanged");
+    } else {
+        crate::ios_native_cache::forget(&derived);
+        let mut xc_cmd = Command::new("xcodebuild");
+        use_current_whisker_cli(&mut xc_cmd)?;
+        xc_cmd
+            .arg("-project")
+            .arg(&xcode_project)
+            .args(["-scheme", &p.scheme])
+            .args(["-configuration", "Debug"])
+            .args(["-destination", "generic/platform=iOS Simulator"])
+            .arg("-derivedDataPath")
+            .arg(&derived)
+            // Plugins and macros of a module's Swift package have separate trust prompts that headless builds cannot answer.
+            .arg("-skipPackagePluginValidation")
+            .arg("-skipMacroValidation")
+            // The dev loop never opens the project in Xcode, so its index store is dead weight on disk.
+            .arg("COMPILER_INDEX_STORE_ENABLE=NO")
+            // The generic destination otherwise requests every Simulator slice, forcing an extra Rust target install.
+            .arg(format!(
+                "ARCHS={}",
+                whisker_build::ios::host_simulator_arch()
+            ))
+            .args(["-quiet", "build"]);
+        // No `WHISKER_IOS_RUNTIME` injection: WhiskerRuntime resolves from the remote
+        // `whisker` SwiftPM package (`whisker_build::ios::WHISKER_IOS_SPM_URL`).
+        // The framework is produced by a Build Phase inside this very
+        // xcodebuild run, so the capture envs have to ride along on it:
+        // they propagate xcodebuild → shell Build Phase → `whisker
+        // build-ios` subprocess → cargo, where the shims intercept rustc
+        // and the linker. `None` (not `HotPatchMode::HotReload`) runs
+        // xcodebuild without them and the loop falls back to full
+        // reloads.
+        if let Some(c) = capture {
+            let sim_triple = "aarch64-apple-ios-sim";
+            for (k, v) in whisker_build::capture_env_vars_for_triple(c, Some(sim_triple)) {
+                xc_cmd.env(k, v);
+            }
         }
+        // Forward cargo features through to the Build Phase's
+        // `whisker build-ios` invocation as a space-separated list. The
+        // pbxproj's shell script expands each entry into `--features <feat>`
+        // before invoking the binary. `whisker run` puts `whisker/hot-reload`
+        // here so the user dylib carries the dev-runtime WebSocket client;
+        // without that the app never reports `aslr_reference` and every
+        // patch falls through to a full reload + relaunch.
+        if !features.is_empty() {
+            xc_cmd.env("WHISKER_FEATURES", features.join(" "));
+        }
+        let xc_status = run_filtered(xc_cmd, SimctlNoise::Xcodebuild)
+            .await
+            .context("spawn xcodebuild")?;
+        if !xc_status.success() {
+            xc_step.fail(format!("{xc_status}"));
+            anyhow::bail!("xcodebuild build failed ({xc_status})");
+        }
+        // Recorded after the build: xcodebuild itself rewrites files in the project.
+        match crate::ios_native_cache::fingerprint(&native_inputs) {
+            Ok(fp) => crate::ios_native_cache::record(&derived, &fp),
+            Err(e) => whisker_build::ui::debug(format!("native input fingerprint failed: {e:#}")),
+        }
+        xc_step.done("");
     }
-    // Forward cargo features through to the Build Phase's
-    // `whisker build-ios` invocation as a space-separated list. The
-    // pbxproj's shell script expands each entry into `--features <feat>`
-    // before invoking the binary. `whisker run` puts `whisker/hot-reload`
-    // here so the user dylib carries the dev-runtime WebSocket client;
-    // without that the app never reports `aslr_reference` and every
-    // patch falls through to a full reload + relaunch.
-    if !features.is_empty() {
-        xc_cmd.env("WHISKER_FEATURES", features.join(" "));
-    }
-    let xc_status = run_filtered(xc_cmd, SimctlNoise::Xcodebuild)
-        .await
-        .context("spawn xcodebuild")?;
-    if !xc_status.success() {
-        xc_step.fail(format!("{xc_status}"));
-        anyhow::bail!("xcodebuild build failed ({xc_status})");
-    }
-    xc_step.done("");
     whisker_build::ui::section("Launch");
 
-    let app_path = derived
-        .join("Build/Products/Debug-iphonesimulator")
-        .join(format!("{}.app", p.scheme));
+    let app_path = crate::ios_native_cache::app_path(&derived, &p.scheme);
     if !app_path.is_dir() {
         anyhow::bail!(
             "expected {}.app missing under {} after build",
@@ -616,7 +674,7 @@ async fn ios_install_and_launch(
     let device = p
         .device_override
         .clone()
-        .or_else(pick_available_iphone)
+        .or_else(|| pick_available_simulator("iPhone "))
         .unwrap_or_else(|| "iPhone 17 Pro".into());
     let boot_step = whisker_build::ui::step(whisker_build::ui::OperationKind::Boot, device.clone());
     let mut boot_cmd = Command::new("xcrun");
@@ -630,7 +688,7 @@ async fn ios_install_and_launch(
     );
     let mut install_cmd = Command::new("xcrun");
     install_cmd
-        .args(["simctl", "install", "booted"])
+        .args(["simctl", "install", simulator_target(p)])
         .arg(&app_path);
     let install = run_filtered(install_cmd, SimctlNoise::Other)
         .await
@@ -641,10 +699,38 @@ async fn ios_install_and_launch(
     }
     install_step.done("");
 
-    ios_launch(p, dev_port, dev_token).await
+    ios_launch(p, &app_path, dev_port, dev_token).await
 }
 
-async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Result<()> {
+fn ios_derived_data(workspace_root: &Path, package: &str) -> PathBuf {
+    workspace_root
+        .join("target/.whisker/ios-derived")
+        .join(package)
+}
+
+async fn built_bundle_id(app: &Path) -> Result<String> {
+    let info = app.join("Info.plist");
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(&info)
+        .output()
+        .await
+        .context("spawn plutil")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{} has no CFBundleIdentifier",
+        info.display()
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+async fn ios_launch(
+    p: &IosParams,
+    app: &Path,
+    dev_port: u16,
+    dev_token: Option<&str>,
+) -> Result<()> {
+    let bundle_id = built_bundle_id(app).await?;
     // `SIMCTL_CHILD_<NAME>` shows up as `<NAME>` inside the launched
     // app's env — that's how the dev-runtime finds us.
     //
@@ -654,18 +740,16 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
     // terminate` first would print `Simulator device failed to
     // terminate <bundle>.` on every cold start, where the app is
     // installed but not running; the flag handles that silently.
-    let launch_step = whisker_build::ui::step(
-        whisker_build::ui::OperationKind::Launch,
-        p.bundle_id.clone(),
-    );
+    let launch_step =
+        whisker_build::ui::step(whisker_build::ui::OperationKind::Launch, bundle_id.clone());
     let mut launch_cmd = Command::new("xcrun");
     launch_cmd
         .args([
             "simctl",
             "launch",
             "--terminate-running-process",
-            "booted",
-            &p.bundle_id,
+            simulator_target(p),
+            &bundle_id,
         ])
         // The Simulator shares the host loopback, so it dials the
         // dev-server's bind port directly. Honors `--bind <port>`.
@@ -683,7 +767,7 @@ async fn ios_launch(p: &IosParams, dev_port: u16, dev_token: Option<&str>) -> Re
         .context("spawn simctl launch")?;
     if !launch.success() {
         launch_step.fail(format!("{launch}"));
-        anyhow::bail!("simctl launch {} failed ({launch})", p.bundle_id);
+        anyhow::bail!("simctl launch {} failed ({launch})", bundle_id);
     }
     launch_step.done("");
     Ok(())
@@ -704,7 +788,13 @@ fn use_current_whisker_cli(command: &mut Command) -> Result<()> {
 /// machine. `pick_available_iphone()` returns `None` if simctl isn't
 /// available or the output doesn't parse; the caller substitutes a
 /// hard-coded default.
-fn pick_available_iphone() -> Option<String> {
+/// The overridden device, or whichever simulator is booted.
+fn simulator_target(p: &IosParams) -> &str {
+    p.device_override.as_deref().unwrap_or("booted")
+}
+
+/// First available simulator whose name starts with `family` (`"iPhone "`, `"iPad "`).
+pub fn pick_available_simulator(family: &str) -> Option<String> {
     let out = std::process::Command::new("xcrun")
         .args(["simctl", "list", "devices", "available"])
         .output()
@@ -712,18 +802,16 @@ fn pick_available_iphone() -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        // Lines look like:  iPhone 17 Pro (UDID...) (Shutdown)
-        let Some((name, _rest)) = trimmed.split_once(" (") else {
-            continue;
-        };
-        if name.starts_with("iPhone ") {
-            return Some(name.to_string());
-        }
-    }
-    None
+    first_simulator_named(&String::from_utf8(out.stdout).ok()?, family)
+}
+
+fn first_simulator_named(simctl_list: &str, family: &str) -> Option<String> {
+    simctl_list.lines().find_map(|line| {
+        // `iPad Pro 13-inch (M5) (<UDID>) (Shutdown)`: names can hold parentheses too.
+        let (rest, _state) = line.trim().rsplit_once(" (")?;
+        let (name, _udid) = rest.rsplit_once(" (")?;
+        name.starts_with(family).then(|| name.to_string())
+    })
 }
 
 #[cfg(test)]
@@ -733,8 +821,6 @@ mod tests {
     fn android_params() -> AndroidParams {
         AndroidParams {
             project_dir: PathBuf::from("/tmp/x"),
-            application_id: "rs.whisker.examples.helloworld".into(),
-            launcher_activity: ".MainActivity".into(),
             abi: "arm64-v8a".into(),
         }
     }
@@ -790,6 +876,17 @@ mod tests {
     }
 
     #[test]
+    fn the_launcher_starts_an_activity_whose_package_differs_from_the_app_id() {
+        let output = "1 activities found:\n  Activity #0:\n    priority=0 preferredOrder=0\n    \
+                      org.demo.dev/org.demo.MainActivity\n";
+        assert_eq!(
+            launcher_component(output, "org.demo.dev"),
+            Some("org.demo.dev/org.demo.MainActivity")
+        );
+        assert_eq!(launcher_component(output, "org.demo"), None);
+    }
+
+    #[test]
     fn android_install_errors_when_apk_missing() {
         let p = android_params();
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -798,7 +895,21 @@ mod tests {
         let err = rt
             .block_on(async { android_install_and_launch(&p, 9876, None).await })
             .unwrap_err();
-        assert!(err.to_string().contains("APK missing"), "got: {err:#}");
+        assert!(err.to_string().contains("no APK"), "got: {err:#}");
+    }
+
+    #[test]
+    fn simulator_names_keep_their_parentheses() {
+        let list = "== Devices ==\n-- iOS 26.2 --\n    iPhone 17 Pro (C21C6F65-13BD-45A0-A12A-E1361CBA4109) (Booted) \n    iPad Pro 13-inch (M5) (D586676F-B52F-4E60-A830-33ACDF433D90) (Shutdown) \n";
+        assert_eq!(
+            first_simulator_named(list, "iPad ").as_deref(),
+            Some("iPad Pro 13-inch (M5)")
+        );
+        assert_eq!(
+            first_simulator_named(list, "iPhone ").as_deref(),
+            Some("iPhone 17 Pro")
+        );
+        assert_eq!(first_simulator_named(list, "Apple Watch "), None);
     }
 
     #[test]

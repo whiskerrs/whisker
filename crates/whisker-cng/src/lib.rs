@@ -12,25 +12,29 @@
 //! });
 //! ```
 
+mod app_icon;
 mod runner;
 mod selection;
-pub use runner::{GenerationReport, GenerationTarget, PlatformSync, run};
+pub use app_icon::{AppIcon, AppIconConfig};
+pub use runner::{GenerationReport, GenerationTarget, Overwrite, PlatformSync, run};
 pub use selection::CargoSelection;
 #[cfg(feature = "generate")]
 mod generator;
 #[cfg(feature = "generate")]
-pub use generator::sync_for_target;
+pub use generator::WHISKER_SDK_VERSION;
 #[cfg(feature = "generate")]
-mod project;
+mod generate;
 #[cfg(feature = "generate")]
-pub use project::{generate, generate_with_runner, generate_with_selection, run_store};
+pub use generate::{generate, generate_with_runner, generate_with_selection, run_store};
 
 #[cfg(feature = "generate")]
 pub mod android;
 #[cfg(feature = "generate")]
+mod application;
+#[cfg(feature = "generate")]
 mod background;
 #[cfg(feature = "generate")]
-pub mod compose;
+mod contract;
 #[cfg(feature = "generate")]
 pub mod dependency_graph;
 #[cfg(feature = "generate")]
@@ -48,167 +52,51 @@ pub mod ios;
 #[cfg(feature = "generate")]
 pub mod ios_modules;
 #[cfg(feature = "generate")]
+mod link_modules;
+#[cfg(feature = "generate")]
 pub mod macos;
 #[cfg(feature = "generate")]
 pub mod modules;
 #[cfg(feature = "generate")]
-mod plugin_order;
+mod overwrites;
 #[cfg(feature = "generate")]
-pub mod plugins;
+mod plugin_order;
 #[cfg(feature = "generate")]
 pub mod project_compose;
 #[cfg(feature = "generate")]
 mod render;
 #[cfg(feature = "generate")]
+mod target_dir;
+#[cfg(feature = "generate")]
+mod verbatim;
+#[cfg(feature = "generate")]
 pub mod web;
 
 #[cfg(feature = "generate")]
-pub use android::{AndroidInputs, sync as sync_android};
+pub use android::{AndroidInputs, kotlin_module_glue, sync as sync_android};
 #[cfg(feature = "generate")]
-pub use compose::{EnabledTargets, Engine, SubprocessPlugin};
-#[cfg(feature = "generate")]
-pub use dependency_graph::ProjectDependencyGraph;
+pub use dependency_graph::{PackageFolders, ProjectDependencyGraph};
 #[cfg(feature = "generate")]
 pub use discovery::{DiscoveredPlugin, discover_plugins};
 #[cfg(feature = "generate")]
-pub use ios::{IosInputs, sync as sync_ios};
+pub use ios::IosInputs;
 #[cfg(feature = "generate")]
-pub use macos::{MacosInputs, sync as sync_macos};
+pub use macos::MacosInputs;
 #[cfg(feature = "generate")]
 pub use modules::{
     ModulePlatform, NativeManifestKind, ResolvedModule, ResolvedNativeManifest,
-    ResolvedPlatformImplementation, ResolvedRustHostSource, ResolvedRustModuleContribution,
-    build_modules_report, discover as discover_modules, refresh_gradle_module_cache,
+    ResolvedPlatformImplementation, discover as discover_modules,
 };
 #[cfg(feature = "generate")]
-pub use project_compose::{ProjectComposition, ProjectEngine, ProjectStep};
+pub use project_compose::{ProjectComposition, ProjectEngine};
 #[cfg(feature = "generate")]
-pub use web::{WebInputs, sync as sync_web};
+pub use target_dir::cargo_target_dir;
+#[cfg(feature = "generate")]
+#[doc(hidden)]
+pub use verbatim::without_verbatim_prefix;
+#[cfg(feature = "generate")]
+pub use web::WebInputs;
 pub use whisker_config::*;
-
-/// One Cargo module crate and target definition wired into a generated Rust Host.
-#[derive(Clone, Debug, serde::Serialize)]
-#[cfg(feature = "generate")]
-pub struct RustElementModuleInput {
-    /// Cargo package name of the platform-neutral element crate.
-    pub package: String,
-    /// Absolute platform-neutral module crate directory.
-    pub crate_path: std::path::PathBuf,
-    /// Git source of the element crate, which is otherwise linked by path.
-    pub git: Option<GitSource>,
-    /// Registry version of the element crate, which is otherwise linked by path.
-    pub registry_version: Option<String>,
-    /// Cargo package name of the target Host library.
-    pub host_package: String,
-    /// Cargo source of the target Host library.
-    pub host_dependency: RustHostDependency,
-}
-
-/// Cargo dependency source selected for a Rust Host contribution.
-#[derive(Clone, Debug, serde::Serialize)]
-#[cfg(feature = "generate")]
-pub enum RustHostDependency {
-    /// Nested package available in a local path or git checkout.
-    Path(std::path::PathBuf),
-    /// Separately published Host package at the common module's version.
-    Registry { version: String },
-    /// Package in the same git repository as its module crate.
-    Git(GitSource),
-}
-
-#[cfg(feature = "generate")]
-fn rust_element_module_dependencies(modules: &[RustElementModuleInput]) -> String {
-    modules
-        .iter()
-        .map(|module| {
-            let host_dependency = match &module.host_dependency {
-                RustHostDependency::Path(path) => {
-                    format!("path = {:?}", path.display().to_string())
-                }
-                RustHostDependency::Registry { version } => {
-                    format!("version = {:?}", format!("={version}"))
-                }
-                RustHostDependency::Git(git) => git.dependency_fields(),
-            };
-            // A path into the registry cache is a different source than the application's
-            // registry requirement, so the element would be registered twice.
-            let crate_dependency = match (&module.git, &module.registry_version) {
-                (Some(git), _) => git.dependency_fields(),
-                (None, Some(version)) => format!("version = {:?}", format!("={version}")),
-                (None, None) => format!("path = {:?}", module.crate_path.display().to_string()),
-            };
-            format!(
-                "{} = {{ package = {:?}, {}, default-features = false }}\n{} = {{ package = {:?}, {} }}",
-                module.package,
-                module.package,
-                crate_dependency,
-                module.host_package,
-                module.host_package,
-                host_dependency,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[cfg(feature = "generate")]
-fn rust_element_module_config(modules: &[RustElementModuleInput]) -> String {
-    modules
-        .iter()
-        .map(|module| {
-            format!(
-                "\n            .with_module(\n                {}::__whisker_element_module_definition(),\n                {}::__whisker_module_definition(),\n            )",
-                rust_crate_name(&module.package),
-                rust_crate_name(&module.host_package),
-            )
-        })
-        .collect()
-}
-
-#[cfg(feature = "generate")]
-fn rust_crate_name(package: &str) -> String {
-    package
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-#[cfg(all(test, feature = "generate"))]
-mod rust_host_dependency_tests {
-    use super::*;
-
-    #[test]
-    fn registry_host_dependency_is_pinned_to_the_common_module_version() {
-        let dependencies = rust_element_module_dependencies(&[RustElementModuleInput {
-            package: "whisker-example".into(),
-            crate_path: "/cargo/registry/whisker-example-1.2.3".into(),
-            git: None,
-            registry_version: Some("1.2.3".into()),
-            host_package: "whisker-example-web".into(),
-            host_dependency: RustHostDependency::Registry {
-                version: "1.2.3".into(),
-            },
-        }]);
-
-        assert!(dependencies.contains(
-            "whisker-example-web = { package = \"whisker-example-web\", version = \"=1.2.3\" }"
-        ));
-        assert!(
-            !dependencies
-                .contains("whisker-example-web = { package = \"whisker-example-web\", path =")
-        );
-        assert!(dependencies.contains(
-            "whisker-example = { package = \"whisker-example\", version = \"=1.2.3\", default-features = false }"
-        ));
-        assert!(!dependencies.contains("/cargo/registry"));
-    }
-}
 
 #[cfg(feature = "generate")]
 mod project_files;

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking:** `RouterPluginConfig`. The plugin has no options.
+
 ## [0.13.4](https://github.com/whiskerrs/whisker/compare/whisker-router-v0.13.3...whisker-router-v0.13.4) - 2026-09-05
 
 ### Fixed

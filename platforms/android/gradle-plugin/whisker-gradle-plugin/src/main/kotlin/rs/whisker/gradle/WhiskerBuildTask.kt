@@ -14,8 +14,7 @@ import javax.inject.Inject
 // single (variant, abi) pair.
 //
 // The Rust binary handles the actual heavy lifting — cargo
-// cross-compile, `.so` post-processing, module-system gradle
-// subproject emission. This task exists so Gradle can:
+// cross-compile, `.so` post-processing. This task exists so Gradle can:
 //
 //   * declare `jniLibs/<abi>/` as an `@OutputDirectory` (Gradle
 //     knows what to clean + which AGP task this feeds into),
@@ -44,7 +43,7 @@ abstract class WhiskerBuildTask : DefaultTask() {
     abstract val packageName: Property<String>
 
     /// `debug` or `release` — maps to cargo `--profile`. AGP variants
-    /// carry their own debuggable/release marker which `WhiskerPlugin`
+    /// carry their own debuggable/release marker which `WhiskerProjectPlugin`
     /// flattens into one of those two strings here.
     @get:Input
     abstract val profile: Property<String>
@@ -83,7 +82,11 @@ abstract class WhiskerBuildTask : DefaultTask() {
                     "(re-open Android Studio after install so it picks up the new PATH).",
             )
         }
-        val ws = workspace.get().asFile.absolutePath
+        val ws = workspace.get().asFile
+        check(ws.isDirectory) {
+            "$ws does not exist. If the project has moved, run `whisker run android` to " +
+                "generate the Android project again."
+        }
         // AGP's `addGeneratedSourceDirectory(task, ::jniLibsDir)`
         // hands the entire `jniLibsDir` to mergeJniLibFolders as a
         // jniLibs source root — and that contract demands an

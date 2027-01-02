@@ -44,8 +44,7 @@ needs rustdoc that meets the following bar.
 4. **A "Why" or "Trade-off" section** when the design isn't obvious.
    Half of the rustdoc-improvement wins come from naming the
    tension the API resolves — see [`whisker::owner`](../crates/whisker-runtime/src/reactive/owner.rs)
-   or [`whisker::Player`](../packages/whisker-audio/src/lib.rs) for
-   the pattern.
+   for the pattern.
 
 5. **Cross-references** via `[`name`]` / `[`name`](path)`. Don't
    repeat content that already lives on the linked type — point.

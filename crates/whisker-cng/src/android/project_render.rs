@@ -3,12 +3,15 @@
 use super::*;
 use crate::project_files::{check_destination, insert};
 use anyhow::ensure;
-use whisker_plugin::project::*;
+use whisker_plugin::project::{__private::android_modules, *};
 
 /// A final Android declaration plus generation context outside the native model.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AndroidProjectInputs {
-    pub project: AndroidProjectIr,
+    pub project: AndroidProject,
+    /// Where the modules of packages are.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -51,17 +54,21 @@ pub fn sync_project(out: &Path, inputs: &AndroidProjectInputs) -> Result<bool> {
 /// Render structured settings and stage resources. Reject overlapping ownership
 /// instead of silently allowing a staged file to mask a generated build/manifest.
 pub fn render_project(inputs: &AndroidProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
-    ProjectIr::Android(Box::new(inputs.project.clone())).validate_structure()?;
+    Project::Android(Box::new(inputs.project.clone())).validate_structure()?;
     let p = &inputs.project;
     let mut files = BTreeMap::new();
-    put(&mut files, "settings.gradle.kts", settings(p)?)?;
+    put(
+        &mut files,
+        "settings.gradle.kts",
+        settings(p, &inputs.packages)?,
+    )?;
     put(&mut files, "build.gradle.kts", script(&p.root_build, "")?)?;
     let mut properties = String::new();
     for (k, v) in &p.properties {
         properties.push_str(&format!("{}={}\n", property(k), property(v)));
     }
     put(&mut files, "gradle.properties", properties)?;
-    for (id, m) in &p.modules {
+    for (id, m) in &android_modules(p) {
         if !matches!(m.kind, AndroidModuleKind::External { .. }) {
             put(
                 &mut files,
@@ -187,7 +194,14 @@ fn script(s: &GradleBuildScript, generated: &str) -> Result<String> {
         lines(&s.statements)
     ))
 }
-fn settings(p: &AndroidProjectIr) -> Result<String> {
+/// Gradle ignores a missing folder, which happens when Cargo selects another version of a package.
+const INCLUDE_PACKAGE_MODULE: &str = r#"fun includePackageModule(id: String, folder: File) {
+    check(folder.isDirectory) { "$folder does not exist. Run `whisker run android` to generate this project again." }
+    include(id)
+    project(id).projectDir = folder
+}
+"#;
+fn settings(p: &AndroidProject, packages: &crate::PackageFolders) -> Result<String> {
     let s = &p.settings;
     let m = &s.plugin_management;
     let includes = |paths: &[ProjectPath]| {
@@ -248,7 +262,7 @@ fn settings(p: &AndroidProjectIr) -> Result<String> {
         block("android", &sdk(&s.android_sdk, true)?),
         includes(&s.included_builds)
     );
-    for (id, m) in &p.modules {
+    for (id, m) in &android_modules(p) {
         body += &format!(
             "include({})\nproject({}).projectDir = file({})\n",
             quote(id),
@@ -267,6 +281,26 @@ fn settings(p: &AndroidProjectIr) -> Result<String> {
             );
             body += &format!("project({}).buildFileName = {}\n", quote(id), quote(name));
         }
+    }
+    if !p.package_modules.is_empty() {
+        body += INCLUDE_PACKAGE_MODULE;
+    }
+    for (id, source) in &p.package_modules {
+        let folder = packages
+            .resolve(source)
+            .with_context(|| format!("find the Gradle module {id}"))?;
+        ensure!(
+            ["build.gradle.kts", "build.gradle"]
+                .iter()
+                .any(|name| folder.join(name).is_file()),
+            "the Gradle module {id} has no build script in {}",
+            folder.display()
+        );
+        body += &format!(
+            "includePackageModule({}, file({}))\n",
+            quote(id),
+            quote(&folder.display().to_string())
+        );
     }
     body += &lines(&s.statements);
     Ok(body)

@@ -1,637 +1,281 @@
-//! `whisker-input` — cross-platform text-input component.
-//!
-//! **API shape — 2 (Component + ref-bound handle).** A native UI
-//! element ([`Input`]) backed by native controls on every Host,
-//! with a Leptos-style **two-way binding**
-//! as the headline API plus a typed imperative handle ([`InputRef`])
-//! bound on mount via `element_ref:` for `focus` / `blur` / `clear` /
-//! `setValue`.
-//!
-//! The native element tag is `whisker-input:Input` (the crate name is
-//! auto-prepended by `#[whisker::module_element]`).
-//!
-//! ## Usage
-//!
-//! ### Two-way binding (headline)
+//! A text field drawn by the platform.
 //!
 //! ```ignore
 //! use whisker::prelude::*;
 //! use whisker_input::Input;
 //!
-//! #[whisker::main]
-//! fn app() -> Element {
-//!     let text = RwSignal::new(String::new());
-//!     render! {
-//!         View(style: css!(flex_direction: FlexDirection::Column)) {
-//!             Input(
-//!                 text: text,
-//!                 placeholder: "Type something…",
-//!                 style: css!(height: px(44), font_size: px(16)),
-//!             )
-//!             // The bound signal updates on every keystroke.
-//!             Text(value: computed(move || format!("You typed: {}", text.get())))
-//!         }
+//! let text = signal(String::new());
+//! render! {
+//!     View(style: css!(flex_direction: FlexDirection::Column)) {
+//!         Input(
+//!             text: text,
+//!             placeholder: "Type something…",
+//!             style: css!(height: px(44), font_size: px(16)),
+//!         )
+//!         Text(value: computed(move || format!("You typed: {}", text.get())))
 //!     }
 //! }
 //! ```
 //!
-//! ### Controlled (escape hatch)
-//!
-//! Pass `value:` (a read-only [`Signal<String>`]) instead of `text:`
-//! and drive writeback yourself from `on_input`:
+//! `text` follows what the user types, and a new value shows up in the field. To change the text
+//! on the way, pass `value` instead and write it back in `on_input`:
 //!
 //! ```ignore
-//! let value = signal(String::new());
+//! let code = signal(String::new());
 //! render! {
-//!     Input(
-//!         value: value,
-//!         on_input: move |s: String| value.set(s.to_uppercase()),
-//!     )
+//!     Input(value: code, on_input: move |typed: String| code.set(typed.to_uppercase()))
 //! }
 //! ```
 //!
-//! ### Multiline
+//! A reference gives access to [`focus`](Input::focus), [`blur`](Input::blur), and
+//! [`clear`](Input::clear):
 //!
 //! ```ignore
-//! Input(text: notes, multiline: true, lines: 4,
-//!       placeholder: "Notes…",
-//!       style: css!(min_height: px(96)))
-//! ```
-//!
-//! ### Secure (password)
-//!
-//! ```ignore
-//! Input(text: password, secure: true, placeholder: "Password")
-//! ```
-//!
-//! ### Imperative handle
-//!
-//! ```ignore
-//! let field = InputRef::new();
+//! let field = ElementRef::<Input>::new();
 //! render! {
-//!     View(style: css!(flex_direction: FlexDirection::Row)) {
-//!         Input(text: text, input_ref: field.clone())
-//!         Text(value: "Clear", on_tap: {
-//!             let field = field.clone();
-//!             move |_| field.clear()
-//!         })
+//!     View {
+//!         Input(text: text, element_ref: field)
+//!         View(on_tap: move |_| field.clear()) { Text(value: "Clear") }
 //!     }
 //! }
 //! ```
 //!
-//! ## Props
+//! # Size and style
 //!
-//! | Prop               | Type                                  | Default       | Description |
-//! |--------------------|---------------------------------------|---------------|-------------|
-//! | `text`             | `RwSignal<String>`                    | —             | Two-way bound value. Updates on every keystroke. |
-//! | `value`            | `Signal<String>`                      | —             | Controlled read (escape hatch; ignored if `text` is set). |
-//! | `on_input`         | `Fn(String)`                          | —             | Fires every keystroke with the new full text. |
-//! | `on_change`        | `Fn(String)`                          | —             | Fires when editing ends / value committed. |
-//! | `on_focus`         | `Fn()`                                | —             | Field gained focus. |
-//! | `on_blur`          | `Fn()`                                | —             | Field lost focus. |
-//! | `on_submit`        | `Fn(String)`                          | —             | Return / done key pressed. |
-//! | `placeholder`      | `Signal<String>`                      | `""`          | Placeholder text shown when empty. |
-//! | `multiline`        | `bool`                                | `false`       | Single-line field vs multiline area. |
-//! | `auto_size`        | `bool`                                | `false`       | Measure content at its layout width; respects min/max size and overrides `lines`. Otherwise the intrinsic height is one line, or `lines` when multiline. |
-//! | `on_size_change`   | `Fn(InputSize)`                        | —             | Final size after padding, borders, and style constraints. |
-//! | `lines`            | `u32`                                 | unset (`0`)   | Visible line count for the intrinsic height (multiline only). |
-//! | `secure`           | `bool`                                | `false`       | Mask Input (password entry). |
-//! | `editable`         | `bool`                                | `true`        | Allow editing. |
-//! | `auto_focus`       | `bool`                                | `false`       | Focus + raise keyboard on mount. |
-//! | `max_length`       | `u32`                                 | unset (`0`)   | Maximum character count. |
-//! | `keyboard_type`    | [`KeyboardType`]                      | `Default`     | On-screen keyboard layout. |
-//! | `return_key`       | [`ReturnKey`]                         | `Default`     | Return-key label / action. |
-//! | `auto_capitalize`  | [`AutoCapitalize`]                    | `Sentences`   | Keyboard auto-capitalization (`None` for handles / emails). |
-//! | `autocorrect`      | `bool`                                | `true`        | Automatic typo replacement (`false` for identifiers). |
-//! | `spell_check`      | `bool`                                | `true`        | Spell-check underline / suggestion strip (`false` for identifiers). |
-//! | `caret_color`      | `Signal<String>`                      | `""`          | Cursor color (CSS color string). |
-//! | `placeholder_color`| `Signal<String>`                      | `"#999999"`   | Placeholder text color. |
-//! | `selection_color`  | `Signal<String>`                      | `""`          | Selection-highlight color. |
-//! | `style`            | `Style`                              | empty          | Structured Whisker CSS declarations. |
-//! | `input_ref`        | [`InputRef`]                          | —             | Imperative handle (see [Methods](#methods)). |
+//! Without a height in `style`, a field is one line high, or `lines` when it is `multiline`. With
+//! `auto_size` it grows with its text up to `max_height`.
 //!
-//! ## Styling
+//! The field uses `color`, the font, `line_height`, `letter_spacing`, and `text_align` of `style`
+//! and of its parents. The colors of the caret, the placeholder, and the selection are props,
+//! because CSS has no single property for them.
 //!
-//! Box layout and **text** styling flow through the standard `style:`
-//! CSS cascade — `width` / `height` / `padding` / `border` /
-//! `background-color` / `border-radius`, plus the text properties the
-//! native field honors: `color`, `font-size`, `font-weight`,
-//! `text-align`.
-//!
-//! The cursor / placeholder / selection colors are **explicit props**
-//! ([`caret_color`](InputProps), [`placeholder_color`](InputProps),
-//! [`selection_color`](InputProps)) rather than CSS, because the shared
-//! style cascade only controls the module element's generic presentation;
-//! it does not reach private subviews, so these
-//! sub-element colors must be passed as attributes the native view
-//! reads directly.
-//!
-//! ## Methods
-//!
-//! Hold an [`InputRef`], pass `input_ref:` to the component, then:
-//!
-//! - [`InputRef::focus`] — focus the field + raise the keyboard.
-//! - [`InputRef::blur`] — resign focus + dismiss the keyboard.
-//! - [`InputRef::clear`] — clear the text to empty.
-//! - [`InputRef::set_value`] — replace the text imperatively.
-//!
-//! Read the current text from the bound `text` signal or from an input event.
-//! Component commands are deliberately one-way and do not return state.
-//!
-//! ## Native source
-//!
-//! Contributors: the matching platform module lives at
-//!
-//! - iOS: `packages/whisker-input/ios/Sources/WhiskerInput/InputModule.swift`
-//!   (view: `InputView.swift`)
-//! - Android: `packages/whisker-input/android/src/main/kotlin/rs/whisker/elements/input/InputModule.kt`
-//!   (view: `WhiskerInputView.kt`)
-//! - Web: `packages/whisker-input/web/src/lib.rs`
-//! - macOS: the iOS sources, with `InputView+AppKit.swift`
-//! - Linux: `packages/whisker-input/linux/src/lib.rs`
-//! - Windows: `packages/whisker-input/windows/InputModule.cpp`
+//! | Platform | One line | `multiline` |
+//! |---|---|---|
+//! | iOS | `UITextField` | `UITextView`, without `placeholder` and `secure` |
+//! | macOS | `NSTextField` | `NSTextView`, without `placeholder` and `secure` |
+//! | Android | `EditText` | `EditText` |
+//! | Web | `<input>` | `<textarea>`, unless `secure` |
+//! | Linux | `GtkText` | `GtkTextView`, without `secure` |
+//! | Windows | `TextBox` or `PasswordBox` | `TextBox`, without `secure` |
 
-mod measurement;
+use std::cell::Cell;
 
-use whisker::platform_module::WhiskerValue;
+use whisker::focus::{Focusable, note_blurred, note_focused};
 use whisker::prelude::*;
-use whisker::{Callback, ElementRef, Signal, Style};
+use whisker::runtime::view::observe_layout;
+use whisker::{Callback, Style};
 
-/// The input's final border-box size in logical pixels, including padding and border.
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+mod linux;
+mod view;
+
+use view::{InputContent, InputView};
+
+/// The size of an [`Input`] in logical pixels, with its padding and border.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputSize {
     pub width: f32,
     pub height: f32,
 }
 
-/// Payload of an input event (`input` / `change` / `submit`).
-///
-/// The native view dispatches the event with the field's current text
-/// under `detail.value`; both platforms deliver that same shape. Every
-/// field is `#[serde(default)]` so a partial / mismatched body degrades
-/// to an empty string rather than dropping the handler call.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[non_exhaustive]
-pub struct InputEvent {
-    /// The event body's `detail` dict.
-    #[serde(default)]
-    pub detail: InputDetail,
-}
-
-/// The `detail` of an [`InputEvent`] — carries the field's current
-/// text under the `value` key.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[non_exhaustive]
-pub struct InputDetail {
-    /// The field's current full text.
-    #[serde(default)]
-    pub value: String,
-}
-
-impl InputEvent {
-    /// The field's current text — shorthand for `self.detail.value`.
-    pub fn value(&self) -> &str {
-        &self.detail.value
-    }
-
-    /// Take ownership of the field's current text.
-    pub fn into_value(self) -> String {
-        self.detail.value
-    }
-}
-
-/// On-screen keyboard layout for an [`Input`]. Variant wire strings
-/// are locked against the native modules' string dispatch.
-///
-/// `#[non_exhaustive]` so a future keyboard type can be added without
-/// breaking exhaustive matches downstream.
+/// The on-screen keyboard of an [`Input`].
+#[whisker::data]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum KeyboardType {
-    /// `"default"` — the standard full keyboard. The default.
     #[default]
     Default,
-    /// `"number"` — numeric keypad (integers).
+    /// Digits.
     Number,
-    /// `"decimal"` — numeric keypad with a decimal point.
+    /// Digits and the decimal separator.
     Decimal,
-    /// `"email"` — keyboard tuned for email entry (`@`, `.`).
     Email,
-    /// `"phone"` — telephone-style keypad.
     Phone,
-    /// `"url"` — keyboard tuned for URL entry (`/`, `.com`).
     Url,
 }
 
-impl KeyboardType {
-    /// Canonical wire string the native view dispatches on.
-    pub const fn as_attr(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Number => "number",
-            Self::Decimal => "decimal",
-            Self::Email => "email",
-            Self::Phone => "phone",
-            Self::Url => "url",
-        }
-    }
-}
-
-/// Return-key label / action for an [`Input`]. Variant wire strings
-/// are locked against the native modules' string dispatch.
-///
-/// `#[non_exhaustive]` so a future return-key type can be added
-/// without breaking exhaustive matches downstream.
+/// The label of the return key on the on-screen keyboard of an [`Input`].
+#[whisker::data]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum ReturnKey {
-    /// `"default"` — the platform's default return key. The default.
     #[default]
     Default,
-    /// `"done"` — a "Done" key.
     Done,
-    /// `"go"` — a "Go" key.
     Go,
-    /// `"next"` — a "Next" key (advance to the next field).
     Next,
-    /// `"search"` — a "Search" key.
     Search,
-    /// `"send"` — a "Send" key.
     Send,
 }
 
-impl ReturnKey {
-    /// Canonical wire string the native view dispatches on.
-    pub const fn as_attr(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Done => "done",
-            Self::Go => "go",
-            Self::Next => "next",
-            Self::Search => "search",
-            Self::Send => "send",
-        }
-    }
-}
-
-/// Auto-capitalization behaviour for an [`Input`]. Controls whether the
-/// on-screen keyboard auto-shifts to uppercase as the user types.
-///
-/// The default is [`Sentences`](Self::Sentences) — the platform-typical
-/// "capitalize the first letter of each sentence" behaviour. Identifier
-/// fields (handles, emails, URLs, usernames) should set
-/// [`None`](Self::None) so the very first character isn't forced upper.
-///
-/// Variant wire strings are locked against the native modules' string
-/// dispatch. `#[non_exhaustive]` so a future mode can be added without
-/// breaking exhaustive matches downstream.
+/// When the on-screen keyboard of an [`Input`] switches to capital letters by itself.
+#[whisker::data]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum AutoCapitalize {
-    /// `"sentences"` — capitalize the first letter of each sentence.
-    /// The default; matches the platform standard for prose entry.
+    /// At the start of a sentence.
     #[default]
     Sentences,
-    /// `"none"` — never auto-capitalize. Use for handles / emails /
-    /// URLs / any case-sensitive identifier.
+    /// Never, as needed for user names, e-mail addresses, and URLs.
     None,
-    /// `"words"` — capitalize the first letter of every word.
+    /// At the start of a word.
     Words,
-    /// `"characters"` — capitalize every character (all-caps).
+    /// Always.
     Characters,
 }
 
-impl AutoCapitalize {
-    /// Canonical wire string the native view dispatches on.
-    pub const fn as_attr(self) -> &'static str {
-        match self {
-            Self::Sentences => "sentences",
-            Self::None => "none",
-            Self::Words => "words",
-            Self::Characters => "characters",
-        }
-    }
+/// A text field. The [crate documentation](crate) shows how to use it.
+#[derive(Clone, Copy, Default)]
+pub struct Input {
+    view: ElementRef<InputView>,
 }
 
-/// Typed imperative handle for a mounted [`Input`].
-///
-/// Wraps the framework-internal `ElementRef` bound on mount when
-/// passed as the component's `input_ref:` prop. Methods dispatch the
-/// matching platform command through `ElementRef::command`. Commands
-/// are ordered, one-way operations; these convenience methods swallow
-/// "not mounted" / platform errors.
-///
-/// `Clone` produces a shared handle (same backing arena slot), so the
-/// same handle can drive multiple event closures.
-#[derive(Copy, Clone)]
-pub struct InputRef {
-    r: ElementRef,
-}
-
-impl InputRef {
-    /// Allocate a fresh, unbound handle. Pass it to the component's
-    /// `input_ref:` prop in `render!` to bind it on mount.
-    pub fn new() -> Self {
-        Self {
-            r: ElementRef::new(),
-        }
-    }
-
-    /// The underlying `ElementRef`. Framework-internal — the [`input`]
-    /// component reads it to wire the element's `element_ref:`. App code holds
-    /// the `InputRef` and calls the methods below.
-    #[doc(hidden)]
-    pub fn r(&self) -> ElementRef {
-        self.r
-    }
-
-    /// Focus the field and raise the keyboard. No-op if the element
-    /// isn't mounted yet.
+impl Input {
+    /// Focuses the field, which shows the on-screen keyboard.
     pub fn focus(&self) {
-        let _ = self.r.command("focus", WhiskerValue::Null);
+        self.view.focus();
     }
 
-    /// Resign focus and dismiss the keyboard. No-op if the element
-    /// isn't mounted or isn't focused.
+    /// Takes the focus away from the field, which hides the on-screen keyboard.
     pub fn blur(&self) {
-        let _ = self.r.command("blur", WhiskerValue::Null);
+        self.view.blur();
     }
 
-    /// Clear the text to empty. No-op if the element isn't mounted.
-    ///
-    /// Note: this does NOT write back through a bound `text` signal —
-    /// the native view clears its own text, and the resulting `input`
-    /// event (if the platform emits one) drives the signal update.
-    /// For a guaranteed signal update prefer `text.set(String::new())`.
+    /// Empties the field. `text` and `on_input` receive the empty text.
     pub fn clear(&self) {
-        let _ = self.r.command("clear", WhiskerValue::Null);
-    }
-
-    /// Replace the field's text imperatively. No-op if the element
-    /// isn't mounted.
-    ///
-    /// The native view treats this the same as an external `value`
-    /// change: it only re-sets its text when `v` differs from what it
-    /// currently shows, so the cursor doesn't jump on a no-op write.
-    pub fn set_value(&self, v: &str) {
-        let _ = self.r.command(
-            "setValue",
-            WhiskerValue::map([("value", WhiskerValue::String(v.to_string()))]),
-        );
+        self.view.clear();
     }
 }
 
-impl Default for InputRef {
-    fn default() -> Self {
-        Self::new()
+impl Focusable for Input {
+    fn focus(&self) {
+        self.view.focus();
+    }
+
+    fn blur(&self) {
+        self.view.blur();
     }
 }
 
-#[doc(hidden)]
-#[whisker::module_element(
-    name = "whisker-input:Input",
-    measurement = Custom(measurement::payload),
-    text_style = true,
-    commands = [
-        ("focus", Null),
-        ("blur", Null),
-        ("clear", Null),
-        ("setValue", Map),
-    ],
-)]
-pub fn native_input(
-    value: Signal<String>,
-    placeholder: Signal<String>,
-    placeholder_color: Signal<String>,
-    caret_color: Signal<String>,
-    selection_color: Signal<String>,
-    multiline: Signal<bool>,
-    auto_size: Signal<bool>,
-    lines: Signal<i32>,
-    secure: Signal<bool>,
-    editable: Signal<bool>,
-    auto_focus: Signal<bool>,
-    max_length: Signal<i32>,
-    keyboard_type: Signal<String>,
-    return_key: Signal<String>,
-    auto_capitalize: Signal<String>,
-    autocorrect: Signal<bool>,
-    spell_check: Signal<bool>,
-    style: Style,
-    on_input: InputEvent,
-    on_change: InputEvent,
-    on_focus: (),
-    on_blur: (),
-    on_submit: InputEvent,
-) {
-}
-
-/// Element schema exported for generated Host bootstrap.
-#[doc(hidden)]
-pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
-    whisker::ElementModuleDefinition::new(
-        env!("CARGO_PKG_NAME"),
-        [native_input_schema::element_provider()],
-    )
-}
-
-/// `whisker-input:Input` — a native text field with Leptos-style
-/// two-way binding.
-///
-/// See the [crate docs](crate) for usage, the full prop table, and
-/// styling notes.
-#[allow(clippy::too_many_arguments)]
 #[component]
 pub fn input(
-    /// Two-way bound value (headline API). Updates on every keystroke.
+    /// Follows what the user types, and is shown when the app changes it.
     text: Option<RwSignal<String>>,
-    /// Controlled read (escape hatch). Ignored when `text` is set.
+    /// The text to show, for an app that writes it back in `on_input`. `text` wins over it.
     value: Option<Signal<String>>,
-    /// Fires every keystroke with the new full text.
+    /// Receives the whole text after each edit. `text` already has it.
     on_input: Option<Callback<String>>,
-    /// Fires when editing ends / the value is committed.
+    /// Receives the text when editing ends.
     on_change: Option<Callback<String>>,
-    /// Field gained focus.
     on_focus: Option<Callback<()>>,
-    /// Field lost focus.
     on_blur: Option<Callback<()>>,
-    /// Return / done key pressed; carries the current text.
-    /// Web and Desktop also submit multiline inputs with Command/Ctrl + Enter.
+    /// Receives the text when the return key is pressed. With `multiline`, the Web and desktops
+    /// use Command or Ctrl with the return key.
     on_submit: Option<Callback<String>>,
-    /// Placeholder text shown when the field is empty.
+    /// Shown while the field is empty.
     placeholder: Option<Signal<String>>,
-    /// Multiline area vs single-line field.
-    #[prop(default = false)]
-    multiline: bool,
-    /// Measures content height under the current layout width; CSS min/max height still apply.
+    #[prop(default = false)] multiline: bool,
+    /// Lets the height follow the text, within `min_height` and `max_height` of `style`.
     #[prop(default = false)]
     auto_size: bool,
-    /// Reports the final input border-box size after layout, in logical pixels.
+    /// Receives the size after each layout that changed it.
     on_size_change: Option<Callback<InputSize>>,
-    /// Fixed visible line count (multiline only); ignored when auto_size is enabled.
+    /// The height in lines with `multiline`, unless `auto_size` is set.
     lines: Option<u32>,
-    /// Mask Input (password entry).
+    /// Hides what is typed, for a password.
     #[prop(default = false)]
     secure: bool,
-    /// Allow editing.
-    #[prop(default = true)]
-    editable: bool,
-    /// Focus + raise the keyboard on mount.
+    #[prop(default = true)] editable: bool,
+    /// Focuses the field when it appears.
     #[prop(default = false)]
     auto_focus: bool,
-    /// Maximum character count.
+    /// The largest number of characters. `0` is no limit.
     max_length: Option<u32>,
-    /// On-screen keyboard layout.
-    #[prop(default = KeyboardType::Default)]
-    keyboard_type: KeyboardType,
-    /// Return-key label / action.
-    #[prop(default = ReturnKey::Default)]
-    return_key: ReturnKey,
-    /// Keyboard auto-capitalization. Defaults to
-    /// [`Sentences`](AutoCapitalize::Sentences); set
-    /// [`None`](AutoCapitalize::None) for handles / emails / URLs.
-    #[prop(default = AutoCapitalize::Sentences)]
-    auto_capitalize: AutoCapitalize,
-    /// Automatic typo replacement as the user types. Defaults to `true`
-    /// (the platform standard for prose); set `false` for handles /
-    /// emails / URLs / any case- or spelling-sensitive identifier.
-    ///
-    /// iOS maps this to `UITextField.autocorrectionType` (`true` →
-    /// `.default`, `false` → `.no`); Android to the `inputType`
-    /// `TYPE_TEXT_FLAG_AUTO_CORRECT` flag.
+    #[prop(default = KeyboardType::Default)] keyboard_type: KeyboardType,
+    #[prop(default = ReturnKey::Default)] return_key: ReturnKey,
+    #[prop(default = AutoCapitalize::Sentences)] auto_capitalize: AutoCapitalize,
+    /// Replaces mistyped words. Turn it off for user names and other identifiers.
     #[prop(default = true)]
     autocorrect: bool,
-    /// Spelling / suggestion assistance — the iOS red-underline spell
-    /// check and the Android keyboard suggestion strip. Defaults to
-    /// `true`; set `false` to suppress both for identifier fields.
-    ///
-    /// iOS maps this to `UITextField.spellCheckingType` (`true` →
-    /// `.default`, `false` → `.no`); Android to the *inverse* of the
-    /// `inputType` `TYPE_TEXT_FLAG_NO_SUGGESTIONS` flag.
+    /// Marks mistyped words and suggests others. Turn it off for user names and other identifiers.
     #[prop(default = true)]
     spell_check: bool,
-    /// Cursor color (CSS color string).
+    /// In CSS notation, like the other two colors.
     caret_color: Option<Signal<String>>,
-    /// Placeholder text color (CSS color string). Defaults to `#999999` on every Host.
+    /// `#999999` by default.
     placeholder_color: Option<Signal<String>>,
-    /// Selection-highlight color (CSS color string).
     selection_color: Option<Signal<String>>,
-    /// Standard structured Whisker style.
     style: Option<Style>,
-    /// Imperative handle ([`InputRef`]).
-    input_ref: Option<InputRef>,
+    #[prop(default = ElementRef::new())] element_ref: ElementRef<Input>,
 ) -> Element {
-    // Priority: `text` (two-way) → `value` (controlled) → empty, fed down as
-    // a `Signal::Dynamic` so an external write re-applies natively. No
-    // cursor-jump / echo guard is needed here: the native view only re-sets
-    // its displayed text when the incoming value differs from what it shows.
-    let value_prop: Signal<String> = {
-        Signal::Dynamic(computed(move || {
-            if let Some(t) = text {
-                t.get()
-            } else if let Some(v) = &value {
-                v.get()
-            } else {
-                String::new()
-            }
-        }))
+    let shown: Signal<String> = match (text, value) {
+        (Some(text), _) => text.into(),
+        (None, Some(value)) => value,
+        (None, None) => Signal::default(),
     };
+    let content: Signal<InputContent> = if auto_size {
+        computed(move || InputContent::text(shown.get(), multiline, secure)).into()
+    } else {
+        InputContent::lines(multiline, lines).into()
+    };
+    let max_length = i32::try_from(max_length.unwrap_or(0)).unwrap_or(i32::MAX);
 
-    // Update the bound `text` signal BEFORE calling the user's `on_input`, so
-    // reads inside that callback already see the new value.
-    let on_input_cb = {
-        move |ev: InputEvent| {
-            let new = ev.into_value();
-            if let Some(t) = text {
-                t.set(new.clone());
-            }
-            if let Some(cb) = on_input {
-                cb.run(new);
-            }
-        }
+    let element = render! {
+        InputView(
+            element_ref: element_ref.view,
+            text: shown,
+            content: content,
+            placeholder: placeholder.unwrap_or_default(),
+            placeholder_color: placeholder_color.unwrap_or_else(|| "#999999".into()),
+            caret_color: caret_color.unwrap_or_default(),
+            selection_color: selection_color.unwrap_or_default(),
+            multiline: multiline,
+            secure: secure,
+            editable: editable,
+            auto_focus: auto_focus,
+            max_length: max_length,
+            keyboard_type: keyboard_type,
+            return_key: return_key,
+            auto_capitalize: auto_capitalize,
+            autocorrect: autocorrect,
+            spell_check: spell_check,
+            style: style.clone().unwrap_or_default(),
+            on_edit: move |typed: String| {
+                if let Some(text) = text {
+                    text.set(typed.clone());
+                }
+                if let Some(on_input) = on_input {
+                    on_input.run(typed);
+                }
+            },
+            on_commit: move |text| {
+                if let Some(on_change) = on_change {
+                    on_change.run(text);
+                }
+            },
+            on_focus: move |()| {
+                note_focused(element_ref);
+                if let Some(on_focus) = on_focus {
+                    on_focus.call();
+                }
+            },
+            on_blur: move |()| {
+                note_blurred(element_ref);
+                if let Some(on_blur) = on_blur {
+                    on_blur.call();
+                }
+            },
+            on_submit: move |text| {
+                if let Some(on_submit) = on_submit {
+                    on_submit.run(text);
+                }
+            },
+        )
     };
-    let on_change_cb = {
-        move |ev: InputEvent| {
-            if let Some(cb) = on_change {
-                cb.run(ev.into_value());
-            }
-        }
-    };
-    // Mint an internal handle when the caller passed none, so the field still
-    // registers itself in the focused-element registry below.
-    let element_ref = input_ref
-        .as_ref()
-        .map(|h| h.r())
-        .unwrap_or_else(ElementRef::new);
-
-    let on_focus_cb = {
-        move || {
-            // `whisker-router` reads this registry to blur/restore this exact
-            // input across a navigation.
-            whisker::focus::note_focused(element_ref);
-            if let Some(cb) = on_focus {
-                cb.call();
-            }
-        }
-    };
-    let on_blur_cb = {
-        move || {
-            whisker::focus::note_blurred(element_ref);
-            if let Some(cb) = on_blur {
-                cb.call();
-            }
-        }
-    };
-    let on_submit_cb = {
-        move |ev: InputEvent| {
-            if let Some(cb) = on_submit {
-                cb.run(ev.into_value());
-            }
-        }
-    };
-
-    let placeholder_prop: Signal<String> = placeholder.unwrap_or_default();
-    let caret_color_prop: Signal<String> = caret_color.unwrap_or_default();
-    let placeholder_color_prop: Signal<String> =
-        placeholder_color.unwrap_or_else(|| Signal::from("#999999".to_owned()));
-    let selection_color_prop: Signal<String> = selection_color.unwrap_or_default();
-    let style_prop: Style = style.clone().unwrap_or_default();
-
-    // `0` is the "unset" sentinel for `lines` / `max_length`.
-    let lines_attr = i32::try_from(lines.unwrap_or(0)).unwrap_or(i32::MAX);
-    let max_length_attr = i32::try_from(max_length.unwrap_or(0)).unwrap_or(i32::MAX);
-    let keyboard_type_attr = keyboard_type.as_attr().to_string();
-    let return_key_attr = return_key.as_attr().to_string();
-    let auto_capitalize_attr = auto_capitalize.as_attr().to_string();
-    let mut builder = NativeInput::builder()
-        .value(value_prop)
-        .placeholder(placeholder_prop)
-        .placeholder_color(placeholder_color_prop)
-        .caret_color(caret_color_prop)
-        .selection_color(selection_color_prop)
-        .multiline(multiline)
-        .auto_size(auto_size)
-        .lines(if auto_size { 0 } else { lines_attr })
-        .secure(secure)
-        .editable(editable)
-        .auto_focus(auto_focus)
-        .max_length(max_length_attr)
-        .keyboard_type(keyboard_type_attr)
-        .return_key(return_key_attr)
-        .auto_capitalize(auto_capitalize_attr)
-        .autocorrect(autocorrect)
-        .spell_check(spell_check)
-        .style(style_prop)
-        .on_input(on_input_cb)
-        .on_change(on_change_cb)
-        .on_focus(on_focus_cb)
-        .on_blur(on_blur_cb)
-        .on_submit(on_submit_cb);
-
-    if let Some(callback) = on_size_change {
-        let previous = std::cell::Cell::new(None);
-        whisker::runtime::view::observe_layout(
-            builder.__element(),
+    if let Some(on_size_change) = on_size_change {
+        let previous = Cell::new(None);
+        observe_layout(
+            element,
             Box::new(move |layout| {
                 let rect = layout.geometry.border_box;
                 let size = InputSize {
@@ -639,96 +283,295 @@ pub fn input(
                     height: rect.height,
                 };
                 if previous.replace(Some(size)) != Some(size) {
-                    callback.run(size);
+                    on_size_change.run(size);
                 }
             }),
         );
     }
-    builder = builder.element_ref(element_ref);
-
-    builder.build()
+    element
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
 
-    #[test]
-    fn component_schema_declares_only_one_way_commands() {
-        let schema = native_input_schema::schema();
-        assert_eq!(schema.name, "whisker-input:Input");
+    use whisker::css::{Color, Direction, FontStyle, TextAlign};
+    use whisker::event::Size;
+    use whisker::test::{mount, set_host, settled};
+    use whisker::{Handlers, MeasureSpace, ViewContext, focus};
+
+    use super::*;
+    use crate::view::InputViewSpec;
+
+    whisker::runtime_local! {
+        static MEASURED: RefCell<Vec<InputContent>> = RefCell::default();
+    }
+
+    struct Fake {
+        calls: RefCell<Vec<String>>,
+        handlers: Handlers<InputView>,
+    }
+
+    impl Fake {
+        fn called(&self, call: impl Into<String>) {
+            self.calls.borrow_mut().push(call.into());
+        }
+    }
+
+    impl InputViewSpec for Fake {
+        fn new(context: ViewContext<InputView>) -> Self {
+            Self {
+                calls: RefCell::default(),
+                handlers: context.handlers,
+            }
+        }
+
+        fn set_text(&self, text: &str) {
+            self.called(format!("text {text}"));
+        }
+
+        fn set_placeholder(&self, _: &str) {}
+
+        fn set_placeholder_color(&self, color: &str) {
+            self.called(format!("placeholder color {color}"));
+        }
+
+        fn set_caret_color(&self, _: &str) {}
+        fn set_selection_color(&self, _: &str) {}
+        fn set_multiline(&self, _: bool) {}
+        fn set_secure(&self, _: bool) {}
+        fn set_editable(&self, _: bool) {}
+        fn set_auto_focus(&self, _: bool) {}
+
+        fn set_max_length(&self, max_length: i32) {
+            self.called(format!("max length {max_length}"));
+        }
+
+        fn set_keyboard_type(&self, _: KeyboardType) {}
+        fn set_return_key(&self, _: ReturnKey) {}
+        fn set_auto_capitalize(&self, _: AutoCapitalize) {}
+        fn set_autocorrect(&self, _: bool) {}
+        fn set_spell_check(&self, _: bool) {}
+        fn set_color(&self, _: Color) {}
+        fn set_font_family(&self, _: Option<&str>) {}
+        fn set_font_size(&self, _: f64) {}
+        fn set_font_weight(&self, _: i32) {}
+        fn set_font_style(&self, _: FontStyle) {}
+        fn set_line_height(&self, _: Option<f64>) {}
+        fn set_letter_spacing(&self, _: f64) {}
+        fn set_text_align(&self, _: TextAlign) {}
+        fn set_direction(&self, _: Direction) {}
+
+        fn focus(&self) {
+            self.called("focus");
+        }
+
+        fn blur(&self) {
+            self.called("blur");
+        }
+
+        fn clear(&self) {
+            self.called("clear");
+            self.handlers.edited(String::new());
+        }
+
+        fn measure(
+            content: InputContent,
+            _: Option<&str>,
+            size: f64,
+            _: i32,
+            _: FontStyle,
+            _: Option<f64>,
+            _: f64,
+            _: MeasureSpace,
+        ) -> Size {
+            let lines = content.text.split('\n').count();
+            MEASURED.with(|measured| measured.borrow_mut().push(content));
+            Size::new(10.0, lines as f64 * size)
+        }
+    }
+
+    /// The texts that were measured since the last call, without repetitions.
+    fn measured() -> BTreeSet<String> {
+        let measured = MEASURED.with(RefCell::take).into_iter();
+        measured.map(|content| content.text).collect()
+    }
+
+    fn texts<const N: usize>(texts: [&str; N]) -> BTreeSet<String> {
+        texts.map(String::from).into()
+    }
+
+    #[whisker::test]
+    async fn text_follows_the_field_before_on_input_runs() {
+        let fields = set_host::<InputView, Fake>();
+        let text = signal("a".to_owned());
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let typed = heard.clone();
+        mount(render! {
+            Input(
+                text: text,
+                max_length: 8u32,
+                on_input: move |new: String| typed.borrow_mut().push((new, text.get())),
+            )
+        });
+        settled().await;
+        let field = &fields.alive()[0];
         assert_eq!(
-            schema
-                .commands
-                .iter()
-                .map(|command| command.name.as_str())
-                .collect::<Vec<_>>(),
-            ["focus", "blur", "clear", "setValue"]
+            field.calls.take(),
+            ["text a", "placeholder color #999999", "max length 8"]
+        );
+        field.handlers.edited("ab".into());
+        settled().await;
+        assert_eq!(*heard.borrow(), [("ab".to_owned(), "ab".to_owned())]);
+        assert_eq!(field.calls.take(), ["text ab"]);
+    }
+
+    #[whisker::test]
+    async fn the_app_can_change_what_was_typed() {
+        let fields = set_host::<InputView, Fake>();
+        let value = signal(String::new());
+        mount(render! {
+            Input(value: value, on_input: move |typed: String| value.set(typed.to_uppercase()))
+        });
+        settled().await;
+        let field = &fields.alive()[0];
+        field.calls.take();
+        field.handlers.edited("ab".into());
+        settled().await;
+        assert_eq!(field.calls.take(), ["text AB"]);
+    }
+
+    #[whisker::test]
+    async fn events_reach_the_app() {
+        let fields = set_host::<InputView, Fake>();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let [changed, focused, blurred, submitted] = [(); 4].map(|()| heard.clone());
+        mount(render! {
+            View {
+                Input(
+                    on_change: move |text| changed.borrow_mut().push(format!("change {text}")),
+                    on_focus: move |()| focused.borrow_mut().push("focus".to_owned()),
+                    on_blur: move |()| blurred.borrow_mut().push("blur".to_owned()),
+                    on_submit: move |text| submitted.borrow_mut().push(format!("submit {text}")),
+                )
+                Input()
+            }
+        });
+        settled().await;
+        for field in fields.alive() {
+            field.handlers.focused();
+            field.handlers.submitted("a".into());
+            field.handlers.committed("a".into());
+            field.handlers.blurred();
+        }
+        settled().await;
+        assert_eq!(*heard.borrow(), ["focus", "submit a", "change a", "blur"]);
+    }
+
+    #[whisker::test]
+    async fn the_field_with_the_focus_is_known() {
+        let fields = set_host::<InputView, Fake>();
+        let shown = signal(true);
+        mount(render! {
+            View {
+                Show(when: move || shown.get()) { Input() }
+                Input()
+            }
+        });
+        settled().await;
+        let [first, second] = &fields.alive()[..] else {
+            panic!("two fields")
+        };
+        first.calls.take();
+        second.calls.take();
+        first.handlers.focused();
+        settled().await;
+        focus::focused().unwrap().blur();
+        settled().await;
+        assert_eq!(first.calls.take(), ["blur"]);
+        assert!(second.calls.take().is_empty());
+
+        first.handlers.blurred();
+        settled().await;
+        assert!(focus::focused().is_none());
+
+        first.handlers.focused();
+        settled().await;
+        shown.set(false);
+        settled().await;
+        assert!(focus::focused().is_none());
+    }
+
+    #[whisker::test]
+    async fn clear_empties_the_text_of_the_app() {
+        let fields = set_host::<InputView, Fake>();
+        let text = signal("abc".to_owned());
+        let input = ElementRef::<Input>::new();
+        mount(render! { Input(text: text, element_ref: input) });
+        settled().await;
+        fields.alive()[0].calls.take();
+        input.focus();
+        input.clear();
+        input.blur();
+        settled().await;
+        assert_eq!(text.get(), "");
+        assert_eq!(
+            fields.alive()[0].calls.take(),
+            ["focus", "clear", "blur", "text "]
         );
     }
 
-    #[test]
-    fn keyboard_type_wire_strings() {
-        assert_eq!(KeyboardType::Default.as_attr(), "default");
-        assert_eq!(KeyboardType::Number.as_attr(), "number");
-        assert_eq!(KeyboardType::Decimal.as_attr(), "decimal");
-        assert_eq!(KeyboardType::Email.as_attr(), "email");
-        assert_eq!(KeyboardType::Phone.as_attr(), "phone");
-        assert_eq!(KeyboardType::Url.as_attr(), "url");
+    #[whisker::test]
+    async fn typing_measures_only_with_auto_size() {
+        let fields = set_host::<InputView, Fake>();
+        let text = signal(String::new());
+        mount(render! {
+            View {
+                Input(text: text, multiline: true, lines: 3u32)
+                Input(text: text, lines: 3u32)
+            }
+        });
+        settled().await;
+        assert_eq!(measured(), texts(["\n\n", ""]));
+        fields.alive()[0].handlers.edited("a\nb".into());
+        settled().await;
+        assert!(measured().is_empty());
+
+        mount(render! {
+            View {
+                Input(text: text, multiline: true, auto_size: true, lines: 3u32)
+                Input(text: text, secure: true, auto_size: true)
+            }
+        });
+        settled().await;
+        assert_eq!(measured(), texts(["a\nb", "•••"]));
+        text.set("abcd".into());
+        settled().await;
+        assert_eq!(measured(), texts(["abcd", "••••"]));
     }
 
-    #[test]
-    fn return_key_wire_strings() {
-        assert_eq!(ReturnKey::Default.as_attr(), "default");
-        assert_eq!(ReturnKey::Done.as_attr(), "done");
-        assert_eq!(ReturnKey::Go.as_attr(), "go");
-        assert_eq!(ReturnKey::Next.as_attr(), "next");
-        assert_eq!(ReturnKey::Search.as_attr(), "search");
-        assert_eq!(ReturnKey::Send.as_attr(), "send");
-    }
-
-    #[test]
-    fn auto_capitalize_wire_strings() {
-        assert_eq!(AutoCapitalize::Sentences.as_attr(), "sentences");
-        assert_eq!(AutoCapitalize::None.as_attr(), "none");
-        assert_eq!(AutoCapitalize::Words.as_attr(), "words");
-        assert_eq!(AutoCapitalize::Characters.as_attr(), "characters");
-    }
-
-    #[test]
-    fn enum_defaults() {
-        assert_eq!(KeyboardType::default(), KeyboardType::Default);
-        assert_eq!(ReturnKey::default(), ReturnKey::Default);
-        assert_eq!(AutoCapitalize::default(), AutoCapitalize::Sentences);
-    }
-
-    #[test]
-    fn input_event_deserializes_detail_value() {
-        // Mirrors the native event body: { detail: { value: "<text>" } }.
-        let v = WhiskerValue::map([(
-            "detail",
-            WhiskerValue::map([("value", WhiskerValue::String("hello".into()))]),
-        )]);
-        let ev: InputEvent = v.deserialize_into().expect("deserialize InputEvent");
-        assert_eq!(ev.value(), "hello");
-        assert_eq!(ev.into_value(), "hello");
-    }
-
-    #[test]
-    fn input_event_empty_body_defaults_to_empty() {
-        // focus / blur carry no value: the native side emits an empty (or
-        // `detail`-less) body.
-        let empty: [(&str, WhiskerValue); 0] = [];
-        let ev: InputEvent = WhiskerValue::map(empty)
-            .deserialize_into()
-            .expect("empty map defaults");
-        assert_eq!(ev.value(), "");
-    }
-
-    #[test]
-    fn input_event_default_is_empty() {
-        // serde refuses to build a struct from a bare `null`, so `bind_typed`
-        // falls back to `E::default()` for a null body.
-        assert_eq!(InputEvent::default().value(), "");
+    #[whisker::test]
+    async fn the_size_is_reported_when_it_changes() {
+        let _fields = set_host::<InputView, Fake>();
+        let text = signal(String::new());
+        let sizes = Rc::new(RefCell::new(Vec::new()));
+        let seen = sizes.clone();
+        mount(render! {
+            Input(
+                text: text,
+                multiline: true,
+                auto_size: true,
+                on_size_change: move |size: InputSize| seen.borrow_mut().push(size.height),
+                style: css!(font_size: px(20), padding: px(5)),
+            )
+        });
+        settled().await;
+        text.set("a".into());
+        settled().await;
+        text.set("a\nb".into());
+        settled().await;
+        assert_eq!(*sizes.borrow(), [30.0, 50.0]);
     }
 }

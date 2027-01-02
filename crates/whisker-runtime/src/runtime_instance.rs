@@ -9,11 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::RuntimeContext;
+use crate::app_host::{self, Application, WindowContent};
 use crate::frame_timing::{FrameTiming, TimedProvider, now_if};
 use crate::module::{ModuleHost, with_module_host};
 use crate::reactive::{self, Owner};
-use crate::runtime_wake::RuntimeWakeHandle;
+use crate::runtime_wake::{RuntimeWake, RuntimeWakeHandle};
 use crate::view::{self, Element};
+use crate::window::{self, Window};
 use crate::{
     InputDispatch, ResourceEventApply, RuntimeFrame, RuntimeFrameError, RuntimeInputError,
     RuntimeResourceError, SurfaceRuntime,
@@ -59,13 +61,108 @@ mod tests {
     use whisker_style::{SpecifiedStyle, StyleEnvironment, StyleNumber, StyleProperty, StyleValue};
 
     #[test]
-    fn one_input_event_takes_one_surface_snapshot_for_text_and_style_updates() {
+    fn background_drive_resumes_a_task_started_by_a_module_event() {
+        __reset_for_tests();
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(79).unwrap(),
+            StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
+        );
+        let wake_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = std::sync::Arc::clone(&wake_count);
+        let runtime = RuntimeInstance::new(
+            surface,
+            RuntimeWakeHandle::new(move || {
+                wake.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let modules = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
+        let observed = Rc::new(Cell::new(0));
+        let subscription = Rc::new(RefCell::new(None::<ModuleSubscription>));
+        let (sender, receiver) = futures_channel::oneshot::channel();
+
+        with_module_host(&modules, || {
+            runtime
+                .mount({
+                    let observed = Rc::clone(&observed);
+                    let subscription = Rc::clone(&subscription);
+                    move || {
+                        let signal = RwSignal::new(0);
+                        let receiver = RefCell::new(Some(receiver));
+                        effect(move || observed.set(signal.get()));
+                        *subscription.borrow_mut() =
+                            Some(PlatformModule::named("demo").on_event("command", move |_| {
+                                let receiver = receiver.borrow_mut().take().unwrap();
+                                crate::task::spawn_local(async move {
+                                    signal.set(receiver.await.unwrap());
+                                });
+                            }));
+                        create_element(ElementTag::View)
+                    }
+                })
+                .unwrap();
+        });
+
+        assert!(
+            runtime
+                .dispatch_module_event(&modules, "demo", "command", WhiskerValue::Null)
+                .unwrap()
+        );
+        with_module_host(&modules, || runtime.drive_background()).unwrap();
+        assert_eq!(observed.get(), 0);
+
+        let before = wake_count.load(Ordering::Relaxed);
+        std::thread::spawn(move || sender.send(1).unwrap())
+            .join()
+            .unwrap();
+        assert!(wake_count.load(Ordering::Relaxed) > before);
+        assert_eq!(observed.get(), 0);
+        with_module_host(&modules, || runtime.drive_background()).unwrap();
+        assert_eq!(observed.get(), 1);
+
+        runtime.context.enter(|| subscription.borrow_mut().take());
+        runtime.unmount().unwrap();
+    }
+
+    #[test]
+    fn idle_background_drive_does_not_wake_the_runtime_again() {
+        __reset_for_tests();
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(80).unwrap(),
+            StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
+        );
+        let wake_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake = std::sync::Arc::clone(&wake_count);
+        let runtime = RuntimeInstance::new(
+            surface,
+            RuntimeWakeHandle::new(move || {
+                wake.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let modules = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
+        with_module_host(&modules, || {
+            runtime.mount(|| create_element(ElementTag::View)).unwrap();
+        });
+        with_module_host(&modules, || runtime.drive_background()).unwrap();
+
+        // A Host schedules another background drive for every wake, so an idle
+        // drive must not wake the runtime or it never stops driving.
+        let before = wake_count.load(Ordering::Relaxed);
+        for _ in 0..3 {
+            with_module_host(&modules, || runtime.drive_background()).unwrap();
+        }
+        assert_eq!(wake_count.load(Ordering::Relaxed), before);
+
+        runtime.unmount().unwrap();
+    }
+
+    #[test]
+    fn one_input_event_commits_once_for_text_and_style_updates() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
             SurfaceId::new(77).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -96,7 +193,7 @@ mod tests {
             })
             .unwrap();
 
-        surface.reset_surface_snapshot_count();
+        surface.reset_subtree_commit_count();
         runtime
             .dispatch_input(&InputEvent {
                 presentation_revision: None,
@@ -109,18 +206,18 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
     }
 
     #[test]
-    fn mounting_many_styled_elements_takes_one_surface_snapshot() {
+    fn mounting_many_styled_elements_commits_once() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
             SurfaceId::new(83).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        surface.reset_surface_snapshot_count();
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        surface.reset_subtree_commit_count();
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -139,7 +236,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
     }
 
     #[test]
@@ -149,7 +246,7 @@ mod tests {
             SurfaceId::new(77).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime
             .mount(|| {
                 let root = create_element(ElementTag::View);
@@ -198,8 +295,8 @@ mod tests {
             SurfaceId::new(78).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut first = RuntimeInstance::new(first_surface, RuntimeWakeHandle::new(|| {}));
-        let mut second = RuntimeInstance::new(second_surface, RuntimeWakeHandle::new(|| {}));
+        let first = RuntimeInstance::new(first_surface, RuntimeWakeHandle::new(|| {}));
+        let second = RuntimeInstance::new(second_surface, RuntimeWakeHandle::new(|| {}));
         let first_host = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
         let second_host = ModuleHost::new(|_, _, _, _, _| false, |_, _, _| {});
         let first_observed = Rc::new(Cell::new(0));
@@ -273,6 +370,50 @@ mod tests {
     }
 
     #[test]
+    fn one_drive_alternates_between_posted_closures_and_the_tasks_they_wake() {
+        __reset_for_tests();
+        let surface = SurfaceRuntime::new(
+            SurfaceId::new(81).unwrap(),
+            StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
+        );
+        let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        runtime.mount(|| create_element(ElementTag::View)).unwrap();
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runtime.context.enter(|| {
+            let dispatcher = crate::runtime_dispatcher().unwrap();
+            for step in 0..3 {
+                let (sender, receiver) = futures_channel::oneshot::channel();
+                let seen = Arc::clone(&order);
+                crate::task::spawn_local(async move {
+                    let _ = receiver.await;
+                    seen.lock().unwrap().push(format!("task {step}"));
+                });
+                let seen = Arc::clone(&order);
+                dispatcher.post(move || {
+                    seen.lock().unwrap().push(format!("closure {step}"));
+                    let _ = sender.send(());
+                });
+                dispatcher.post_tasks();
+                dispatcher.post_tasks();
+            }
+        });
+
+        runtime.drive_background().unwrap();
+
+        assert_eq!(
+            *order.lock().unwrap(),
+            [
+                "closure 0",
+                "task 0",
+                "closure 1",
+                "task 1",
+                "closure 2",
+                "task 2"
+            ]
+        );
+    }
+
+    #[test]
     fn reentrant_host_events_are_queued_and_drained_in_fifo_order() {
         __reset_for_tests();
         let surface = SurfaceRuntime::new(
@@ -281,7 +422,7 @@ mod tests {
         );
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake_count = Arc::clone(&wakes);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface.clone(),
             RuntimeWakeHandle::new(move || {
                 wake_count.fetch_add(1, Ordering::Relaxed);
@@ -358,7 +499,7 @@ mod tests {
             SurfaceId::new(81).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
         let ready = MeasurementReady {
             key: MeasurementKey::new(1).unwrap(),
@@ -402,7 +543,7 @@ mod tests {
             SurfaceId::new(82).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
 
         let dispatch = runtime
@@ -426,7 +567,7 @@ mod tests {
             SurfaceId::new(83).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let child = Rc::new(Cell::new(None));
         runtime
@@ -502,7 +643,7 @@ mod tests {
             SurfaceId::new(84).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let pressed = Rc::new(Cell::new(None));
         let captured = Rc::new(Cell::new(None));
@@ -607,7 +748,7 @@ mod tests {
             SurfaceId::new(85).unwrap(),
             StyleEnvironment::new(320.0, 100.0, 1.0, 14.0),
         );
-        let mut runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
+        let runtime = RuntimeInstance::new(surface.clone(), RuntimeWakeHandle::new(|| {}));
         let seen = Rc::new(RefCell::new(Vec::new()));
         let pressed = Rc::new(Cell::new(None));
         runtime
@@ -704,7 +845,7 @@ mod tests {
         );
         let wake_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let wake_observer = Arc::clone(&wake_count);
-        let mut runtime = RuntimeInstance::new(
+        let runtime = RuntimeInstance::new(
             surface.clone(),
             RuntimeWakeHandle::new(move || {
                 wake_observer.fetch_add(1, Ordering::Relaxed);
@@ -811,25 +952,31 @@ where
 {
 }
 
-/// One isolated, Host-driven Whisker application runtime.
+/// One window of a Host-driven Whisker application.
 ///
 /// The instance owns no thread or event loop. The Host retains this value and
-/// calls [`Self::drive_frame`] from its UI frame callback. Reactive state,
-/// local futures, view bookkeeping, and animation state are isolated by its
-/// [`RuntimeContext`] even when several instances share the same UI thread.
+/// calls [`Self::drive_frame`] from its UI frame callback.
 pub struct RuntimeInstance {
-    context: RuntimeContext,
+    context: Rc<RuntimeContext>,
+    /// Whether the runtime ends with this window.
+    owns_context: bool,
+    window: Rc<Window>,
     surface: SurfaceRuntime,
     wake: RuntimeWakeHandle,
-    owner: Option<Owner>,
-    lifecycle: RuntimeLifecycle,
+    owner: Cell<Option<Owner>>,
+    lifecycle: Cell<RuntimeLifecycle>,
+    /// A frame arrived while Rust was running.
+    frame_waiting: Rc<Cell<bool>>,
     pending_host_events: RefCell<VecDeque<PendingHostEvent>>,
     activations: RefCell<ActivationRecognizer>,
     wake_enabled: Arc<AtomicBool>,
     frame_timing: Cell<bool>,
+    /// `None` for a window that the app did not open itself.
+    content: Option<WindowContent>,
 }
 
 enum PendingHostEvent {
+    Presentation(Vec<HostPresentationUpdate>),
     Input {
         event: InputEvent,
         presentation: Vec<HostPresentationUpdate>,
@@ -842,6 +989,19 @@ enum PendingHostEvent {
     },
     Measurement(MeasurementReady),
     Resource(ResourceEvent),
+}
+
+/// Runs effects and ready tasks, and the `waiting` posted closures that come after them.
+pub(crate) fn run_tasks(mut waiting: usize) {
+    loop {
+        reactive::flush();
+        crate::task::run_until_stalled();
+        if waiting == 0 {
+            break;
+        }
+        waiting = crate::dispatch::continue_dispatches(waiting);
+    }
+    reactive::flush();
 }
 
 const HOST_EVENT_QUEUE_CAP: usize = 4096;
@@ -1072,13 +1232,49 @@ const TAP_SLOP: f32 = 10.0;
 const TAP_TIMEOUT_MS: f64 = 500.0;
 const LONGPRESS_TIMEOUT_MS: f64 = 500.0;
 
-impl RuntimeInstance {
-    #[cfg(test)]
-    pub(crate) fn with_context<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.context.enter(f)
+impl Drop for RuntimeInstance {
+    fn drop(&mut self) {
+        if self.owns_context || self.context.is_shut_down() {
+            return;
+        }
+        let context = self.context.clone();
+        let window = self.window.clone();
+        let close = move || {
+            if !context.is_shut_down() {
+                context.enter(|| window::close(&window));
+            }
+        };
+        if self.context.is_entered() {
+            self.context.after_leaving(close);
+        } else {
+            close();
+        }
+        self.leave_screen();
     }
-    /// Creates an unmounted runtime connected to one Host wake-up endpoint.
+}
+
+impl RuntimeInstance {
+    /// Creates an unmounted window with a runtime of its own, connected to one Host wake-up
+    /// endpoint.
     pub fn new(surface: SurfaceRuntime, wake: RuntimeWakeHandle) -> Self {
+        Self::create(None, surface, wake)
+    }
+
+    /// Creates an unmounted window that shares `context` with other windows.
+    #[doc(hidden)]
+    pub fn with_shared_context(
+        context: &Rc<RuntimeContext>,
+        surface: SurfaceRuntime,
+        wake: RuntimeWakeHandle,
+    ) -> Self {
+        Self::create(Some(context.clone()), surface, wake)
+    }
+
+    fn create(
+        shared: Option<Rc<RuntimeContext>>,
+        surface: SurfaceRuntime,
+        wake: RuntimeWakeHandle,
+    ) -> Self {
         let wake_enabled = Arc::new(AtomicBool::new(false));
         let gate = Arc::clone(&wake_enabled);
         let forwarded = wake.clone();
@@ -1087,16 +1283,70 @@ impl RuntimeInstance {
                 forwarded.wake();
             }
         });
+        let owns_context = shared.is_none();
+        let context = shared.unwrap_or_else(|| Rc::new(RuntimeContext::new(wake.clone())));
+        let (window, content) = context.enter_or_stay(|| {
+            let (id, content) = app_host::begin_window();
+            let window = Window::open(id, surface.clone(), wake.clone());
+            window::add(&window);
+            (window, content)
+        });
         Self {
-            context: RuntimeContext::new(wake.clone()),
+            context,
+            owns_context,
+            window,
             surface,
             wake,
-            owner: None,
-            lifecycle: RuntimeLifecycle::Created,
+            owner: Cell::new(None),
+            lifecycle: Cell::new(RuntimeLifecycle::Created),
+            frame_waiting: Rc::default(),
             pending_host_events: RefCell::new(VecDeque::new()),
             activations: RefCell::new(ActivationRecognizer::default()),
             wake_enabled,
             frame_timing: Cell::new(false),
+            content,
+        }
+    }
+
+    /// What to mount: the content from `window::open`, or that of `application`. `None` when
+    /// neither has any.
+    #[doc(hidden)]
+    pub fn content(&self, application: Application) -> Option<WindowContent> {
+        match (&self.content, application) {
+            (Some(content), _) => Some(content.clone()),
+            (None, Application::Window(content)) => Some(Rc::new(content)),
+            (None, Application::Startup(_)) => None,
+        }
+    }
+
+    /// Runs `f` as work of this window.
+    #[doc(hidden)]
+    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.context.enter(|| self.window.run_turn(f))
+    }
+
+    fn close(&self) {
+        self.context.enter(|| window::close(&self.window));
+        if self.owns_context {
+            self.context.shutdown();
+        }
+        self.leave_screen();
+    }
+
+    /// Lets this window drive the runtime.
+    fn come_on_screen(&self) {
+        self.wake_enabled.store(true, Ordering::Release);
+        if let Some(drivers) = self.context.drivers() {
+            drivers.add(Rc::as_ptr(&self.window) as usize, self.wake.clone());
+        }
+    }
+
+    /// Leaves the runtime to the other windows, or to the event loop.
+    fn leave_screen(&self) {
+        self.wake_enabled.store(false, Ordering::Release);
+        if let Some(drivers) = self.context.drivers() {
+            drivers.remove(Rc::as_ptr(&self.window) as usize);
+            drivers.wake();
         }
     }
 
@@ -1109,8 +1359,52 @@ impl RuntimeInstance {
     }
 
     /// Returns the current lifecycle state.
-    pub const fn lifecycle(&self) -> RuntimeLifecycle {
-        self.lifecycle
+    pub fn lifecycle(&self) -> RuntimeLifecycle {
+        self.lifecycle.get()
+    }
+
+    /// Whether this instance's Rust code is on the stack, below the caller.
+    ///
+    /// A Host sees `true` when a platform API that Rust called runs an event loop before it
+    /// returns. Events that arrive then wait inside this instance, frames wait with
+    /// [`Self::hold_frame`], and anything else with [`Self::after_current_work`].
+    #[doc(hidden)]
+    pub fn is_running(&self) -> bool {
+        self.context.is_entered()
+    }
+
+    /// Sets what [`crate::window_host`] returns in this window.
+    #[doc(hidden)]
+    pub fn set_host(&self, host: *mut std::ffi::c_void) {
+        self.window.host.set(host);
+    }
+
+    /// Runs `work` as soon as the Rust code that is running now has returned.
+    #[doc(hidden)]
+    pub fn after_current_work(&self, work: impl FnOnce() + 'static) {
+        self.context.after_leaving(work);
+    }
+
+    /// Returns `true` when a frame cannot run now because Rust is running. The Host is asked for
+    /// one frame afterwards, however many were held. In debug builds, `report` receives a message
+    /// for the developer when a module method is the reason.
+    #[doc(hidden)]
+    pub fn hold_frame(&self, report: impl FnOnce(&str)) -> bool {
+        if !self.is_running() {
+            return false;
+        }
+        if let Some(message) = crate::running_method::held_frame_message() {
+            report(&message);
+        }
+        if !self.frame_waiting.replace(true) {
+            let waiting = Rc::clone(&self.frame_waiting);
+            let wake = self.wake.clone();
+            self.after_current_work(move || {
+                waiting.set(false);
+                wake.wake();
+            });
+        }
+        true
     }
 
     /// Returns the retained surface driven by this instance.
@@ -1120,90 +1414,83 @@ impl RuntimeInstance {
 
     /// Runs application construction once and requests the initial frame.
     pub fn mount(
-        &mut self,
+        &self,
         application: impl FnOnce() -> Element,
     ) -> Result<Element, RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Created, "mount")?;
-        let surface = self.surface.clone();
-        let (owner, root) = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                crate::viewport::publish(surface.environment());
-                crate::drain_runtime_dispatches();
-                let owner = Owner::new(None);
-                let root = owner.with(application);
-                view::set_root(root);
-                reactive::component::discard_pending_mounts();
-                reactive::flush();
-                reactive::flush_mounts();
-                if let Err(error) = surface.finish_mutation_batch() {
-                    surface.defer_binding_error(error);
-                }
-                (owner, root)
-            })
+        let surface = &self.surface;
+        let (owner, root) = self.run(|| {
+            surface.begin_mutation_batch();
+            crate::viewport::publish(surface.environment());
+            crate::drain_runtime_dispatches();
+            let owner = Owner::new(None);
+            let root = owner.with(application);
+            view::set_root(root);
+            reactive::component::discard_pending_mounts();
+            reactive::flush();
+            reactive::flush_mounts();
+            if let Err(error) = surface.finish_mutation_batch() {
+                surface.defer_binding_error(error);
+            }
+            (owner, root)
         });
-        self.owner = Some(owner);
-        self.lifecycle = RuntimeLifecycle::Running;
-        self.wake_enabled.store(true, Ordering::Release);
+        self.owner.set(Some(owner));
+        self.lifecycle.set(RuntimeLifecycle::Running);
+        self.come_on_screen();
         self.wake.wake();
         Ok(root)
     }
 
     /// Suspends reactive effects and frame delivery while retaining state.
-    pub fn pause(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn pause(&self) -> Result<(), RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Running, "pause")?;
         self.wake_enabled.store(false, Ordering::Release);
         self.activations.borrow_mut().clear();
         self.surface.clear_active_pointers();
         self.pending_host_events.borrow_mut().clear();
-        let owner = self.owner.expect("a running runtime has a root owner");
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || owner.pause());
-        });
-        self.lifecycle = RuntimeLifecycle::Paused;
+        let owner = self
+            .owner
+            .get()
+            .expect("a running runtime has a root owner");
+        self.run(|| owner.pause());
+        self.lifecycle.set(RuntimeLifecycle::Paused);
+        self.leave_screen();
         Ok(())
     }
 
     /// Resumes a paused instance and requests a frame for deferred changes.
-    pub fn resume(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn resume(&self) -> Result<(), RuntimeLifecycleError> {
         self.require(RuntimeLifecycle::Paused, "resume")?;
-        self.wake_enabled.store(true, Ordering::Release);
-        let owner = self.owner.expect("a paused runtime has a root owner");
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                crate::drain_runtime_dispatches();
-                owner.resume();
-            });
+        self.come_on_screen();
+        let owner = self.owner.get().expect("a paused runtime has a root owner");
+        self.run(|| {
+            crate::drain_runtime_dispatches();
+            owner.resume();
         });
-        self.lifecycle = RuntimeLifecycle::Running;
+        self.lifecycle.set(RuntimeLifecycle::Running);
         self.wake.wake();
         Ok(())
     }
 
     /// Permanently disposes application ownership and retained nodes.
-    pub fn unmount(&mut self) -> Result<(), RuntimeLifecycleError> {
+    pub fn unmount(&self) -> Result<(), RuntimeLifecycleError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "unmount",
             });
         }
         let owner = self.owner.take().expect("a mounted runtime has an owner");
         self.wake_enabled.store(false, Ordering::Release);
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || owner.dispose());
-        });
+        self.run(|| owner.dispose());
         self.pending_host_events.borrow_mut().clear();
         self.activations.borrow_mut().clear();
         self.surface.clear_active_pointers();
-        self.context.shutdown();
-        self.lifecycle = RuntimeLifecycle::Unmounted;
+        self.close();
+        self.lifecycle.set(RuntimeLifecycle::Unmounted);
         Ok(())
     }
 
@@ -1215,7 +1502,7 @@ impl RuntimeInstance {
     /// runtime deliberately knows nothing about patch transports or dynamic
     /// libraries; it only provides the instance-scoped remount transaction.
     pub fn remount_root(
-        &mut self,
+        &self,
         application: impl FnOnce() -> Element,
     ) -> Result<Element, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, "remount the application root")
@@ -1226,27 +1513,25 @@ impl RuntimeInstance {
             .owner
             .take()
             .expect("a running runtime has a root owner");
-        let surface = self.surface.clone();
-        let result = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                previous.dispose();
-                let owner = Owner::new(None);
-                let root = owner.with(application);
-                view::set_root(root);
-                reactive::component::discard_pending_mounts();
-                reactive::flush();
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeInputError::Binding)
-                    .map_err(RuntimeEventError::Input)?;
-                Ok((owner, root))
-            })
+        let surface = &self.surface;
+        let result = self.run(|| {
+            surface.begin_mutation_batch();
+            previous.dispose();
+            let owner = Owner::new(None);
+            let root = owner.with(application);
+            view::set_root(root);
+            reactive::component::discard_pending_mounts();
+            reactive::flush();
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            Ok((owner, root))
         });
         match result {
             Ok((owner, root)) => {
-                self.owner = Some(owner);
+                self.owner.set(Some(owner));
                 self.wake.wake();
                 Ok(root)
             }
@@ -1255,8 +1540,8 @@ impl RuntimeInstance {
                 // lifecycle running would let later Host callbacks enter a
                 // half-mounted instance, so make the failure terminal.
                 self.wake_enabled.store(false, Ordering::Release);
-                self.lifecycle = RuntimeLifecycle::Unmounted;
-                self.context.shutdown();
+                self.lifecycle.set(RuntimeLifecycle::Unmounted);
+                self.close();
                 Err(error)
             }
         }
@@ -1293,20 +1578,18 @@ impl RuntimeInstance {
     ) -> Result<reactive::RemountStats, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, operation)
             .map_err(RuntimeEventError::Lifecycle)?;
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface.begin_mutation_batch();
-                reactive::error::reset_for_hot_patch();
-                let stats = remount();
-                reactive::flush();
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeInputError::Binding)
-                    .map_err(RuntimeEventError::Input)?;
-                Ok(stats)
-            })
+        let surface = &self.surface;
+        self.run(|| {
+            surface.begin_mutation_batch();
+            reactive::error::reset_for_hot_patch();
+            let stats = remount();
+            reactive::flush();
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            Ok(stats)
         })
     }
 
@@ -1327,16 +1610,8 @@ impl RuntimeInstance {
     ) -> Result<InputDispatch, RuntimeEventError> {
         self.require(RuntimeLifecycle::Running, "dispatch input")
             .map_err(RuntimeEventError::Lifecycle)?;
-        let stamped;
-        let event = if event.pointer.is_some() && event.presentation_revision.is_none() {
-            stamped = InputEvent {
-                presentation_revision: Some(self.surface.accepted_revision()),
-                ..event.clone()
-            };
-            &stamped
-        } else {
-            event
-        };
+        let stamped = self.stamp_revision(event);
+        let event = stamped.as_ref().unwrap_or(event);
         if self.context.is_entered() {
             if event.surface != self.surface.surface() {
                 return Err(RuntimeEventError::Input(
@@ -1350,6 +1625,14 @@ impl RuntimeInstance {
                 .validate()
                 .map_err(RuntimeInputError::InvalidInput)
                 .map_err(RuntimeEventError::Input)?;
+            // The Host needs the answer now, and a wheel that it goes on to scroll by must not
+            // also reach a listener later.
+            if event.kind == InputEventKind::Wheel {
+                if !presentation.is_empty() {
+                    self.enqueue_host_event(PendingHostEvent::Presentation(presentation.to_vec()))?;
+                }
+                return Ok(InputDispatch::default());
+            }
             self.enqueue_host_event(PendingHostEvent::Input {
                 event: event.clone(),
                 presentation: presentation.to_vec(),
@@ -1359,16 +1642,13 @@ impl RuntimeInstance {
                 ..InputDispatch::default()
             });
         }
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                crate::drain_runtime_dispatches();
-                let dispatch = self
-                    .dispatch_input_active(event, presentation)
-                    .map_err(RuntimeEventError::Input)?;
-                self.drain_pending_host_events()?;
-                Ok(dispatch)
-            })
+        self.run(|| {
+            crate::drain_runtime_dispatches();
+            let dispatch = self
+                .dispatch_input_active(event, presentation)
+                .map_err(RuntimeEventError::Input)?;
+            self.drain_pending_host_events()?;
+            Ok(dispatch)
         })
     }
 
@@ -1386,11 +1666,11 @@ impl RuntimeInstance {
         payload: WhiskerValue,
     ) -> Result<bool, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "dispatch a module event",
             }));
         }
@@ -1403,17 +1683,13 @@ impl RuntimeInstance {
             })?;
             return Ok(true);
         }
-        let surface = self.surface.clone();
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle == RuntimeLifecycle::Running {
-                    crate::drain_runtime_dispatches();
-                }
-                let dispatched =
-                    self.dispatch_module_event_active(modules, module, event, payload)?;
-                self.drain_pending_host_events()?;
-                Ok(dispatched)
-            })
+        self.run(|| {
+            if self.lifecycle.get() == RuntimeLifecycle::Running {
+                crate::drain_runtime_dispatches();
+            }
+            let dispatched = self.dispatch_module_event_active(modules, module, event, payload)?;
+            self.drain_pending_host_events()?;
+            Ok(dispatched)
         })
     }
 
@@ -1426,11 +1702,11 @@ impl RuntimeInstance {
         ready: &MeasurementReady,
     ) -> Result<DeferredMeasurementApply, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "apply deferred measurement",
             }));
         }
@@ -1438,18 +1714,15 @@ impl RuntimeInstance {
             self.enqueue_host_event(PendingHostEvent::Measurement(ready.clone()))?;
             return Ok(DeferredMeasurementApply::Queued);
         }
-        let surface = self.surface.clone();
-        let apply = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                if self.lifecycle == RuntimeLifecycle::Running {
-                    crate::drain_runtime_dispatches();
-                }
-                let apply = self.measurement_ready_active(ready)?;
-                self.drain_pending_host_events()?;
-                Ok(apply)
-            })
+        let apply = self.run(|| {
+            if self.lifecycle.get() == RuntimeLifecycle::Running {
+                crate::drain_runtime_dispatches();
+            }
+            let apply = self.measurement_ready_active(ready)?;
+            self.drain_pending_host_events()?;
+            Ok(apply)
         })?;
-        if self.lifecycle == RuntimeLifecycle::Running
+        if self.lifecycle.get() == RuntimeLifecycle::Running
             && matches!(apply, DeferredMeasurementApply::Applied { .. })
         {
             self.wake.wake();
@@ -1467,11 +1740,11 @@ impl RuntimeInstance {
         event: &ResourceEvent,
     ) -> Result<ResourceEventApply, RuntimeEventError> {
         if !matches!(
-            self.lifecycle,
+            self.lifecycle.get(),
             RuntimeLifecycle::Running | RuntimeLifecycle::Paused
         ) {
             return Err(RuntimeEventError::Lifecycle(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation: "apply resource completion",
             }));
         }
@@ -1483,18 +1756,38 @@ impl RuntimeInstance {
             self.enqueue_host_event(PendingHostEvent::Resource(event.clone()))?;
             return Ok(ResourceEventApply::Queued);
         }
-        let surface = self.surface.clone();
-        let apply = self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                let apply = self.resource_event_active(event)?;
-                self.drain_pending_host_events()?;
-                Ok(apply)
-            })
+        let apply = self.run(|| {
+            let apply = self.resource_event_active(event)?;
+            self.drain_pending_host_events()?;
+            Ok(apply)
         })?;
-        if self.lifecycle == RuntimeLifecycle::Running && apply == ResourceEventApply::Applied {
+        if self.lifecycle.get() == RuntimeLifecycle::Running && apply == ResourceEventApply::Applied
+        {
             self.wake.wake();
         }
         Ok(apply)
+    }
+
+    /// Drives pending tasks and effects without advancing animations or presenting a frame.
+    pub fn drive_background(&self) -> Result<(), RuntimeEventError> {
+        self.require(RuntimeLifecycle::Running, "drive background work")
+            .map_err(RuntimeEventError::Lifecycle)?;
+        let surface = &self.surface;
+        self.run(|| {
+            self.activations.borrow_mut().clear();
+            surface.clear_active_pointers();
+            let waiting = crate::dispatch::start_dispatches();
+            self.drain_pending_host_events()?;
+            surface.begin_mutation_batch();
+            run_tasks(waiting);
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .map_err(RuntimeInputError::Binding)
+                .map_err(RuntimeEventError::Input)?;
+            self.drain_pending_host_events()?;
+            Ok(())
+        })
     }
 
     /// Applies current Host viewport metrics, processes ready tasks and reactive
@@ -1516,92 +1809,86 @@ impl RuntimeInstance {
     ) -> Result<RuntimeDrive, RuntimeDriveError<Provider::Error, Sink::Error>> {
         self.require(RuntimeLifecycle::Running, "drive a frame")
             .map_err(RuntimeDriveError::Lifecycle)?;
-        let surface = self.surface.clone();
+        let surface = &self.surface;
         let start = now_if(self.frame_timing.get());
-        self.context.enter(|| {
-            view::with_installed_renderer(surface.renderer(), || {
-                surface
-                    .update_environment(environment)
-                    .map_err(RuntimeDriveError::Environment)?;
-                crate::viewport::publish(environment);
-                crate::drain_runtime_dispatches();
-                self.drain_pending_host_events()
-                    .map_err(RuntimeDriveError::HostEvent)?;
-                // Use the Host frame clock so idle, stationary pointers also
-                // reach the threshold without platform-specific recognizers.
-                let longpresses = self
-                    .activations
-                    .borrow_mut()
-                    .take_longpresses(timestamp_ms, surface.surface());
-                for event in longpresses {
-                    self.dispatch_input_active(&event, &[]).map_err(|error| {
-                        RuntimeDriveError::HostEvent(RuntimeEventError::Input(error))
-                    })?;
-                }
-                surface.begin_mutation_batch();
-                crate::anim_hook::step(timestamp_ms);
-                reactive::flush();
-                crate::tasks::run_until_stalled();
-                reactive::flush();
-                reactive::flush_mounts();
-                surface
-                    .finish_mutation_batch()
-                    .map_err(RuntimeDriveError::Binding)?;
-                let reactive_end = now_if(start.is_some());
-                surface
-                    .step_motion(timestamp_ms)
-                    .map_err(RuntimeDriveError::Motion)?;
+        self.run(|| {
+            surface
+                .update_environment(environment)
+                .map_err(RuntimeDriveError::Environment)?;
+            crate::viewport::publish(environment);
+            let waiting = crate::dispatch::start_dispatches();
+            self.drain_pending_host_events()
+                .map_err(RuntimeDriveError::HostEvent)?;
+            // Use the Host frame clock so idle, stationary pointers also
+            // reach the threshold without platform-specific recognizers.
+            let longpresses = self
+                .activations
+                .borrow_mut()
+                .take_longpresses(timestamp_ms, surface.surface());
+            for event in longpresses {
+                self.dispatch_input_active(&event, &[]).map_err(|error| {
+                    RuntimeDriveError::HostEvent(RuntimeEventError::Input(error))
+                })?;
+            }
+            surface.begin_mutation_batch();
+            crate::anim_hook::step(timestamp_ms);
+            run_tasks(waiting);
+            reactive::flush_mounts();
+            surface
+                .finish_mutation_batch()
+                .and_then(|()| surface.send_view_operations())
+                .map_err(RuntimeDriveError::Binding)?;
+            let reactive_end = now_if(start.is_some());
+            surface
+                .step_motion(timestamp_ms)
+                .map_err(RuntimeDriveError::Motion)?;
 
-                let pending_text_queries = surface.step_text_queries(timestamp_ms);
-                let mut timing = FrameTiming::default();
-                let mut present = std::time::Duration::ZERO;
-                let render_start = now_if(start.is_some());
-                let frame = surface
-                    .render_frame_timed(
-                        LayoutSize::new(
-                            environment.viewport_width(),
-                            environment.viewport_height(),
-                        ),
-                        environment_epoch,
-                        viewport_epoch,
-                        &mut TimedProvider {
-                            inner: measurement_provider,
-                            timing: start.is_some().then_some(&mut timing),
-                        },
-                        frame_sink,
-                        options,
-                        start.is_some().then_some(&mut present),
-                    )
-                    .map_err(RuntimeDriveError::Frame)?;
-                let render_time = render_start.map(|render_start| render_start.elapsed());
-                let recovery = matches!(frame.presentation, Some(ApplyResult::NeedSnapshot { .. }));
-                let pending_frame_application =
-                    frame.layout.has_layout() && surface.has_pending_frame_application();
-                let drained_events = self
-                    .drain_pending_host_events()
-                    .map_err(RuntimeDriveError::HostEvent)?;
-                let timing = start.zip(reactive_end).zip(render_time).map(
-                    |((start, reactive_end), render_time)| FrameTiming {
-                        total: start.elapsed(),
-                        reactive: reactive_end - start,
-                        layout: render_time.saturating_sub(present),
-                        present,
-                        ..timing
+            let pending_text_queries = surface.step_text_queries(timestamp_ms);
+            let mut timing = FrameTiming::default();
+            let mut present = std::time::Duration::ZERO;
+            let render_start = now_if(start.is_some());
+            let frame = surface
+                .render_frame_timed(
+                    LayoutSize::new(environment.viewport_width(), environment.viewport_height()),
+                    environment_epoch,
+                    viewport_epoch,
+                    &mut TimedProvider {
+                        inner: measurement_provider,
+                        timing: start.is_some().then_some(&mut timing),
                     },
-                );
-                Ok(RuntimeDrive {
-                    timing,
-                    frame,
-                    needs_frame: recovery
-                        || pending_frame_application
-                        || pending_text_queries
-                        || self.activations.borrow().has_pending_longpress()
-                        || drained_events > 0
-                        || reactive::has_pending_work()
-                        || surface.has_active_motion()
-                        || surface.has_deferred_presentation()
-                        || !self.pending_host_events.borrow().is_empty(),
-                })
+                    frame_sink,
+                    options,
+                    start.is_some().then_some(&mut present),
+                )
+                .map_err(RuntimeDriveError::Frame)?;
+            let render_time = render_start.map(|render_start| render_start.elapsed());
+            let recovery = matches!(frame.presentation, Some(ApplyResult::NeedSnapshot { .. }));
+            let pending_frame_application =
+                frame.layout.has_layout() && surface.has_pending_frame_application();
+            let drained_events = self
+                .drain_pending_host_events()
+                .map_err(RuntimeDriveError::HostEvent)?;
+            let timing = start.zip(reactive_end).zip(render_time).map(
+                |((start, reactive_end), render_time)| FrameTiming {
+                    total: start.elapsed(),
+                    reactive: reactive_end - start,
+                    layout: render_time.saturating_sub(present),
+                    present,
+                    ..timing
+                },
+            );
+            Ok(RuntimeDrive {
+                timing,
+                frame,
+                needs_frame: recovery
+                    || pending_frame_application
+                    || pending_text_queries
+                    || self.activations.borrow().has_pending_longpress()
+                    || drained_events > 0
+                    || reactive::has_pending_work()
+                    || surface.has_active_motion()
+                    || surface.has_deferred_presentation()
+                    || !self.pending_host_events.borrow().is_empty(),
             })
         })
     }
@@ -1740,6 +2027,17 @@ impl RuntimeInstance {
             .map_err(RuntimeEventError::Resource)
     }
 
+    /// A copy of a pointer event that names the revision its position refers to, if it has none.
+    fn stamp_revision(&self, event: &InputEvent) -> Option<InputEvent> {
+        if event.pointer.is_none() || event.presentation_revision.is_some() {
+            return None;
+        }
+        Some(InputEvent {
+            presentation_revision: Some(self.surface.settled_revision()?),
+            ..event.clone()
+        })
+    }
+
     fn enqueue_host_event(&self, event: PendingHostEvent) -> Result<(), RuntimeEventError> {
         let mut pending = self.pending_host_events.borrow_mut();
         if pending.len() >= HOST_EVENT_QUEUE_CAP {
@@ -1758,8 +2056,7 @@ impl RuntimeInstance {
             return Ok(0);
         }
         // One re-entrant burst is one retained-scene transaction. Individual
-        // handlers nest into this batch, avoiding one speculative Surface
-        // snapshot per queued callback.
+        // handlers nest into this batch, avoiding one commit per queued callback.
         self.surface.begin_mutation_batch();
         let mut drained = 0;
         let result = (|| {
@@ -1768,13 +2065,18 @@ impl RuntimeInstance {
                     return Ok(());
                 };
                 match event {
+                    PendingHostEvent::Presentation(presentation) => self
+                        .surface
+                        .apply_presentation(&presentation)
+                        .map_err(RuntimeEventError::Input)?,
                     PendingHostEvent::Input {
                         event,
                         presentation,
-                    } => self
-                        .dispatch_input_active(&event, &presentation)
-                        .map_err(RuntimeEventError::Input)
-                        .map(|_| ())?,
+                    } => {
+                        let event = self.stamp_revision(&event).unwrap_or(event);
+                        self.dispatch_input_active(&event, &presentation)
+                            .map_err(RuntimeEventError::Input)?;
+                    }
                     PendingHostEvent::Module {
                         modules,
                         module,
@@ -1815,11 +2117,11 @@ impl RuntimeInstance {
         expected: RuntimeLifecycle,
         operation: &'static str,
     ) -> Result<(), RuntimeLifecycleError> {
-        if self.lifecycle == expected {
+        if self.lifecycle.get() == expected {
             Ok(())
         } else {
             Err(RuntimeLifecycleError {
-                state: self.lifecycle,
+                state: self.lifecycle.get(),
                 operation,
             })
         }

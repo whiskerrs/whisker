@@ -13,12 +13,12 @@ use whisker::css::{
 use whisker::prelude::*;
 use whisker::runtime::reactive::{__reset_for_tests, Owner};
 use whisker::runtime::view::{
-    BindType, create_element_by_name, create_element_by_schema, set_attribute_bool,
-    set_event_listener, set_root, try_invoke_element_command, with_installed_renderer,
+    BindType, create_element_by_name, set_attribute_bool, set_event_listener, set_root,
+    try_invoke_element_command, with_installed_renderer,
 };
 use whisker::{
-    ElementModuleDefinition, ElementProviderMetadata, ElementRegistry, ElementTag,
-    RuntimeBindingError, RuntimeFrameError, RuntimeLayoutError, SurfaceRuntime,
+    ElementProviderMetadata, ElementRegistry, ElementTag, RuntimeBindingError, RuntimeFrameError,
+    RuntimeLayoutError, SurfaceRuntime,
 };
 use whisker_engine::RecordingRenderer;
 use whisker_engine::whisker_layout::LayoutSize;
@@ -51,19 +51,6 @@ impl Clone for CloneTrackedRow {
         }
     }
 }
-
-#[whisker::module_element(
-    name = "whisker.test/AutoRegistered",
-    measurement = None,
-)]
-fn auto_registered(enabled: Signal<bool>, style: whisker::Style) {}
-
-#[whisker::module_element(
-    name = "whisker.test/NativeLabel",
-    measurement = Text,
-    text_style = true,
-)]
-fn native_label(children: whisker::TextChildren) {}
 
 impl MeasurementProvider for TextHost {
     type Error = Infallible;
@@ -114,7 +101,6 @@ fn common_metadata_reaches_frames_and_event_targets() {
             render! {
                 View(
                     id: "account-card",
-                    dataset: Dataset::new().int("account-id", 42).bool("selected", true),
                     accessibility: Accessibility::new()
                         .label("Account")
                         .role(AccessibilityRole::Button),
@@ -184,14 +170,6 @@ fn common_metadata_reaches_frames_and_event_targets() {
     for target in [&event.target, &event.current_target] {
         assert_eq!(target.id, "account-card");
         assert_eq!(target.uid, node.get() as i64);
-        assert_eq!(
-            target.dataset.get("account-id"),
-            Some(&WhiskerValue::Int(42))
-        );
-        assert_eq!(
-            target.dataset.get("selected"),
-            Some(&WhiskerValue::Bool(true))
-        );
     }
     with_installed_renderer(surface.renderer(), || owner.dispose());
 }
@@ -1771,100 +1749,6 @@ fn horizontal_list_virtualizes_grid_content_by_complete_columns() {
 }
 
 #[test]
-fn linked_module_element_is_bootstrapped_before_a_delayed_mount() {
-    __reset_for_tests();
-    let owner = Owner::new(None);
-    let registry = ElementRegistry::standard_with_linked_providers()
-        .expect("linked module schemas form one valid bootstrap registry");
-    let surface = SurfaceRuntime::with_element_registry(
-        SurfaceId::new(11).expect("test surface"),
-        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
-        registry,
-    );
-    let bootstrap_registrations = surface.element_registrations();
-    let registration = bootstrap_registrations
-        .iter()
-        .find(|registration| registration.name == auto_registered_schema::NAME)
-        .expect("linked module schema is available before authoring")
-        .clone();
-    with_installed_renderer(surface.renderer(), || {
-        let root = owner.with(|| {
-            render! {
-                AutoRegistered(
-                    enabled: true,
-                    style: css!(width: px(40), height: px(20)),
-                )
-            }
-        });
-        set_root(root);
-    });
-    assert_eq!(
-        surface.element_registrations(),
-        bootstrap_registrations,
-        "mounting the initial tree must not mutate the negotiated registry"
-    );
-
-    assert_eq!(surface.binding_error(), None);
-    assert_eq!(
-        surface.element_registrations(),
-        bootstrap_registrations,
-        "a delayed custom element must use the bootstrap registry epoch"
-    );
-
-    let mut host = TextHost::default();
-    let mut renderer = RecordingRenderer::new(surface.surface());
-    surface
-        .render_frame(
-            LayoutSize::new(100.0, 100.0),
-            1,
-            1,
-            &mut host,
-            &mut renderer,
-            LayoutOptions::default(),
-        )
-        .expect("pre-registered delayed module frame");
-    assert!(renderer.frames()[0].packet.operations.iter().any(
-        |operation| matches!(operation, Operation::CreateNode { element_type, .. } if *element_type == registration.element_type)
-    ), "operations: {:?}", renderer.frames()[0].packet.operations);
-    with_installed_renderer(surface.renderer(), || owner.dispose());
-}
-
-#[test]
-fn surface_registry_rejects_a_schema_introduced_after_bootstrap() {
-    __reset_for_tests();
-    let owner = Owner::new(None);
-    let surface = SurfaceRuntime::new(
-        SurfaceId::new(12).expect("test surface"),
-        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
-    );
-    let bootstrap_registrations = surface.element_registrations();
-    let late_schema = ElementSchema {
-        name: "whisker.test/LateSchema".into(),
-        child_policy: whisker::ChildPolicy::None,
-        measurement: ElementMeasurement::None,
-        text_style: false,
-        properties: Vec::new(),
-        events: Vec::new(),
-        commands: Vec::new(),
-    };
-
-    with_installed_renderer(surface.renderer(), || {
-        owner.with(|| {
-            let _ = create_element_by_schema(&late_schema);
-        });
-    });
-
-    assert_eq!(
-        surface.binding_error(),
-        Some(RuntimeBindingError::UnsupportedCustomElement {
-            name: late_schema.name,
-        })
-    );
-    assert_eq!(surface.element_registrations(), bootstrap_registrations);
-    with_installed_renderer(surface.renderer(), || owner.dispose());
-}
-
-#[test]
 fn rejected_binding_is_reported_once_without_poisoning_the_surface() {
     __reset_for_tests();
     let owner = Owner::new(None);
@@ -1909,65 +1793,6 @@ fn rejected_binding_is_reported_once_without_poisoning_the_surface() {
         )
         .expect("a rejected element must not poison later valid frames");
     assert_eq!(renderer.frames().len(), 1);
-    with_installed_renderer(surface.renderer(), || owner.dispose());
-}
-
-#[test]
-fn custom_plain_text_children_lower_to_measurement_and_set_text() {
-    __reset_for_tests();
-    let owner = Owner::new(None);
-    let surface = SurfaceRuntime::with_element_registry(
-        SurfaceId::new(15).unwrap(),
-        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
-        ElementRegistry::standard_with_linked_providers().unwrap(),
-    );
-
-    with_installed_renderer(surface.renderer(), || {
-        let root = owner.with(|| {
-            render! {
-                NativeLabel(style: css!(font_size: px(20))) {
-                    "custom text"
-                }
-            }
-        });
-        set_root(root);
-    });
-    assert_eq!(surface.binding_error(), None);
-
-    let registration = surface
-        .element_registrations()
-        .into_iter()
-        .find(|registration| registration.name == native_label_schema::NAME)
-        .unwrap();
-    assert_eq!(registration.child_policy, whisker::ChildPolicy::PlainText);
-    assert!(registration.text_style);
-
-    let mut host = TextHost::default();
-    let mut renderer = RecordingRenderer::new(surface.surface());
-    surface
-        .render_frame(
-            LayoutSize::new(100.0, 100.0),
-            1,
-            1,
-            &mut host,
-            &mut renderer,
-            LayoutOptions::default(),
-        )
-        .unwrap();
-
-    assert!(renderer.frames()[0].packet.operations.iter().any(|operation| {
-        matches!(operation, Operation::SetText { content, .. } if content.payload.text == "custom text")
-    }));
-    assert!(
-        renderer.frames()[0]
-            .packet
-            .operations
-            .iter()
-            .any(|operation| {
-                matches!(operation, Operation::SetTextStyle { style, .. }
-            if style.style.font_size == 20.0)
-            })
-    );
     with_installed_renderer(surface.renderer(), || owner.dispose());
 }
 
@@ -3955,22 +3780,19 @@ fn frame_element_type_comes_from_the_surface_registry() {
 }
 
 #[test]
-fn module_element_uses_the_same_retained_frame_path_as_builtins() {
+fn view_of_a_module_uses_the_same_retained_frame_path_as_builtins() {
     __reset_for_tests();
     let owner = Owner::new(None);
     let registry = ElementRegistry::standard_builder()
-        .register_module(ElementModuleDefinition::new(
-            "example.maps",
-            [ElementProviderMetadata::named(ElementSchema {
-                name: "example.maps/Map".into(),
-                child_policy: whisker::ChildPolicy::Elements,
-                measurement: ElementMeasurement::None,
-                text_style: false,
-                properties: Vec::new(),
-                events: Vec::new(),
-                commands: Vec::new(),
-            })],
-        ))
+        .register_provider(ElementProviderMetadata::named(ElementSchema {
+            name: "example.maps/Map".into(),
+            child_policy: whisker::ChildPolicy::Elements,
+            measurement: ElementMeasurement::None,
+            text_style: false,
+            properties: Vec::new(),
+            events: Vec::new(),
+            commands: Vec::new(),
+        }))
         .build()
         .expect("valid module element registry");
     let map_type = registry
@@ -4091,6 +3913,145 @@ fn external_element_properties_events_and_commands_share_the_retained_frame_path
 }
 
 #[test]
+fn a_view_member_that_the_element_declares_is_an_ordinary_property() {
+    __reset_for_tests();
+    let owner = Owner::new(None);
+    let declared = PropertyId::new(3).unwrap();
+    let registry = ElementRegistry::standard_builder()
+        .register_provider(ElementProviderMetadata::named(ElementSchema {
+            name: "whisker.test:Cpp".into(),
+            child_policy: whisker::ChildPolicy::None,
+            measurement: ElementMeasurement::None,
+            text_style: false,
+            properties: vec![ElementPropertySchema {
+                property: declared,
+                name: "data".into(),
+                value: ElementValueKind::Bytes,
+            }],
+            events: Vec::new(),
+            commands: Vec::new(),
+        }))
+        .build()
+        .unwrap();
+    let surface = SurfaceRuntime::with_element_registry(
+        SurfaceId::new(17).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
+        registry,
+    );
+
+    with_installed_renderer(surface.renderer(), || {
+        let root = owner.with(|| create_element_by_name("whisker.test:Cpp"));
+        whisker_runtime::view::set_view_member(root, 3, WhiskerValue::Bytes(vec![1, 2]));
+        whisker_runtime::view::set_view_member(root, 4, WhiskerValue::Bool(true));
+        set_root(root);
+    });
+    assert_eq!(surface.binding_error(), None);
+
+    let mut renderer = RecordingRenderer::new(surface.surface());
+    surface
+        .render_frame(
+            LayoutSize::new(100.0, 100.0),
+            1,
+            1,
+            &mut TextHost::default(),
+            &mut renderer,
+            LayoutOptions::default(),
+        )
+        .unwrap();
+    let properties: Vec<_> = renderer.frames()[0]
+        .packet
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::SetProperty {
+                property, value, ..
+            } => Some((*property, value.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        properties,
+        [
+            (declared, WhiskerValue::Bytes(vec![1, 2])),
+            (PropertyId::view_member(4), WhiskerValue::Bool(true)),
+        ]
+    );
+    with_installed_renderer(surface.renderer(), || owner.dispose());
+}
+
+#[test]
+fn only_a_view_with_children_takes_them_and_gets_its_size_from_them() {
+    __reset_for_tests();
+    let owner = Owner::new(None);
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(18).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
+    );
+    let sized = |width: f32, height: f32| {
+        let view = whisker_runtime::view::create_element(whisker::ElementTag::View);
+        let style = css!(width: px(width), height: px(height));
+        whisker_runtime::view::set_specified_style(view, &style.to_specified_style());
+        view
+    };
+    with_installed_renderer(surface.renderer(), || {
+        owner.with(|| {
+            let root = whisker_runtime::view::create_element(whisker::ElementTag::View);
+            let card = create_element_by_name(whisker_runtime::MODULE_CONTAINER_ELEMENT_NAME);
+            let style = css!(align_self: whisker::css::AlignSelf::FlexStart, padding: px(5));
+            whisker_runtime::view::set_specified_style(card, &style.to_specified_style());
+            let child = sized(30.0, 20.0);
+            whisker_runtime::view::append_child(card, child);
+            whisker_runtime::view::append_child(root, card);
+            set_root(root);
+        })
+    });
+    assert_eq!(surface.binding_error(), None);
+    let mut renderer = RecordingRenderer::new(surface.surface());
+    surface
+        .render_frame(
+            LayoutSize::new(100.0, 100.0),
+            1,
+            1,
+            &mut TextHost::default(),
+            &mut renderer,
+            LayoutOptions::default(),
+        )
+        .unwrap();
+    let operations = &renderer.frames()[0].packet.operations;
+    let with_size = |width: f32, height: f32| {
+        operations.iter().find_map(|operation| match operation {
+            Operation::SetLayout { node, geometry }
+                if (geometry.border_box.width, geometry.border_box.height) == (width, height) =>
+            {
+                Some(*node)
+            }
+            _ => None,
+        })
+    };
+    let (card, child) = (
+        with_size(40.0, 30.0).unwrap(),
+        with_size(30.0, 20.0).unwrap(),
+    );
+    assert!(operations.iter().any(|operation| matches!(
+        operation,
+        Operation::InsertChild { parent, child: inserted, .. }
+            if (*parent, *inserted) == (card, child)
+    )));
+
+    with_installed_renderer(surface.renderer(), || {
+        owner.with(|| {
+            let leaf = create_element_by_name(whisker_runtime::MODULE_VIEW_ELEMENT_NAME);
+            whisker_runtime::view::append_child(leaf, sized(1.0, 1.0));
+        });
+    });
+    assert!(matches!(
+        surface.binding_error(),
+        Some(RuntimeBindingError::ChildrenNotAllowed { .. })
+    ));
+    with_installed_renderer(surface.renderer(), || owner.dispose());
+}
+
+#[test]
 fn text_accepts_logical_inline_views_before_frame_generation() {
     __reset_for_tests();
     let owner = Owner::new(None);
@@ -4104,6 +4065,14 @@ fn text_accepts_logical_inline_views_before_frame_generation() {
             let text = whisker_runtime::view::create_element(whisker::ElementTag::Text);
             let view = whisker_runtime::view::create_element(whisker::ElementTag::View);
             whisker_runtime::view::append_child(text, view);
+            let module = whisker_runtime::view::create_element_by_name(
+                whisker_runtime::MODULE_VIEW_ELEMENT_NAME,
+            );
+            whisker_runtime::view::append_child(text, module);
+            let container = whisker_runtime::view::create_element_by_name(
+                whisker_runtime::MODULE_CONTAINER_ELEMENT_NAME,
+            );
+            whisker_runtime::view::append_child(text, container);
         });
     });
 
@@ -4906,4 +4875,61 @@ fn list_refresh_settles_when_the_bound_signal_never_changes() {
     assert_eq!(pulls.get(), 1);
     assert_eq!(harness.refreshing_writes(&operations), [false]);
     harness.dispose();
+}
+
+#[test]
+fn a_scroll_view_reference_scrolls_the_element_on_screen() {
+    __reset_for_tests();
+    let owner = Owner::new(None);
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(90).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 14.0),
+    );
+    with_installed_renderer(surface.renderer(), || {
+        owner.with(|| {
+            let page = ElementRef::<ScrollView>::new();
+            page.scroll_to(1.0, false);
+            set_root(render! { ScrollView(element_ref: page) });
+            page.scroll_to(40.0, true);
+            page.scroll_by(-8.0, false);
+        });
+    });
+    assert_eq!(surface.binding_error(), None);
+
+    let mut renderer = RecordingRenderer::new(surface.surface());
+    surface
+        .render_frame(
+            LayoutSize::new(100.0, 100.0),
+            1,
+            1,
+            &mut TextHost::default(),
+            &mut renderer,
+            LayoutOptions::default(),
+        )
+        .unwrap();
+    let commands = renderer.frames()[0]
+        .packet
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::InvokeCommand {
+                command, arguments, ..
+            } => Some((*command, arguments.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let arguments = |offset, smooth| {
+        WhiskerValue::map([
+            ("offset", WhiskerValue::Float(offset)),
+            ("smooth", WhiskerValue::Bool(smooth)),
+        ])
+    };
+    assert_eq!(
+        commands,
+        [
+            (whisker::SCROLL_TO_COMMAND, arguments(40.0, true)),
+            (whisker::SCROLL_BY_COMMAND, arguments(-8.0, false)),
+        ]
+    );
+    with_installed_renderer(surface.renderer(), || owner.dispose());
 }

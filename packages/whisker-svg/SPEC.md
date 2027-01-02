@@ -1,9 +1,10 @@
 # whisker-svg display-list binary format — SPEC v1
 
 This document is the **single source of truth** for the byte format
-transported as the base64-encoded `display-list` module Prop between
+of the `display_list` prop of `SvgView`, between
 `packages/whisker-svg` (Rust producer) and the per-platform
-replayers in `packages/whisker-svg/{android,ios,web,desktop}/`.
+replayers in `packages/whisker-svg/{android,apple,web,windows}/` and
+`packages/whisker-svg/src/linux.rs`.
 All host implementations MUST validate against this document.
 Changes here require updating every implementation in lockstep.
 

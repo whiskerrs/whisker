@@ -1,37 +1,8 @@
-// WhiskerValue — Swift mirror of the Rust `whisker::platform_module::
-// WhiskerValue` tagged union. Used by `Module`-subclass methods as
-// the universal arg/return type.
-//
-// ## Why a Swift enum
-//
-// The platform_module bridge exchanges typed Whisker values directly,
-// not Foundation NSObject wrappers, so author code pattern-matches on
-// enum cases instead of `as?` casting against NSNumber / NSString /
-// NSData / NSArray / NSDictionary — fewer silent nil casts, and
-// exhaustive switch coverage.
-//
-// ## C ABI bridge
-//
-// The FFI Driver hands the Swift dispatch shim raw `WhiskerValueRaw`
-// arrays. `WhiskerValue.decodeArray(_:
-// count:)` walks the C struct array and produces `[WhiskerValue]`.
-// `WhiskerValue.toRaw()` does the reverse, allocating Swift-owned
-// strings / bytes / nested arrays / maps. The producer releases them
-// with `WhiskerValue.releaseRaw` after the borrowed ABI call returns.
-//
-// ## Discriminant alignment
-//
-// The discriminants below are imported from the generated
-// `whisker_mobile.h`, whose source of truth is `whisker-driver-sys`.
-
 import Foundation
-// `@_exported` so module-author Swift files can `import WhiskerRuntime`
-// alone and still see the C ABI types (`WhiskerValueRaw`,
-// `WhiskerStringRef`, etc.) that the Host dispatch shim references.
-// Without re-exporting, every module .swift file would need its own
-// C module import.
+// Files of the Host read the C types through `WhiskerModule`.
 @_exported import WhiskerCBridge
 
+/// A value that Whisker's own elements exchange with Rust. A module declares typed methods instead.
 public enum WhiskerValue: Equatable {
     case null
     case bool(Bool)
@@ -46,10 +17,7 @@ public enum WhiskerValue: Equatable {
 
 // MARK: - Convenience accessors
 
-/// Typed reads for module authors destructuring raw `WhiskerValue`
-/// args (`args[0].asDouble`, `value.asString`, …). Numeric
-/// reads coerce between `.int` / `.float`; everything else returns
-/// `nil` on a case mismatch.
+/// Numeric reads coerce between `.int` and `.float`. Other mismatches return `nil`.
 public extension WhiskerValue {
     /// Whether this value is transferable application data rather than a call failure.
     var isData: Bool {

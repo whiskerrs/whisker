@@ -32,6 +32,11 @@ final class WhiskerNodeView: UIView {
     var paint: HostBoxPaint?
     let boxPainter = HostBoxPainter()
     var mountedElement: WhiskerMountedElement?
+    /// Takes the place of `mountedElement` in a `WhiskerBuiltInElements.moduleViewName`.
+    private(set) var moduleView: (ModuleView & ModuleViewMethods)?
+    /// What `moduleView` places inside itself, only in a `moduleContainerName`.
+    var moduleContainer: WhiskerModuleContainerView?
+    private var moduleContent: UIView?
     private var defaultChildrenHost: UIView?
     private var viewContent: WhiskerContainerView?
     private var hostsChildrenInContent = false
@@ -40,6 +45,7 @@ final class WhiskerNodeView: UIView {
     private var paintedContentBox = CGRect.null
     private var uniformClipHost: UIView?
     private var uniformClipRestoresMasksToBounds = false
+    private var uniformClipRestoresCornerRadius: CGFloat = 0
     private var contentCornerClipRestoresMasksToBounds: Bool?
     private let overflowMask = OverflowMaskLayer()
     private var overflowMaskScrollOrigin = CGPoint.zero
@@ -71,30 +77,17 @@ final class WhiskerNodeView: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    func setAccessibility(_ raw: WhiskerValue) {
-        guard case .map(let value) = raw else { return }
-        let label = value["label"]?.asString
-        let hint = value["hint"]?.asString
-        let role = value["role"]?.asString
-        let identifier = value["identifier"]?.asString
-        let hidden = value["hidden"]?.asBool ?? false
-        let modal = value["modal"]?.asBool ?? false
-        let state: [String: WhiskerValue]
-        if case .map(let map) = value["state"] { state = map } else { state = [:] }
-        let hasSemantics = label != nil || hint != nil || role != nil
-            || state["disabled"]?.asBool != nil || state["selected"]?.asBool != nil
-            || state["checked"]?.asString != nil || state["expanded"]?.asBool != nil
-
-        accessibilityLabel = label
-        accessibilityHint = hint
-        accessibilityIdentifier = identifier
-        accessibilityElementsHidden = hidden
-        accessibilityViewIsModal = modal
-        shouldGroupAccessibilityChildren = role == "group"
-        isAccessibilityElement = !hidden && hasSemantics && role != "group"
+    func setAccessibility(_ value: HostAccessibility) {
+        accessibilityLabel = value.label
+        accessibilityHint = value.hint
+        accessibilityIdentifier = value.identifier
+        accessibilityElementsHidden = value.hidden
+        accessibilityViewIsModal = value.modal
+        shouldGroupAccessibilityChildren = value.role == "group"
+        isAccessibilityElement = !value.hidden && value.hasSemantics && value.role != "group"
 
         var traits: UIAccessibilityTraits = []
-        switch role {
+        switch value.role {
         case "button": traits.insert(.button)
         case "link": traits.insert(.link)
         case "image": traits.insert(.image)
@@ -106,13 +99,13 @@ final class WhiskerNodeView: UIView {
         case "tab": traits.insert(.button)
         default: break
         }
-        if state["disabled"]?.asBool == true { traits.insert(.notEnabled) }
-        if state["selected"]?.asBool == true { traits.insert(.selected) }
+        if value.disabled == true { traits.insert(.notEnabled) }
+        if value.selected == true { traits.insert(.selected) }
         accessibilityTraits = traits
 
-        if let checked = state["checked"]?.asString {
+        if let checked = value.checked {
             accessibilityValue = checked == "mixed" ? "Mixed" : (checked == "true" ? "Checked" : "Unchecked")
-        } else if let expanded = state["expanded"]?.asBool {
+        } else if let expanded = value.expanded {
             accessibilityValue = expanded ? "Expanded" : "Collapsed"
         } else {
             accessibilityValue = nil
@@ -139,8 +132,14 @@ final class WhiskerNodeView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if let mountedElement, viewContent == nil {
-            mountedElement.view.frame = contentFrame
+        if let moduleContent, let moduleContainer {
+            // Unlike a leaf it also covers the padding, which only insets the children.
+            let paddingBox = boxPainter.paddingBoxRect(in: bounds)
+            moduleContent.frame = paddingBox
+            // Keeps the children in this element's coordinates.
+            moduleContainer.bounds.origin = paddingBox.origin
+        } else if viewContent == nil {
+            (mountedElement?.view ?? moduleContent)?.frame = contentFrame
         }
         boxPresentation?.setFrame(bounds)
         updateBoxPaint()
@@ -199,6 +198,7 @@ final class WhiskerNodeView: UIView {
     func sceneChildrenHost() -> UIView {
         if let host = mountedElement?.childrenHost() { return host }
         if let viewContent { return hostsChildrenInContent ? viewContent : self }
+        if let moduleContainer { return moduleContainer }
         if let defaultChildrenHost { return defaultChildrenHost }
         let host = WhiskerChildrenHostView(frame: bounds)
         host.isOpaque = false
@@ -213,7 +213,26 @@ final class WhiskerNodeView: UIView {
     private func existingChildrenHost() -> UIView? {
         if let host = mountedElement?.childrenHost() { return host }
         if let viewContent { return hostsChildrenInContent ? viewContent : self }
-        return defaultChildrenHost
+        return moduleContainer ?? defaultChildrenHost
+    }
+
+    func placeModuleView(_ placed: ModuleView & ModuleViewMethods) {
+        let content = placed.view
+        moduleView = placed
+        moduleContent = content
+        content.frame = contentFrame
+        content.layer.zPosition = 2
+        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        content.isHidden = !whiskerVisible
+        addSubview(content)
+        setNeedsLayout()
+    }
+
+    func removeModuleView() -> (ModuleView & ModuleViewMethods)? {
+        moduleContent?.removeFromSuperview()
+        moduleContent = nil
+        defer { moduleView = nil }
+        return moduleView
     }
 
     func installMountedContent() {
@@ -390,6 +409,7 @@ final class WhiskerNodeView: UIView {
         if let mountedElement, mountedElement.childrenHost() == nil, viewContent == nil {
             mountedElement.view.isHidden = !visible
         }
+        moduleContent?.isHidden = !visible
     }
 
     var cursorPresentation: HostCursorPresentation {
@@ -562,7 +582,7 @@ final class WhiskerNodeView: UIView {
         updateChildrenHosting()
         guard let host = overflowClipHost() else { return }
         guard clipsOverflowHorizontally || clipsOverflowVertically else {
-            host.layer.mask = nil
+            if host.layer.mask === overflowMask { host.layer.mask = nil }
             scrollOffsetObservation = nil
             removeUniformClip(from: host)
             return
@@ -570,7 +590,7 @@ final class WhiskerNodeView: UIView {
         if clipsOverflowHorizontally, clipsOverflowVertically,
            let clip = boxPainter.uniformOverflowClip(in: bounds),
            installUniformClip(clip, on: host) {
-            host.layer.mask = nil
+            if host.layer.mask === overflowMask { host.layer.mask = nil }
             scrollOffsetObservation = nil
             return
         }
@@ -668,7 +688,7 @@ final class WhiskerNodeView: UIView {
             return mountedElement.view
         }
         if let viewContent { return hostsChildrenInContent ? viewContent : nil }
-        return defaultChildrenHost
+        return moduleContainer == nil ? defaultChildrenHost : moduleContent
     }
 
     /// A mask layer is rendered offscreen on every frame its subtree is on screen;
@@ -689,6 +709,7 @@ final class WhiskerNodeView: UIView {
         }
         if uniformClipHost !== host {
             uniformClipRestoresMasksToBounds = host.layer.masksToBounds
+            uniformClipRestoresCornerRadius = host.layer.cornerRadius
             uniformClipHost = host
         }
         host.layer.cornerRadius = clip.cornerRadius
@@ -698,7 +719,7 @@ final class WhiskerNodeView: UIView {
 
     private func removeUniformClip(from host: UIView) {
         if uniformClipHost === host {
-            host.layer.cornerRadius = 0
+            host.layer.cornerRadius = uniformClipRestoresCornerRadius
             host.layer.masksToBounds = uniformClipRestoresMasksToBounds
             uniformClipHost = nil
         }
@@ -726,9 +747,9 @@ final class WhiskerNodeView: UIView {
 
     /// Rounds a childless element's native content like a CSS replaced element.
     private func updateContentClipMask() {
-        guard let mountedElement else { return }
-        let contentLayer = mountedElement.view.layer
-        let childless = mountedElement.registration.childPolicy == .none
+        guard let content = mountedElement?.view ?? moduleContent else { return }
+        let contentLayer = content.layer
+        let childless = mountedElement.map { $0.registration.childPolicy == .none } ?? (moduleContainer == nil)
         if childless,
            let radius = boxPainter.uniformContentClipRadius(in: bounds, contentBox: contentFrame),
            radius > 0 {
@@ -869,10 +890,25 @@ private func resizePointerPath(angle: CGFloat) -> UIBezierPath {
     return path
 }
 
-private final class WhiskerChildrenHostView: UIView {
+class WhiskerChildrenHostView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let result = super.hitTest(point, with: event)
         return result === self ? nil : result
+    }
+}
+
+/// The `ViewContext.container` of a View with children.
+final class WhiskerModuleContainerView: WhiskerChildrenHostView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        if let superview, translatesAutoresizingMaskIntoConstraints { frame = superview.bounds }
     }
 }
 

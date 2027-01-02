@@ -6,7 +6,6 @@ typealias WhiskerBootstrapHost = WhiskerMobileBootstrapCallback
 typealias WhiskerMeasureHost = WhiskerMobileMeasureCallback
 typealias WhiskerPresentFrame = WhiskerMobilePresentFrameCallback
 typealias WhiskerResourceCommandHost = WhiskerMobileResourceCommandCallback
-typealias WhiskerModuleResult = WhiskerMobileModuleResultCallback
 typealias WhiskerInvokeModule = WhiskerMobileInvokeModuleCallback
 typealias WhiskerObserveModule = WhiskerMobileObserveModuleCallback
 
@@ -201,17 +200,6 @@ func dispatchWhiskerPointer(
     }
 }
 
-func whiskerViewDispatchModuleEvent(
-    _ handle: UnsafeMutableRawPointer?,
-    _ module: UnsafePointer<UInt8>?, _ moduleLength: Int,
-    _ event: UnsafePointer<UInt8>?, _ eventLength: Int,
-    _ payload: UnsafePointer<WhiskerValueRaw>?
-) -> Bool {
-    whisker_view_dispatch_module_event(
-        handle, module, moduleLength, event, eventLength, payload
-    )
-}
-
 func whiskerViewDispatchResourceEvent(
     _ handle: UnsafeMutableRawPointer?,
     _ event: UnsafePointer<WhiskerMobileResourceEvent>?
@@ -219,23 +207,32 @@ func whiskerViewDispatchResourceEvent(
     whisker_view_dispatch_resource_event(handle, event)
 }
 
+extension ModuleWindow {
+    var whiskerView: WhiskerView? { view.map { unsafeDowncast($0, to: WhiskerView.self) } }
+}
+
 let whiskerIOSRequestFrame: WhiskerRequestFrame = { data in
     guard let data else { return }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
-    DispatchQueue.main.async { view.requestFrame() }
+    let token = ModuleWindow.from(data)
+    // The main queue stands still while one of its own blocks runs an event loop.
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
+        token.whiskerView?.requestFrame()
+    }
+    CFRunLoopWakeUp(CFRunLoopGetMain())
 }
 
 let whiskerIOSBootstrap: WhiskerBootstrapHost = { data, bootstrap in
-    guard let data, let bootstrap else { return false }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let data, let bootstrap, let view = ModuleWindow.from(data).whiskerView else { return false }
     return view.bootstrap(bootstrap.pointee)
 }
 
-let whiskerIOSPresentFrame: WhiskerPresentFrame = { data, frame, response in
-    guard let data, let frame, let response else { return false }
+/// Only the Windows Host takes frames here. `whiskerIOSPresentBytes` takes them on Apple platforms.
+let whiskerIOSPresentFrame: WhiskerPresentFrame = { _, _, _ in false }
+
+let whiskerIOSPresentBytes: WhiskerMobilePresentBytesCallback = { data, bytes, count in
     precondition(Thread.isMainThread, "Whisker frame presentation must run on the UI thread")
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
-    return view.applyFrame(frame.pointee, response: &response.pointee)
+    guard let data, let view = ModuleWindow.from(data).whiskerView else { return }
+    view.applyFrame(UnsafeRawBufferPointer(start: bytes, count: count))
 }
 
 let whiskerIOSResourceCommand: WhiskerResourceCommandHost = { data, command in
@@ -243,61 +240,13 @@ let whiskerIOSResourceCommand: WhiskerResourceCommandHost = { data, command in
         return false
     }
     precondition(Thread.isMainThread, "Whisker resource commands must run on the UI thread")
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let view = ModuleWindow.from(data).whiskerView else { return false }
     return view.applyResourceCommand(decoded)
 }
 
-let whiskerIOSInvokeModule: WhiskerInvokeModule = {
-    data,
-    moduleBytes, moduleLength,
-    methodBytes, methodLength,
-    arguments, argumentCount,
-    isAsync,
-    result, resultData in
-    guard
-        let data,
-        let moduleBytes,
-        let methodBytes,
-        let result,
-        let module = String(
-            bytes: UnsafeBufferPointer(start: moduleBytes, count: moduleLength),
-            encoding: .utf8
-        ),
-        let method = String(
-            bytes: UnsafeBufferPointer(start: methodBytes, count: methodLength),
-            encoding: .utf8
-        )
-    else { return false }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
-    return view.invokeModule(
-        module: module,
-        method: method,
-        rawArgs: arguments,
-        argumentCount: argumentCount,
-        isAsync: isAsync,
-        result: result,
-        resultData: resultData
-    )
-}
-
-let whiskerIOSObserveModule: WhiskerObserveModule = {
-    data, moduleBytes, moduleLength, eventBytes, eventLength, observing in
-    guard
-        let data,
-        let moduleBytes,
-        let eventBytes,
-        let module = String(
-            bytes: UnsafeBufferPointer(start: moduleBytes, count: moduleLength),
-            encoding: .utf8
-        ),
-        let event = String(
-            bytes: UnsafeBufferPointer(start: eventBytes, count: eventLength),
-            encoding: .utf8
-        )
-    else { return }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
-    view.observeModule(module: module, event: event, observing: observing)
-}
+/// Contract modules do not come through here: `ModuleGlue` connects them.
+let whiskerIOSInvokeModule: WhiskerInvokeModule = { _, _, _, _, _, _, _, _, _, _ in false }
+let whiskerIOSObserveModule: WhiskerObserveModule = { _, _, _, _, _, _ in }
 
 func hostString(_ value: WhiskerStringRef) -> String {
     guard let pointer = value.ptr, value.len > 0 else { return "" }

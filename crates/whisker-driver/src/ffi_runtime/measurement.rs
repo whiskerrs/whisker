@@ -15,6 +15,7 @@ pub(super) struct MobileMeasurementHost {
     pub(super) callback: MeasureCallback,
     pub(super) data: *mut c_void,
     pub(super) prepared: std::collections::HashMap<PreparedContentId, NativePreparedLayout>,
+    pub(super) host: HostConnection,
 }
 
 pub(super) struct NativePreparedLayout {
@@ -38,12 +39,14 @@ impl MeasurementProvider for MobileMeasurementHost {
         responses: &mut Vec<MeasurementResponse>,
     ) -> Result<(), Self::Error> {
         let mut batch = MobileMeasureBatch::new(requests);
-        if !(self.callback)(
-            self.data,
-            nonempty_ptr(&batch.requests),
-            batch.requests.len(),
-            nonempty_mut_ptr(&mut batch.responses),
-        ) {
+        if !self.host.is_open()
+            || !(self.callback)(
+                self.data,
+                nonempty_ptr(&batch.requests),
+                batch.requests.len(),
+                nonempty_mut_ptr(&mut batch.responses),
+            )
+        {
             return Err(MobileMeasureError("mobile Host rejected measurement batch"));
         }
         for (request, raw) in requests.iter().zip(&mut batch.responses) {
@@ -516,6 +519,7 @@ mod tests {
             callback: measure,
             data: (&mut state as *mut Host).cast(),
             prepared: Default::default(),
+            host: HostConnection::new(),
         };
         let surface = SurfaceId::new(1).unwrap();
         host.measure_batch(surface, &[request(1), request(2)], &mut Vec::new())
@@ -541,6 +545,7 @@ mod tests {
     fn host_responses_must_preserve_request_positions() {
         let mut host = MobileMeasurementHost {
             prepared: std::collections::HashMap::new(),
+            host: HostConnection::new(),
             callback: reorder_responses,
             data: std::ptr::null_mut(),
         };
@@ -570,6 +575,7 @@ mod tests {
         let mut observed = false;
         let mut host = MobileMeasurementHost {
             prepared: std::collections::HashMap::new(),
+            host: HostConnection::new(),
             callback: observe_empty_batch,
             data: std::ptr::from_mut(&mut observed).cast(),
         };

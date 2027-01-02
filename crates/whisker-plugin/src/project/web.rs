@@ -1,10 +1,9 @@
 //! Static Web document, resources, and progressive Web app declarations
 
-use super::{ProjectFiles, ProjectPath, Resource, RustBuild};
+use super::{PackagePath, ProjectFiles, ProjectPath, Resource, RustBuild};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-mod compose;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -15,13 +14,13 @@ pub(super) use validate::validate_web;
 /// Static metadata is generated before launch; runtime DOM changes are outside
 /// this model. Resources must be carried into the final distribution, not merely
 /// written to the intermediate generation directory.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WebProjectIr {
-    /// Cargo cdylib compiled to WebAssembly. Absent during composition only.
-    pub wasm: Option<RustBuild>,
-    /// Entry HTML output path. Absent during composition; required at validation.
-    pub document: Option<ProjectPath>,
+pub struct WebProject {
+    /// Cargo cdylib compiled to WebAssembly.
+    pub wasm: RustBuild,
+    /// Entry HTML output path.
+    pub document: ProjectPath,
     /// Backend-defined generated artifacts keyed by stable output role (e.g. wasm/js).
     /// All output paths must be declared; the backend rejects unsupported roles.
     #[serde(default)]
@@ -52,6 +51,10 @@ pub struct WebProjectIr {
     /// Resources copied relative to the Web distribution root.
     #[serde(default)]
     pub resources: Vec<Resource>,
+    /// Folders of TypeScript, by the distribution folder that receives their JavaScript.
+    /// A build checks the types of a folder with a `tsconfig.json` staged at the same path.
+    #[serde(default)]
+    pub typescript: BTreeMap<ProjectPath, PackagePath>,
     /// Optional Web App Manifest and its output path.
     pub manifest: Option<WebAppManifest>,
     /// Registrations keyed by stable ID; each resolved scope must be distinct.
@@ -61,6 +64,18 @@ pub struct WebProjectIr {
     /// Hosting backends must report unsupported rules rather than discard them.
     #[serde(default)]
     pub response_headers: Vec<WebResponseHeaders>,
+    /// Tables and keys of the generated `Cargo.toml`, as JSON values. Empty writes no file.
+    ///
+    /// ```
+    /// use whisker_plugin::{project::WebProject, serde_json::json};
+    ///
+    /// fn configure(web: &mut WebProject) {
+    ///     web.cargo_manifest.entry("dependencies".into()).or_default()["web-time"] = "1".into();
+    ///     web.cargo_manifest.insert("profile".into(), json!({ "release": { "lto": true } }));
+    /// }
+    /// ```
+    #[serde(default)]
+    pub cargo_manifest: BTreeMap<String, serde_json::Value>,
     /// Files staged at the generated project root.
     #[serde(default)]
     pub files: ProjectFiles,
@@ -115,7 +130,7 @@ pub struct WebAppManifest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceWorker {
-    /// Script path in the final distribution, resolved under WebProjectIr.base_path.
+    /// Script path in the final distribution, resolved under WebProject.base_path.
     pub script: ProjectPath,
     /// Origin-relative directory URL, e.g. /app/. None uses the script directory.
     /// Wider scopes may require a Service-Worker-Allowed response header.
@@ -136,7 +151,7 @@ pub enum ServiceWorkerKind {
     Module,
 }
 
-/// A named ordered static HTML contribution
+/// A named piece of static HTML in document order
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebHtmlContribution {
@@ -198,7 +213,7 @@ pub enum WebResponseScope {
     },
 }
 
-impl WebProjectIr {
+impl WebProject {
     /// Resolve a distribution path to an origin-relative URL beneath base_path
     ///
     /// Base paths use a restricted URL directory spelling checked by structural

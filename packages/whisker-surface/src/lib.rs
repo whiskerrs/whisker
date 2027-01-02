@@ -10,35 +10,29 @@
 //! render! { SurfaceView(surface: surface.clone(), style: css!(width: percent(100), height: px(300))) }
 //! ```
 //!
-//! | Host | [`NativeSurface`] |
+//! | Host | [`SurfaceHandle`] |
 //! |---|---|
-//! | iOS, macOS | [`NativeSurface::CoreAnimationLayer`] (a `CAMetalLayer`) |
-//! | Android | [`NativeSurface::AndroidNativeWindow`] (an `ANativeWindow` from a `SurfaceView`, or a `TextureView` with [`AndroidView::TextureView`]) |
-//! | Web | `NativeSurface::WebCanvas` |
-//! | Windows | [`NativeSurface::DCompSurfaceHandle`] |
-//! | Linux | `NativeSurface::Dmabuf`, which takes finished frames instead of giving a window |
+//! | iOS, macOS | [`SurfaceHandle::CoreAnimationLayer`] (a `CAMetalLayer`) |
+//! | Android | [`SurfaceHandle::AndroidNativeWindow`] (an `ANativeWindow` from a `SurfaceView`, or a `TextureView` with [`AndroidView::TextureView`]) |
+//! | Web | `SurfaceHandle::WebCanvas` (an `HTMLCanvasElement`) |
+//! | Windows | [`SurfaceHandle::DCompSurfaceHandle`] |
+//! | Linux | `SurfaceHandle::Dmabuf`, which takes finished frames instead of giving a window |
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::ffi::c_void;
-use std::ptr::NonNull;
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use whisker::runtime::view::Element;
+use whisker::prelude::*;
 use whisker::runtime::{WeakRuntimeContext, current_runtime_context};
-use whisker::{RwSignal, Signal, Style};
+use whisker::{Done, Owner, Style, on_cleanup};
+
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+mod linux;
 
 #[cfg(target_os = "linux")]
-mod dmabuf;
-#[cfg(not(target_arch = "wasm32"))]
-mod ffi;
-
-#[cfg(target_os = "linux")]
-#[doc(hidden)]
-pub use dmabuf::DmabufPresenter;
-#[cfg(target_os = "linux")]
-pub use dmabuf::{DmabufFrame, DmabufPlane, DmabufSink};
+pub use whisker::{DmabufFrame, DmabufPlane, DmabufSink};
+pub use whisker::{NativeSurface, SurfaceHandle};
 
 /// Physical pixel size of a surface and its pixels per logical pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,23 +49,9 @@ pub struct FrameInfo {
     pub timestamp: Duration,
 }
 
-/// The platform's render target for one mounted [`SurfaceView`].
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum NativeSurface {
-    /// A `CAMetalLayer`.
-    CoreAnimationLayer(NonNull<c_void>),
-    /// An `ANativeWindow`.
-    AndroidNativeWindow(NonNull<c_void>),
-    #[cfg(target_arch = "wasm32")]
-    WebCanvas(web_sys::HtmlCanvasElement),
-    /// A DirectComposition surface handle from `DCompositionCreateSurfaceHandle`.
-    DCompSurfaceHandle(NonNull<c_void>),
-    #[cfg(target_os = "linux")]
-    Dmabuf(DmabufSink),
-}
-
 /// Receives a [`Surface`]'s native target and frames, always on the main thread.
+///
+/// A call never interrupts another one. What the Host reports during a call arrives right after it.
 pub trait SurfaceDelegate: 'static {
     /// The target stays valid until [`SurfaceDelegate::destroyed`] returns. Called again after
     /// each `destroyed` when the Host recreates its target, for example on Android resume.
@@ -86,45 +66,51 @@ pub trait SurfaceDelegate: 'static {
 ///
 /// Frames are delivered after creation, after each resize, after [`Surface::request_frame`], and
 /// on every display refresh while [`Surface::set_continuous`] is on.
+///
+/// Only one `SurfaceView` can show it. When a second one appears, the first stops drawing.
 #[derive(Clone)]
 pub struct Surface {
     inner: Rc<Inner>,
 }
 
 struct Inner {
-    id: u64,
-    // Hosts call in from display callbacks outside Whisker's runtime, where signals cannot be reached.
+    /// An app can call from outside Whisker's runtime, where the View cannot be reached.
     context: Option<WeakRuntimeContext>,
+    /// Has the signals that the delegate creates, which can stay longer than a View.
+    owner: Owner,
     delegate: RefCell<Box<dyn SurfaceDelegate>>,
-    prop: RwSignal<String>,
-    wakes: Cell<u64>,
+    /// Not delivered yet, because the delegate was running.
+    waiting: RefCell<VecDeque<Event>>,
+    /// Kept until the delegate has released it.
+    target: RefCell<Option<NativeSurface>>,
+    shown: RefCell<Option<Rc<Shown>>>,
     continuous: Cell<bool>,
     pending: Cell<bool>,
-    attached: Cell<bool>,
+    /// Whether the Host calls `frame` without a request.
     ticking: Cell<bool>,
 }
 
-thread_local! {
-    static SURFACES: RefCell<HashMap<u64, Weak<Inner>>> = RefCell::new(HashMap::new());
-    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+enum Event {
+    Created(NativeSurface, SurfaceSize),
+    Resized(SurfaceSize),
+    Destroyed,
 }
 
 impl Surface {
     pub fn new(delegate: impl SurfaceDelegate) -> Self {
-        let id = NEXT_ID.with(|next| next.replace(next.get() + 1));
-        let inner = Rc::new(Inner {
-            id,
-            context: current_runtime_context(),
-            delegate: RefCell::new(Box::new(delegate)),
-            prop: whisker::signal(prop_value(id, 0)),
-            wakes: Cell::new(0),
-            continuous: Cell::new(false),
-            pending: Cell::new(false),
-            attached: Cell::new(false),
-            ticking: Cell::new(false),
-        });
-        SURFACES.with(|surfaces| surfaces.borrow_mut().insert(id, Rc::downgrade(&inner)));
-        Self { inner }
+        Self {
+            inner: Rc::new(Inner {
+                context: current_runtime_context(),
+                owner: Owner::detached_root(),
+                delegate: RefCell::new(Box::new(delegate)),
+                waiting: RefCell::default(),
+                target: RefCell::default(),
+                shown: RefCell::default(),
+                continuous: Cell::new(false),
+                pending: Cell::new(false),
+                ticking: Cell::new(false),
+            }),
+        }
     }
 
     /// Delivers one more frame.
@@ -158,49 +144,81 @@ impl WeakSurface {
 }
 
 impl Inner {
-    // The Host stops its display link when a frame returns false, so only an idle Host needs the prop.
     fn wake(&self) {
-        if !self.attached.get() || self.ticking.replace(true) {
+        let Some(shown) = self.shown.borrow().clone() else {
             return;
+        };
+        if !self.ticking.replace(true) {
+            self.in_context(|| shown.view.request_frame());
         }
-        let wakes = self.wakes.get() + 1;
-        self.wakes.set(wakes);
-        let (prop, value) = (self.prop, prop_value(self.id, wakes));
-        self.in_context(|| {
-            prop.try_set(value);
-        });
     }
 
-    fn in_context(&self, f: impl FnOnce()) {
+    fn in_context<R>(&self, f: impl FnOnce() -> R) -> R {
         let mut f = Some(f);
+        let mut result = None;
         if let Some(context) = &self.context {
-            context.enter(|| f.take().map(|f| f()));
+            context.enter(|| result = f.take().map(|f| f()));
         }
-        if let Some(f) = f {
-            f();
+        result.unwrap_or_else(|| f.take().expect("the context did not run it")())
+    }
+
+    fn deliver(&self, event: Event) {
+        self.waiting.borrow_mut().push_back(event);
+        // The call that is running delivers it otherwise.
+        if let Ok(mut delegate) = self.delegate.try_borrow_mut() {
+            self.with_owner(|| self.deliver_waiting(&mut **delegate));
         }
     }
 
-    fn with_delegate(&self, call: impl FnOnce(&mut dyn SurfaceDelegate)) {
+    fn with_owner<R>(&self, f: impl FnOnce() -> R) -> R {
         self.in_context(|| {
-            if let Ok(mut delegate) = self.delegate.try_borrow_mut() {
-                call(delegate.as_mut());
+            // It is gone while the runtime shuts down.
+            if self.owner.is_alive() {
+                self.owner.with(f)
+            } else {
+                f()
             }
+        })
+    }
+
+    fn deliver_waiting(&self, delegate: &mut dyn SurfaceDelegate) {
+        loop {
+            let event = self.waiting.borrow_mut().pop_front();
+            match event {
+                Some(Event::Created(target, size)) => {
+                    self.target.replace(Some(target.clone()));
+                    delegate.created(target, size);
+                }
+                Some(Event::Resized(size)) => delegate.resized(size),
+                Some(Event::Destroyed) => {
+                    delegate.destroyed();
+                    self.target.take();
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Returns whether the Host should deliver another frame.
+    fn frame(&self, frame: FrameInfo) -> bool {
+        let Ok(mut delegate) = self.delegate.try_borrow_mut() else {
+            return true;
+        };
+        self.pending.set(false);
+        self.with_owner(|| {
+            delegate.frame(frame);
+            self.deliver_waiting(&mut **delegate);
         });
+        let more = self.shown.borrow().is_some() && (self.continuous.get() || self.pending.get());
+        self.ticking.set(more);
+        more
     }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if self.attached.get() {
-            self.with_delegate(|delegate| delegate.destroyed());
-        }
-        let _ = SURFACES.try_with(|surfaces| surfaces.borrow_mut().remove(&self.id));
+        self.in_context(|| self.owner.dispose());
     }
-}
-
-fn prop_value(id: u64, wakes: u64) -> String {
-    format!("{id}:{wakes}")
 }
 
 /// The Android view a [`SurfaceView`] draws into. Other Hosts ignore it.
@@ -215,15 +233,6 @@ pub enum AndroidView {
     TextureView,
 }
 
-impl AndroidView {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::SurfaceView => "surface",
-            Self::TextureView => "texture",
-        }
-    }
-}
-
 /// Shows a [`Surface`] in the element's box.
 #[whisker::component]
 pub fn surface_view(
@@ -231,166 +240,114 @@ pub fn surface_view(
     style: Style,
     #[prop(default = AndroidView::default().into())] android_view: Signal<AndroidView>,
 ) -> Element {
-    let android_view = whisker::computed(move || android_view.get().as_str().to_owned());
-    SurfaceElement::builder()
-        .surface(surface.inner.prop)
-        .android_view(android_view)
-        .style(style.clone())
-        .build()
+    let view = ElementRef::<TargetView>::new();
+    let shown = Rc::new(Shown {
+        surface: surface.clone(),
+        view: *view,
+    });
+    view.shown.set(Some(shown.clone()));
+    on_cleanup(move || shown.leave());
+    let texture_view = computed(move || android_view.get() == AndroidView::TextureView);
+    render! {
+        TargetView(element_ref: view, texture_view: texture_view, style: style.clone())
+    }
 }
 
-#[doc(hidden)]
-#[whisker::module_element(name = "whisker-surface:Surface", measurement = None)]
-pub fn surface_element(surface: Signal<String>, android_view: Signal<String>, style: Style) {}
-
-#[doc(hidden)]
-pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
-    whisker::ElementModuleDefinition::new(
-        env!("CARGO_PKG_NAME"),
-        [surface_element_schema::element_provider()],
-    )
+/// What connects one [`SurfaceView`] with its [`Surface`].
+struct Shown {
+    surface: Surface,
+    view: TargetView,
 }
 
-/// Entry points for Host implementations.
-///
-/// A Host schedules a frame after `attach`, after `resize`, and whenever the `surface` prop
-/// changes, and keeps scheduling until `frame` returns false.
-#[doc(hidden)]
-pub mod host {
-    use super::*;
-
-    /// The surface id inside a `surface` prop value.
-    pub fn parse_id(prop: &str) -> Option<u64> {
-        prop.split(':').next()?.parse().ok()
+impl Shown {
+    fn is_current(&self) -> bool {
+        let shown = self.surface.inner.shown.borrow();
+        shown
+            .as_ref()
+            .is_some_and(|shown| std::ptr::eq(&**shown, self))
     }
 
-    fn find(id: u64) -> Option<Rc<Inner>> {
-        SURFACES.with(|surfaces| surfaces.borrow().get(&id).and_then(Weak::upgrade))
-    }
-
-    pub fn attach(id: u64, target: NativeSurface, size: SurfaceSize) {
-        let Some(inner) = find(id) else { return };
-        if inner.attached.replace(true) {
-            inner.with_delegate(|delegate| delegate.destroyed());
+    fn enter(self: Rc<Self>, target: NativeSurface, size: SurfaceSize) {
+        let inner = &self.surface.inner;
+        if inner.shown.replace(Some(self.clone())).is_some() {
+            inner.deliver(Event::Destroyed);
         }
         inner.ticking.set(true);
-        inner.with_delegate(|delegate| delegate.created(target, size));
+        inner.deliver(Event::Created(target, size));
     }
 
-    pub fn resize(id: u64, size: SurfaceSize) {
-        let Some(inner) = find(id) else { return };
-        if !inner.attached.get() {
-            return;
-        }
-        inner.ticking.set(true);
-        inner.with_delegate(|delegate| delegate.resized(size));
-    }
-
-    /// Returns whether the Host should deliver another frame.
-    pub fn frame(id: u64, timestamp: Duration) -> bool {
-        let Some(inner) = find(id) else { return false };
-        if !inner.attached.get() {
-            return false;
-        }
-        inner.pending.set(false);
-        inner.with_delegate(|delegate| delegate.frame(FrameInfo { timestamp }));
-        let more = inner.continuous.get() || inner.pending.get();
-        inner.ticking.set(more);
-        more
-    }
-
-    pub fn detach(id: u64) {
-        let Some(inner) = find(id) else { return };
-        if inner.attached.replace(false) {
+    fn leave(&self) {
+        if self.is_current() {
+            let inner = &self.surface.inner;
+            inner.shown.take();
             inner.ticking.set(false);
-            inner.with_delegate(|delegate| delegate.destroyed());
+            inner.deliver(Event::Destroyed);
         }
+    }
+}
+
+/// The View of the platform. It reports a target, and then asks for frames as long as `frame`
+/// returns true, starting with the frame in which it reported `created` or `resized`.
+#[doc(hidden)]
+#[whisker::view]
+pub struct TargetView {
+    shown: RwSignal<Option<Rc<Shown>>>,
+}
+
+#[doc(hidden)]
+#[whisker::methods(TargetView)]
+pub trait TargetViewSpec {
+    /// Whether to draw into a `TextureView`, on Android.
+    #[prop(default = false)]
+    fn set_texture_view(&self, texture_view: bool);
+
+    /// Asks for calls of `frame`.
+    fn request_frame(&self);
+}
+
+#[whisker::handlers]
+impl TargetView {
+    fn created(&self, surface: NativeSurface, width: i32, height: i32, scale: f32) -> Done {
+        if let Some(shown) = self.shown.get() {
+            shown.enter(surface, size(width, height, scale));
+        }
+        Done
+    }
+
+    fn resized(&self, width: i32, height: i32, scale: f32) -> Done {
+        if let Some(shown) = self.shown.get().filter(|shown| shown.is_current()) {
+            let inner = &shown.surface.inner;
+            inner.ticking.set(true);
+            inner.deliver(Event::Resized(size(width, height, scale)));
+        }
+        Done
+    }
+
+    /// Returns whether the Host should deliver another frame. `time` is in seconds.
+    fn frame(&self, time: f64) -> bool {
+        let shown = self.shown.get().filter(|shown| shown.is_current());
+        shown.is_some_and(|shown| {
+            shown.surface.inner.frame(FrameInfo {
+                timestamp: Duration::from_secs_f64(time.max(0.0)),
+            })
+        })
+    }
+
+    fn destroyed(&self) -> Done {
+        if let Some(shown) = self.shown.get() {
+            shown.leave();
+        }
+        Done
+    }
+}
+
+fn size(width: i32, height: i32, scale: f32) -> SurfaceSize {
+    SurfaceSize {
+        width: width.max(0) as u32,
+        height: height.max(0) as u32,
+        scale,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    use std::time::Duration;
-
-    use whisker::runtime::{RuntimeContext, RuntimeWakeHandle};
-
-    use super::*;
-
-    #[derive(Default)]
-    struct Log(Rc<RefCell<Vec<&'static str>>>);
-
-    impl SurfaceDelegate for Log {
-        fn created(&mut self, _: NativeSurface, _: SurfaceSize) {
-            self.0.borrow_mut().push("created");
-        }
-        fn resized(&mut self, _: SurfaceSize) {
-            self.0.borrow_mut().push("resized");
-        }
-        fn frame(&mut self, _: FrameInfo) {
-            self.0.borrow_mut().push("frame");
-        }
-        fn destroyed(&mut self) {
-            self.0.borrow_mut().push("destroyed");
-        }
-    }
-
-    const SIZE: SurfaceSize = SurfaceSize {
-        width: 4,
-        height: 4,
-        scale: 1.0,
-    };
-
-    fn layer() -> NativeSurface {
-        NativeSurface::CoreAnimationLayer(NonNull::dangling())
-    }
-
-    fn setup() -> (RuntimeContext, Surface, u64, Rc<RefCell<Vec<&'static str>>>) {
-        let context = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let surface = context.enter(|| Surface::new(Log(events.clone())));
-        let id = surface.inner.id;
-        (context, surface, id, events)
-    }
-
-    #[test]
-    fn frames_stop_after_one_unless_requested_or_continuous() {
-        let (context, surface, id, events) = setup();
-        host::attach(id, layer(), SIZE);
-        assert!(!host::frame(id, Duration::ZERO));
-        context.enter(|| surface.request_frame());
-        assert!(!host::frame(id, Duration::ZERO));
-        surface.set_continuous(true);
-        assert!(host::frame(id, Duration::ZERO));
-        assert_eq!(*events.borrow(), ["created", "frame", "frame", "frame"]);
-    }
-
-    #[test]
-    fn waking_an_idle_host_changes_the_prop() {
-        let (context, surface, id, _) = setup();
-        let prop = surface.inner.prop;
-        host::attach(id, layer(), SIZE);
-        host::frame(id, Duration::ZERO);
-        let before = context.enter(|| prop.get_untracked());
-        surface.request_frame();
-        let after = context.enter(|| prop.get_untracked());
-        assert_ne!(before, after);
-        assert_eq!(host::parse_id(&after), Some(id));
-    }
-
-    #[test]
-    fn detach_and_drop_destroy_once() {
-        let (context, surface, id, events) = setup();
-        host::attach(id, layer(), SIZE);
-        host::detach(id);
-        host::detach(id);
-        host::attach(id, layer(), SIZE);
-        context.enter(|| drop(surface));
-        assert!(!host::frame(id, Duration::ZERO));
-        assert_eq!(
-            *events.borrow(),
-            ["created", "destroyed", "created", "destroyed"]
-        );
-    }
-}
+mod tests;

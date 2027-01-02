@@ -81,6 +81,32 @@ define_id!(
     "Identifies an image or effect resource negotiated with the Host"
 );
 
+/// Set in the numbers of the props and operations of a `#[whisker::view]`, which
+/// come from its contract instead of an element schema.
+const VIEW_MEMBER: u32 = 1 << 31;
+
+macro_rules! view_members {
+    ($($name:ident),*) => {$(
+        impl $name {
+            /// The identifier of a member of a `#[whisker::view]`, below 2³¹.
+            pub const fn view_member(member: u32) -> Self {
+                Self(VIEW_MEMBER | member)
+            }
+
+            /// The member's number when this identifies one of a `#[whisker::view]`.
+            pub const fn as_view_member(self) -> Option<u32> {
+                if self.0 & VIEW_MEMBER == 0 {
+                    None
+                } else {
+                    Some(self.0 & !VIEW_MEMBER)
+                }
+            }
+        }
+    )*};
+}
+
+view_members!(PropertyId, CommandId);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +126,13 @@ mod tests {
     fn id_round_trips_its_integer() {
         let id = NodeId::new(42).expect("non-zero ID");
         assert_eq!(id.get(), 42);
+    }
+
+    #[test]
+    fn view_members_are_told_from_the_members_of_a_schema() {
+        assert_eq!(PropertyId::view_member(3).as_view_member(), Some(3));
+        assert_eq!(CommandId::view_member(0).as_view_member(), Some(0));
+        assert_eq!(PropertyId::new(3).unwrap().as_view_member(), None);
+        assert_eq!(CommandId::new(3).unwrap().as_view_member(), None);
     }
 }

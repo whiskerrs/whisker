@@ -25,6 +25,7 @@ use std::rc::Rc;
 use super::runtime::Owner;
 use super::{untrack, with_runtime};
 use crate::view::Element;
+use crate::window::Window;
 
 /// Mount a component: create a fresh child owner, register `fn_ptr`
 /// against it for hot reload, run `body` inside that owner, and
@@ -478,10 +479,32 @@ pub fn remount_changed_components() -> RemountStats {
 }
 
 fn remount_sites(ids: Vec<MountId>) -> RemountStats {
-    if ids.is_empty() {
-        return RemountStats::default();
+    let mut by_window: Vec<(Rc<Window>, Vec<MountId>)> = Vec::new();
+    with_runtime(|rt| {
+        for id in ids {
+            let owner = rt.mount_sites.get(&id).and_then(|site| site.owner);
+            let Some(scope) = owner.and_then(|owner| rt.owners.get(owner)) else {
+                continue;
+            };
+            match by_window
+                .iter_mut()
+                .find(|(window, _)| Rc::ptr_eq(window, &scope.window))
+            {
+                Some((_, ids)) => ids.push(id),
+                None => by_window.push((scope.window.clone(), vec![id])),
+            }
+        }
+    });
+    let mut stats = RemountStats::default();
+    for (window, ids) in by_window {
+        let part = window.run(|| remount_sites_in_window(ids));
+        stats.remounted += part.remounted;
+        stats.layout_changed += part.layout_changed;
     }
+    stats
+}
 
+fn remount_sites_in_window(ids: Vec<MountId>) -> RemountStats {
     // The batch must be one operation rather than a per-site loop:
     // a site's `anchor` is a sibling's body_root, so remounting siblings
     // one at a time detaches the anchors the later ones depend on and

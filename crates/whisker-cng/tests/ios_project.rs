@@ -1,37 +1,30 @@
 #![cfg(feature = "generate")]
-use std::{collections::BTreeMap, path::PathBuf};
-use whisker_cng::{Config, Engine, ProjectEngine, ProjectStep, ios::*};
-use whisker_plugin::{FileEntry, PluginConfig, project::*};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use whisker_cng::{Config, ProjectEngine, ios::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 fn inputs() -> IosInputs {
     let mut config = Config::default();
     config
         .name("NativeFixture")
         .bundle_id("test.whisker.fixture");
-    inputs_from_with_engine(
-        &Engine::new(),
+    inputs_from(
         &config,
-        "whisker_modules".into(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
         "native-fixture".into(),
     )
     .unwrap()
 }
 fn base() -> IosProjectInputs {
-    let result = ProjectEngine::with_ios_application(inputs())
-        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
-        .unwrap();
-    assert_eq!(
-        result.steps[0],
-        ProjectStep::Merge {
-            plugin: application::ApplicationPlugin::NAME.into()
-        }
-    );
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = inputs().project().unwrap() else {
         panic!()
     };
     IosProjectInputs {
-        project,
+        project: *project,
+        packages: Default::default(),
         project_name: "NativeFixture".into(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
@@ -57,22 +50,16 @@ fn temp() -> PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p
 }
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct ShareConfig;
-impl PluginConfig for ShareConfig {
-    const NAME: &'static str = "a-share";
-}
 struct Share;
-impl ProjectPlugin for Share {
-    type Config = ShareConfig;
-    fn contribute(&self, ctx: &ProjectContext, _: &ShareConfig) -> anyhow::Result<ProjectUpdate> {
-        let ProjectIr::Ios(original) = &ctx.project else {
-            return Ok(ProjectUpdate::Keep);
+impl Plugin for Share {
+    const NAME: &'static str = "a-share";
+    type Config = ();
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        let Project::Ios(project) = project else {
+            return Ok(());
         };
-        assert!(original.apple.targets.contains_key("app"));
-        let mut project = IosProjectIr::default();
         let source = ProjectPath::new("Share/ShareViewController.swift")?;
-        project.apple.targets.insert(
+        project.targets.insert(
             "share".into(),
             AppleTarget {
                 product_name: "Share".into(),
@@ -139,7 +126,7 @@ impl ProjectPlugin for Share {
                 ..Default::default()
             },
         );
-        project.apple.files.insert(
+        project.files.insert(
             source,
             ProjectFile::Generated {
                 entry: FileEntry::text(
@@ -147,9 +134,7 @@ impl ProjectPlugin for Share {
                 ),
             },
         );
-        // An additive contribution may reference the app declared earlier.
-        let mut app = original.apple.targets["app"].clone();
-        app.embeds.push(AppleEmbed {
+        project.app.embeds.push(AppleEmbed {
             source: AppleEmbedSource::Target {
                 target: "share".into(),
             },
@@ -158,22 +143,22 @@ impl ProjectPlugin for Share {
             remove_headers_on_copy: false,
             platform_filters: vec![],
         });
-        project.apple.targets.insert("app".into(), app);
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Ios(project)),
-        })
+        Ok(())
     }
 }
 fn with_share() -> IosProjectInputs {
-    let mut engine = ProjectEngine::with_ios_application(inputs());
+    let mut engine = ProjectEngine::new(".");
     engine.register(Share);
     let result = engine
-        .compose(&Config::default(), &ProjectIr::Ios(Default::default()))
+        .compose(&Config::default(), inputs().project().unwrap())
         .unwrap();
-    let ProjectIr::Ios(project) = result.project else {
+    let Project::Ios(project) = result.project else {
         panic!()
     };
-    IosProjectInputs { project, ..base() }
+    IosProjectInputs {
+        project: *project,
+        ..base()
+    }
 }
 #[test]
 fn extension_is_a_separate_product_with_sources_metadata_dependency_and_embed() {
@@ -218,31 +203,80 @@ fn extension_is_a_separate_product_with_sources_metadata_dependency_and_embed() 
     assert_eq!(files, render_project(&input).unwrap());
 }
 #[test]
-fn ios_helpers_edit_application_ir_and_preserve_other_targets() {
-    use whisker_cng::plugins::{info_plist_extra::InfoPlistExtra, ios_pbxproj_ops::IosPbxprojOps};
-    let mut engine = ProjectEngine::with_ios_application(inputs());
-    engine.register(Share);
-    let mut config = Config::default();
-    config.plugin::<InfoPlistExtra>(|c| {
-        c.add("CFBundleDisplayName", "Edited & App");
+fn edits_of_the_app_target_reach_its_metadata_and_build_phases() {
+    let mut input = base();
+    let app = &mut input.project.app;
+    app.info_plist.insert(
+        "NSCameraUsageDescription".into(),
+        string("Tom & Jerry's <café>"),
+    );
+    app.info_plist.insert(
+        "UIBackgroundModes".into(),
+        PropertyListValue::Array(vec![string("audio"), string("fetch")]),
+    );
+    app.entitlements
+        .insert("aps-environment".into(), string("development"));
+    app.sources.push(AppleSource {
+        path: AppleBuildPath::Project(ProjectPath::new("Sources/Helper.swift").unwrap()),
+        compiler_flags: vec![],
+        platform_filters: vec![],
     });
-    config.plugin::<IosPbxprojOps>(|c| {
-        c.set_build_setting("SWIFT_VERSION", "6.0");
+    app.resources.push(AppleResource::Process {
+        path: ProjectPath::new("GoogleService-Info.plist").unwrap(),
     });
-    let result = engine
-        .compose(&config, &ProjectIr::Ios(Default::default()))
-        .unwrap();
-    let ProjectIr::Ios(project) = result.project else {
-        panic!()
-    };
+    app.dependencies.push(AppleDependency::SystemFramework {
+        name: "AVFoundation.framework".into(),
+        weak: false,
+        platform_filters: vec![],
+    });
+    let flags = "say \"hi\"";
+    app.build_settings.insert("FLAGS".into(), setting(flags));
+    for path in ["Sources/Helper.swift", "GoogleService-Info.plist"] {
+        input.project.files.insert(
+            ProjectPath::new(path).unwrap(),
+            ProjectFile::Generated {
+                entry: FileEntry::text(""),
+            },
+        );
+    }
+
+    let files = render_project(&input).unwrap();
+    let info = plist::Value::from_reader_xml(text(&files, "Info.plist").as_bytes()).unwrap();
     assert_eq!(
-        project.apple.targets["app"].info_plist["CFBundleDisplayName"],
-        string("Edited & App")
+        info.as_dictionary().unwrap()["NSCameraUsageDescription"].as_string(),
+        Some("Tom & Jerry's <café>")
     );
     assert_eq!(
-        project.apple.targets["share"].build_settings["SWIFT_VERSION"],
-        setting("5.9")
+        info.as_dictionary().unwrap()["UIBackgroundModes"].as_array(),
+        Some(&vec!["audio".into(), "fetch".into()])
     );
+    let entitlements = text(&files, "Metadata/app/App.entitlements");
+    let entitlements = plist::Value::from_reader_xml(entitlements.as_bytes()).unwrap();
+    assert_eq!(
+        entitlements.as_dictionary().unwrap()["aps-environment"].as_string(),
+        Some("development")
+    );
+    let source = text(&files, "NativeFixture.xcodeproj/project.pbxproj");
+    for entry in [
+        "Helper.swift in Sources",
+        "GoogleService-Info.plist in Resources",
+        "AVFoundation.framework in Frameworks",
+    ] {
+        assert!(source.contains(entry), "{entry}:\n{source}");
+    }
+    let pbx = plist::Value::from_reader_ascii(source.as_bytes()).unwrap();
+    let configurations = pbx.as_dictionary().unwrap()["objects"]
+        .as_dictionary()
+        .unwrap()
+        .values()
+        .filter_map(|object| {
+            object
+                .as_dictionary()?
+                .get("buildSettings")?
+                .as_dictionary()
+        })
+        .filter(|settings| settings.get("FLAGS").and_then(|v| v.as_string()) == Some(flags));
+    assert_eq!(configurations.count(), 2, "Debug and Release");
 }
 #[test]
 fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_project() {
@@ -250,7 +284,7 @@ fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_projec
     std::fs::write(root.join("input.txt"), "one").unwrap();
     let mut input = base();
     input.app_crate_dir = Some(root.clone());
-    input.project.apple.files.insert(
+    input.project.files.insert(
         ProjectPath::new("data.txt").unwrap(),
         ProjectFile::AppFile {
             source: ProjectPath::new("input.txt").unwrap(),
@@ -262,7 +296,7 @@ fn staged_inputs_affect_fingerprint_and_invalid_output_preserves_existing_projec
     std::fs::write(root.join("input.txt"), "two").unwrap();
     assert!(sync_project(&out, &input).unwrap());
     let old = std::fs::read(out.join(".whisker-fingerprint")).unwrap();
-    input.project.apple.files.insert(
+    input.project.files.insert(
         ProjectPath::new("Info.plist").unwrap(),
         ProjectFile::Generated {
             entry: FileEntry::text("bad"),
@@ -296,16 +330,58 @@ fn application_adopts_single_scene_lifecycle_through_scene_delegate() {
         config["UISceneDelegateClassName"].as_string(),
         Some("$(PRODUCT_MODULE_NAME).SceneDelegate")
     );
-    assert!(text(&files, "Sources/SceneDelegate.swift").contains("UIWindow(windowScene:"));
+    let scene = text(&files, "Sources/SceneDelegate.swift");
+    for expected in [
+        "UIWindow(windowScene:",
+        "WhiskerApp.shared.prefersStatusBarHidden(self)",
+        "WhiskerApp.shared.preferredStatusBarStyle(self)",
+    ] {
+        assert!(scene.contains(expected), "{expected}");
+    }
+    let delegate = text(&files, "Sources/AppDelegate.swift");
+    for expected in [
+        "UNUserNotificationCenter.current().delegate = WhiskerApp.shared",
+        "application, didReceiveRemoteNotification: userInfo",
+    ] {
+        assert!(delegate.contains(expected), "{expected}");
+    }
     assert!(
         text(&files, "NativeFixture.xcodeproj/project.pbxproj")
             .contains("SceneDelegate.swift in Sources")
     );
 }
 #[test]
+fn iphone_only_app_targets_the_iphone_device_family() {
+    let mut config = Config::default();
+    config
+        .name("NativeFixture")
+        .bundle_id("test.whisker.fixture")
+        .orientations([whisker_cng::Orientation::Portrait])
+        .ios(|ios| {
+            ios.devices([whisker_cng::IosDevice::Iphone]);
+        });
+    let inputs = inputs_from(
+        &config,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        "native-fixture".into(),
+    )
+    .unwrap();
+    let Project::Ios(project) = inputs.project().unwrap() else {
+        panic!()
+    };
+    let app = &project.app;
+    assert_eq!(app.build_settings["TARGETED_DEVICE_FAMILY"], setting("1"));
+    assert!(
+        !app.info_plist
+            .contains_key("UISupportedInterfaceOrientations~ipad")
+    );
+    assert!(!app.info_plist.contains_key("UIRequiresFullScreen"));
+    assert!(base().project.app.build_settings["TARGETED_DEVICE_FAMILY"] == setting("1,2"));
+}
+#[test]
 fn configuration_and_plist_values_are_serialized_without_loss() {
     let mut input = base();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
+    let app = &mut input.project.app;
     app.info_plist
         .insert("Data".into(), PropertyListValue::Data(vec![0, 255]));
     app.info_plist.insert(
@@ -335,10 +411,7 @@ fn configuration_and_plist_values_are_serialized_without_loss() {
     );
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .info_plist
         .insert("Bad".into(), PropertyListValue::Real(f64::INFINITY));
     assert!(render_project(&input).is_err());
@@ -346,7 +419,7 @@ fn configuration_and_plist_values_are_serialized_without_loss() {
 #[test]
 fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
     let mut input = with_share();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
+    let app = &mut input.project.app;
     app.embeds.last_mut().unwrap().platform_filters = vec!["ios".into()];
     app.dependencies.push(AppleDependency::Target {
         target: "share".into(),
@@ -381,10 +454,7 @@ fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
     );
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .embeds
         .last_mut()
         .unwrap()
@@ -395,14 +465,11 @@ fn conditional_links_and_embeds_preserve_the_union_of_target_dependencies() {
 #[test]
 fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings() {
     let mut input = base();
-    input.project.apple.configurations.clear();
-    input.project.apple.default_configuration = None;
+    input.project.configurations.clear();
+    input.project.default_configuration = None;
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
+        .app
         .configurations
         .insert("Staging".into(), Default::default());
     assert!(
@@ -411,17 +478,9 @@ fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings
             .to_string()
             .contains("unknown target configuration")
     );
+    input.project.app.configurations.clear();
     input
         .project
-        .apple
-        .targets
-        .get_mut("app")
-        .unwrap()
-        .configurations
-        .clear();
-    input
-        .project
-        .apple
         .schemes
         .get_mut("NativeFixture")
         .unwrap()
@@ -434,100 +493,31 @@ fn implicit_configurations_do_not_silently_drop_custom_target_or_scheme_settings
     );
     input
         .project
-        .apple
         .configurations
         .insert("Staging".into(), Default::default());
     input
         .project
-        .apple
         .configurations
         .insert("Release".into(), Default::default());
     input
         .project
-        .apple
         .configurations
         .insert("Debug".into(), Default::default());
     render_project(&input).unwrap();
 }
 #[test]
-#[ignore = "requires Xcode and an iOS Simulator SDK; run explicitly on macOS"]
-fn xcode_builds_app_and_embedded_share_extension() {
-    let root = temp();
-    let mut input = with_share();
-    // Compile the target graph in isolation from the separately tested Whisker
-    // SDK/Cargo integration; no remote package resolution or signing is needed.
-    input.project.apple.swift_packages.clear();
-    input.project.apple.files.clear();
-    let app = input.project.apple.targets.get_mut("app").unwrap();
-    app.dependencies.clear();
-    app.scripts.clear();
-    app.resources.clear();
-    app.embeds
-        .retain(|e| matches!(e.source, AppleEmbedSource::Target { .. }));
-    app.embeds[0].platform_filters = vec!["ios".into()];
-    for k in [
-        "OTHER_LDFLAGS",
-        "FRAMEWORK_SEARCH_PATHS",
-        "CODE_SIGN_IDENTITY",
-    ] {
-        app.build_settings.remove(k);
+fn a_link_cannot_replace_a_generated_file() {
+    for path in ["Info.plist", "sources", "Info.plist/file", "Free"] {
+        let mut inputs = base();
+        let source = PackagePath {
+            package: "a".into(),
+            path: ProjectPath::new("ios").unwrap(),
+        };
+        let link = ProjectFile::PackageLink { source };
+        inputs
+            .project
+            .files
+            .insert(ProjectPath::new(path).unwrap(), link);
+        assert_eq!(render_project(&inputs).is_ok(), path == "Free", "{path}");
     }
-    app.info_plist.remove("UILaunchStoryboardName");
-    for (path, code) in [
-        (
-            "Sources/AppDelegate.swift",
-            "import UIKit\n@main final class AppDelegate: UIResponder, UIApplicationDelegate {}\n",
-        ),
-        (
-            "Sources/SceneDelegate.swift",
-            "import UIKit\nfinal class SceneDelegate: UIResponder, UIWindowSceneDelegate {}\n",
-        ),
-        (
-            "Share/ShareViewController.swift",
-            "import UIKit\nfinal class ShareViewController: UIViewController {}\n",
-        ),
-    ] {
-        input.project.apple.files.insert(
-            ProjectPath::new(path).unwrap(),
-            ProjectFile::Generated {
-                entry: FileEntry::text(code),
-            },
-        );
-    }
-    sync_project(&root, &input).unwrap();
-    let output = std::process::Command::new("xcodebuild")
-        .args(["-project"])
-        .arg(root.join("NativeFixture.xcodeproj"))
-        .args([
-            "-scheme",
-            "NativeFixture",
-            "-configuration",
-            "Debug",
-            "-sdk",
-            "iphonesimulator",
-            "-destination",
-            "generic/platform=iOS Simulator",
-            "-derivedDataPath",
-        ])
-        .arg(root.join("build"))
-        .args(["CODE_SIGNING_ALLOWED=NO", "build"])
-        .output()
-        .unwrap();
-    std::fs::write(
-        root.join("xcodebuild.log"),
-        [output.stdout, output.stderr].concat(),
-    )
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "xcodebuild failed; inspect {}",
-        root.display()
-    );
-    assert!(
-        root.join(
-            "build/Build/Products/Debug-iphonesimulator/NativeFixture.app/PlugIns/Share.appex/Share"
-        )
-        .is_file()
-    );
-    eprintln!("native fixture built at {}", root.display());
 }

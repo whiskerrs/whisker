@@ -1,50 +1,22 @@
 //! Whisker plugin for the haptics module.
-//!
-//! Haptic feedback is meaningless without `android.permission.VIBRATE`
-//! (a "normal" permission — auto-granted, no runtime dialog), so the
-//! config carries no opt-in flag: opting into the plugin at all means
-//! opting into the permission.
-//!
-//! ## Usage in `whisker.rs`
-//!
-//! ```ignore
-//! use whisker_haptics::WhiskerHaptics;
-//!
-//! app.plugin::<WhiskerHaptics>(|c| c);
-//! ```
 
-use serde::{Deserialize, Serialize};
-use whisker_plugin::{GenerateContext, Operation, Plugin, PluginConfig, Target};
+use std::path::Path;
+use whisker_plugin::{Plugin, project::Project};
 
-/// No fields — see this module's doc comment for why.
-#[derive(Default, Serialize, Deserialize)]
-pub struct WhiskerHapticsConfig;
-
-impl PluginConfig for WhiskerHapticsConfig {
-    const NAME: &'static str = "whisker-haptics";
-}
-
-/// The plugin the Whisker engine drives — either in-process or as a
-/// subprocess via the bundled `whisker-haptics-plugin` binary,
-/// depending on the engine's plugin pipeline. Also the namespace for
-/// the runtime API (`impact`/`selection`/`notification`, defined in
-/// `runtime.rs`) — one unit struct serves both roles, since haptics has
-/// no handle to carry, just static methods (Shape 5).
+/// Adds `android.permission.VIBRATE` to the app, which Android grants without asking.
+///
+/// It has no options, and runs in every app that depends on this crate.
 pub struct WhiskerHaptics;
 
 impl Plugin for WhiskerHaptics {
-    type Config = WhiskerHapticsConfig;
-    fn apply(&self, ctx: &mut GenerateContext, _cfg: &WhiskerHapticsConfig) -> anyhow::Result<()> {
-        if let Some(android) = ctx.android.as_mut() {
-            android
-                .manifest
-                .permissions
-                .push("android.permission.VIBRATE".into());
-            ctx.journal.record(
-                WhiskerHapticsConfig::NAME,
-                Target::Android,
-                "manifest.permissions",
-                Operation::ArrayPush { count: 1 },
+    const NAME: &'static str = "whisker-haptics";
+    type Config = ();
+
+    fn apply(&self, project: &mut Project, _app_dir: &Path, _: &()) -> anyhow::Result<()> {
+        if let Project::Android(android) = project {
+            android.app.manifest.element(
+                "uses-permission",
+                &[("android:name", "android.permission.VIBRATE")],
             );
         }
         Ok(())
@@ -54,29 +26,22 @@ impl Plugin for WhiskerHaptics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whisker_plugin::AndroidProjectIr;
 
     #[test]
-    fn appends_vibrate_permission() {
-        let mut ctx = GenerateContext {
-            android: Some(AndroidProjectIr::default()),
-            ..Default::default()
+    fn declares_the_vibrate_permission_once() {
+        let mut project = serde_json::from_str(include_str!(
+            "../../../crates/whisker-plugin/src/project/fixtures/android.json"
+        ))
+        .unwrap();
+        for _ in 0..2 {
+            WhiskerHaptics
+                .apply(&mut project, Path::new("."), &())
+                .unwrap();
+        }
+        let Project::Android(android) = project else {
+            unreachable!()
         };
-        WhiskerHaptics
-            .apply(&mut ctx, &WhiskerHapticsConfig)
-            .unwrap();
-        assert_eq!(
-            ctx.android.unwrap().manifest.permissions,
-            vec!["android.permission.VIBRATE".to_string()],
-        );
-    }
-
-    #[test]
-    fn no_android_target_is_a_no_op() {
-        let mut ctx = GenerateContext::default();
-        WhiskerHaptics
-            .apply(&mut ctx, &WhiskerHapticsConfig)
-            .unwrap();
-        assert!(ctx.android.is_none());
+        let manifest = format!("{:?}", android.app.manifest);
+        assert_eq!(manifest.matches("permission.VIBRATE").count(), 1);
     }
 }

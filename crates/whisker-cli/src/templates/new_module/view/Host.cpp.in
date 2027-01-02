@@ -1,0 +1,37 @@
+#include <whisker/module.h>
+
+namespace {
+
+class {{name}} : public whisker::ModuleView {
+ public:
+  using ModuleView::ModuleView;
+
+  void SetHighlighted(bool highlighted) { highlighted_ = highlighted; }
+
+  void Draw(ID2D1DeviceContext* context, float width, float height) override {
+    auto color = highlighted_ ? D2D1::ColorF(1.0f, 0.5f, 0.0f) : D2D1::ColorF(0.8f, 0.8f, 0.8f);
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(context->CreateSolidColorBrush(color, &brush))) return;
+    context->FillRectangle(D2D1::RectF(0, 0, width, height), brush);
+    brush->Release();
+  }
+
+ private:
+  bool highlighted_ = false;
+};
+
+class {{name}}Module : public whisker::Module {
+ public:
+  whisker::ModuleDefinition Definition() override {
+    return whisker::ModuleDefinition().Name("{{name}}").View<{{name}}>(
+        "{{crate}}:{{name}}", [](auto& view) {
+          view.Prop("highlighted", []({{name}}& view, const whisker::Value& value) {
+            view.SetHighlighted(value.AsBool().value_or(false));
+          });
+        });
+  }
+};
+
+}  // namespace
+
+WHISKER_MODULE({{name}}Module)

@@ -122,7 +122,19 @@ prefix index in `O(n)`.
 When layout feedback changes an extent or the source is prepended/reordered,
 the runtime preserves the first visible key and its intra-item offset. Any
 required correction is one instant standard ScrollView command before the
-next presentation.
+next presentation. It carries `preserveMomentum: true`: a Host that supports
+it applies the correction as a shift of its current offset and keeps a running
+fling going; other Hosts ignore the key and stop the fling.
+
+A learned estimate is only re-applied to unmeasured tracks from the anchor on.
+Tracks before the anchor keep the size they had until they are measured, so a
+changing estimate never moves the anchored offset.
+
+A `scroll_to` issued in the same flush as a source change addresses the new
+source: it replaces the item anchor for that change, whether it runs before or
+after the List's own update. It still resolves against the List's current
+snapshot when called, so a key or index only the new source has is rejected
+when the call runs first.
 
 ## Presentation reuse
 

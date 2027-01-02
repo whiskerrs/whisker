@@ -20,8 +20,8 @@ run Whisker's ABI generator.
 
 The name `WhiskerDriver.framework` describes the link product, while the Rust
 `whisker-driver` crate is specifically the safe FFI adapter inside that product.
-Platform-independent runtime behavior lives in `whisker-runtime`. Web and
-Linux link that runtime directly and do not link `whisker-driver`.
+Platform-independent runtime behavior lives in `whisker-runtime`. Web links that
+runtime directly and does not link `whisker-driver`.
 
 ## Build flow
 
@@ -38,12 +38,10 @@ and its dependency graph after a clean checkout or Cargo dependency change.
 
 ## Module resolution
 
-Whisker modules remain loosely coupled across the language boundary. CNG walks
-the app's Cargo dependency graph and adds each module's checked-in Swift source
-package to the generated native dependency graph. Rust and Swift/Kotlin match
-module, function, event, and element names at runtime. `WhiskerValue` is the
-only argument, result, property, and event-payload value model crossing the
-boundary; no generated per-module contract is required for compilation.
+CNG walks the app's Cargo dependency graph and adds the Swift package of each
+module to the generated native dependency graph. It also writes the Swift side
+of the [module contract](module-contract.md) that the module declares in Rust,
+and compares the two when the first object is created.
 
 ## Version source of truth
 
@@ -66,7 +64,7 @@ that revision already contains `platforms/`, and CNG builds the Hosts from it:
   linked from `gen/.whisker-host-sdk/whisker`. The local package then replaces
   the remote `whisker` package pinned by module manifests.
 - Android includes `platforms/android` as the `:whisker-runtime` and
-  `:whisker-module` projects and includes its Gradle plugin and KSP builds.
+  `:whisker-module` projects and includes its Gradle plugin build.
 
 The Host therefore always matches the Rust revision in `Cargo.lock`, including
 for forks and working copies patched in through `[patch]`. The framework

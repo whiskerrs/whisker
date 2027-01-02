@@ -9,11 +9,6 @@ import WhiskerModule
 struct HostLinearGradientStop {
     let color: WhiskerPlatformColor
     let position: WhiskerMobileLengthPercentage
-
-    init(_ raw: WhiskerMobileGradientStop) {
-        color = parsePaintColor(raw.color)
-        position = raw.position
-    }
 }
 
 struct HostLinearGradient {

@@ -1,0 +1,28 @@
+error: a list of child types is not implemented yet
+  --> tests/ui/view_children.rs:10:26
+   |
+10 | #[whisker::view(children = [Card])]
+   |                          ^
+
+error: a View has no setting `child`
+  --> tests/ui/view_children.rs:13:17
+   |
+13 | #[whisker::view(child)]
+   |                 ^^^^^
+
+error[E0080]: evaluation panicked: the size of `Card` comes from its children, so it cannot have `#[measure]`
+ --> tests/ui/view_children.rs:7:8
+  |
+7 |     fn measure(space: MeasureSpace) -> Size;
+  |        ^^^^^^^ evaluation of `_::_` failed here
+
+error[E0599]: no method named `body` found for struct `LeafBuilder<__S>` in the current scope
+  --> tests/ui/view_children.rs:23:13
+   |
+16 | #[whisker::view]
+   | ---------------- method `body` not found for this struct
+...
+23 |     let _ = whisker::render! { Leaf { Leaf() } };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `LeafBuilder<()>`
+   |
+   = note: this error originates in the macro `whisker::render` (in Nightly builds, run with -Z macro-backtrace for more info)

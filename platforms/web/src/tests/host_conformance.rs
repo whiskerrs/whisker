@@ -26,13 +26,12 @@ use whisker_host_conformance::{
 use whisker_protocol::{
     Accessibility, AccessibilityChecked, AccessibilityRole, AccessibilityState, ApplyResult,
     AvailableSpace, BackgroundAttachment, BackgroundLayer, BackgroundSize, BlendMode,
-    BorderLineStyle, BoxClip, BoxPaint, ClipShape, ElementMeasurement, ElementPropertySchema,
-    ElementRegistration, ElementTypeId, ElementValueKind, FillRule, FrameHeader, FrameMode,
-    FramePacket, GradientStop, ImageRepeat, LayoutGeometry, LayoutRect, MeasureConstraints,
-    MeasureFontFamily, MeasureFontStyle, MeasureLineHeight, MeasureTextDirection,
-    MeasureTextOverflow, MeasureTextWordBreak, MeasureTextWrap, MeasurementKey, MeasurementMetrics,
-    MeasurementPayload, MeasurementRequest, MeasurementResponse, NodeId, Operation, OverflowClip,
-    PaintBox, PaintColor, PaintCoordinate, PaintCornerRadius, PaintCorners, PaintEdges, PaintImage,
+    BorderLineStyle, BoxClip, BoxPaint, ClipShape, FillRule, FrameHeader, FrameMode, FramePacket,
+    GradientStop, ImageRepeat, LayoutGeometry, LayoutRect, MeasureConstraints, MeasureFontFamily,
+    MeasureFontStyle, MeasureLineHeight, MeasureTextDirection, MeasureTextOverflow,
+    MeasureTextWordBreak, MeasureTextWrap, MeasurementKey, MeasurementMetrics, MeasurementPayload,
+    MeasurementRequest, MeasurementResponse, NodeId, Operation, OverflowClip, PaintBox, PaintColor,
+    PaintCoordinate, PaintCornerRadius, PaintCorners, PaintEdges, PaintImage,
     PaintLengthPercentage, PaintPosition, PathCommand, PointerKind, ProtocolVersion,
     RadialGradientExtent, RadialGradientShape, ResourceCommand, ResourceDimensions, ResourceEvent,
     ResourceId, ResourceKind, ResourceRequest, ResourceSource, SurfaceId, TextContent,
@@ -41,15 +40,14 @@ use whisker_protocol::{
 };
 use whisker_style::StyleEnvironment;
 
+use crate::elements::built_in_elements;
 use crate::input::{
     WebPointerEvent, WebPointerPhase, dispatch_pointer, pointer_kind, stable_pointer_id,
 };
 use crate::measure::text::DomMeasurementProvider;
-use crate::module_api::built_in_element_factories;
 use crate::scene::frame_sink::DomFrameSink;
-use crate::{
-    WebElementFactory, WebNativeElement, WebResourceService, WebResourceState, WebResourceStore,
-};
+use crate::view_definition::WebViewDefinition;
+use crate::{WebResourceService, WebResourceState, WebResourceStore};
 
 const MANIFEST: &str = include_str!("../../../../tests/host-conformance/manifest.json");
 const RASTER_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAF0lEQVR4nAXBAQEAAACCIKb33EBkQpUOQdYIeRyCeLsAAAAASUVORK5CYII=";
@@ -70,137 +68,6 @@ fn browser_pointer_metadata_maps_to_protocol_values() {
     assert_eq!(stable_pointer_id(-1), stable_pointer_id(-1));
 }
 
-#[derive(Debug)]
-struct FailingWebElement(web_sys::Element);
-
-impl WebNativeElement for FailingWebElement {
-    fn element(&self) -> web_sys::Element {
-        self.0.clone()
-    }
-
-    fn set_property(
-        &mut self,
-        _property: whisker_protocol::PropertyId,
-        _value: &WhiskerValue,
-    ) -> Result<(), wasm_bindgen::JsValue> {
-        Err(wasm_bindgen::JsValue::from_str("module property failure"))
-    }
-
-    fn clear_property(
-        &mut self,
-        _property: whisker_protocol::PropertyId,
-    ) -> Result<(), wasm_bindgen::JsValue> {
-        Err(wasm_bindgen::JsValue::from_str("module clear failure"))
-    }
-
-    fn invoke_command(
-        &mut self,
-        _command: whisker_protocol::CommandId,
-        _arguments: &WhiskerValue,
-    ) -> Result<(), wasm_bindgen::JsValue> {
-        Err(wasm_bindgen::JsValue::from_str("module command failure"))
-    }
-}
-
-#[wasm_bindgen_test]
-fn native_failure_does_not_abort_common_dom_presentation() {
-    let document = web_sys::window().unwrap().document().unwrap();
-    let root = document.create_element("div").unwrap();
-    document.body().unwrap().append_child(&root).unwrap();
-    let element_type = ElementTypeId::new(20).unwrap();
-    let property = whisker_protocol::PropertyId::new(1).unwrap();
-    let mut registrations = ElementRegistry::standard().registrations().to_vec();
-    registrations.push(ElementRegistration {
-        element_type,
-        name: "whisker.test/Failing".into(),
-        child_policy: whisker_protocol::ChildPolicy::None,
-        measurement: ElementMeasurement::None,
-        text_style: false,
-        properties: vec![ElementPropertySchema {
-            property,
-            name: "checked".into(),
-            value: ElementValueKind::Bool,
-        }],
-        events: vec![],
-        commands: vec![],
-    });
-    let mut factories = built_in_element_factories();
-    factories.push(WebElementFactory::native(
-        "whisker.test/Failing",
-        |document, _| {
-            Ok(Box::new(FailingWebElement(
-                document.create_element("button")?,
-            )))
-        },
-    ));
-    let mut sink = DomFrameSink::new_with_resources(
-        document,
-        root.clone(),
-        SurfaceId::new(1).unwrap(),
-        &registrations,
-        &factories,
-        WebResourceStore::new(),
-        crate::capabilities::detect_host_capabilities(),
-    )
-    .unwrap();
-    let node = NodeId::new(1).unwrap();
-    let result = sink
-        .present(&FramePacket {
-            header: FrameHeader {
-                version: ProtocolVersion::CURRENT,
-                surface: SurfaceId::new(1).unwrap(),
-                scene_epoch: 1,
-                frame_id: 1,
-                base_revision: 0,
-                target_revision: 1,
-                viewport_epoch: 1,
-                mode: FrameMode::Snapshot,
-            },
-            operations: vec![
-                Operation::CreateNode { node, element_type },
-                Operation::SetProperty {
-                    node,
-                    property,
-                    value: WhiskerValue::Bool(true),
-                },
-                Operation::SetLayout {
-                    node,
-                    geometry: LayoutGeometry {
-                        border_box: LayoutRect {
-                            x: 12.0,
-                            y: 8.0,
-                            width: 40.0,
-                            height: 20.0,
-                        },
-                        content_box: LayoutRect::default(),
-                    },
-                },
-            ],
-        })
-        .unwrap();
-
-    assert!(matches!(
-        result,
-        whisker_protocol::ApplyResult::Accepted { revision: 1 }
-    ));
-    let element = root
-        .shadow_root()
-        .unwrap()
-        .query_selector("[data-whisker-node='1']")
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        element
-            .dyn_ref::<web_sys::HtmlElement>()
-            .unwrap()
-            .style()
-            .get_property_value("left")
-            .unwrap(),
-        "12px"
-    );
-    root.remove();
-}
-
 #[wasm_bindgen_test]
 fn built_in_factory_failure_rejects_the_frame() {
     let document = web_sys::window().unwrap().document().unwrap();
@@ -211,14 +78,17 @@ fn built_in_factory_failure_rejects_the_frame() {
         .iter()
         .find(|registration| registration.name == "whisker.ui/View")
         .unwrap();
-    let mut factories = built_in_element_factories();
+    let mut factories = built_in_elements();
     let view_factory = factories
         .iter_mut()
         .find(|factory| factory.name == "whisker.ui/View")
         .unwrap();
-    *view_factory = WebElementFactory::native("whisker.ui/View", |_, _| {
-        Err(wasm_bindgen::JsValue::from_str("built-in factory failure"))
-    });
+    *view_factory = WebViewDefinition::new(
+        "whisker.ui/View",
+        |_, _| Err(wasm_bindgen::JsValue::from_str("built-in factory failure")),
+        web_sys::Element::clone,
+    )
+    .into_web_factory();
     let mut sink = DomFrameSink::new_with_resources(
         document,
         root.clone(),
@@ -867,6 +737,95 @@ async fn wait_ms(milliseconds: i32) {
 }
 
 #[wasm_bindgen_test]
+async fn sleep_wakes_an_idle_runtime_once_its_duration_has_passed() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(1).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
+    );
+    let runtime = RuntimeInstance::new(
+        surface,
+        RuntimeWakeHandle::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let task_done = done.clone();
+    let performance = web_sys::window().unwrap().performance().unwrap();
+    let started = performance.now();
+    runtime
+        .mount(move || {
+            whisker::task::spawn_local(async move {
+                whisker::time::sleep(std::time::Duration::from_millis(50)).await;
+                task_done.set(true);
+            });
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    assert!(!done.get());
+
+    let wakes_while_waiting = wakes.load(Ordering::SeqCst);
+    while wakes.load(Ordering::SeqCst) == wakes_while_waiting {
+        assert!(
+            performance.now() - started < 10_000.0,
+            "the timer never woke the runtime"
+        );
+        wait_ms(5).await;
+    }
+    // `performance.now()` is coarsened, so allow the reading to fall a millisecond short.
+    assert!(performance.now() - started >= 49.0);
+    runtime.drive_background().unwrap();
+    assert!(done.get());
+}
+
+#[wasm_bindgen_test]
+async fn a_join_handle_gives_a_task_output_and_abort_cancels_a_waiting_task() {
+    let surface = SurfaceRuntime::new(
+        SurfaceId::new(1).unwrap(),
+        StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
+    );
+    let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+    let handles = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let spawned = handles.clone();
+    runtime
+        .mount(move || {
+            let finished = whisker::task::spawn_local(async { 7 });
+            let waiting = whisker::task::spawn_local(std::future::pending::<()>());
+            *spawned.borrow_mut() = Some((finished, waiting));
+            render! { View() }
+        })
+        .unwrap();
+    runtime.drive_background().unwrap();
+    let (finished, waiting) = handles.borrow_mut().take().unwrap();
+    assert_eq!(finished.await.ok(), Some(7));
+
+    assert!(!waiting.is_finished());
+    waiting.abort();
+    runtime.drive_background().unwrap();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+}
+
+#[wasm_bindgen_test]
+async fn a_dropped_sleep_never_wakes_its_task() {
+    struct Wakes(AtomicUsize);
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut sleep = whisker::time::sleep(std::time::Duration::from_millis(20));
+    let polled = std::pin::Pin::new(&mut sleep).poll(&mut std::task::Context::from_waker(&waker));
+    assert_eq!(polled, Poll::Pending);
+    drop(sleep);
+    wait_ms(60).await;
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+}
+
+#[wasm_bindgen_test]
 fn padded_parent_preserves_child_border_box_coordinates() {
     let mut driver = Driver::new();
     let parent = NodeId::new(1).unwrap();
@@ -1181,7 +1140,7 @@ async fn typed_resource_commands_and_events_cross_the_web_runtime_boundary() {
         SurfaceId::new(1).unwrap(),
         StyleEnvironment::new(100.0, 100.0, 1.0, 16.0),
     );
-    let mut runtime = RuntimeInstance::new(
+    let runtime = RuntimeInstance::new(
         surface,
         RuntimeWakeHandle::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
@@ -1279,7 +1238,7 @@ impl Driver {
             root.clone(),
             surface,
             elements.registrations(),
-            &built_in_element_factories(),
+            &built_in_elements(),
             resources.clone(),
             crate::capabilities::detect_host_capabilities(),
         )
@@ -1742,7 +1701,7 @@ impl Driver {
                 SurfaceId::new(1).unwrap(),
                 StyleEnvironment::new(width, height, scale, 16.0),
             );
-            let mut runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
+            let runtime = RuntimeInstance::new(surface, RuntimeWakeHandle::new(|| {}));
             runtime.mount(|| render! { View() }).unwrap();
             assert!(runtime.surface().root().is_some());
             self.input_runtime = Some(runtime);

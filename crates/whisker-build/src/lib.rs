@@ -17,8 +17,7 @@
 //! - [`ios`] — `cargo rustc` per iOS triple, lipo of simulator
 //!   slices, `WhiskerDriver.xcframework` assembly, `xcodebuild` for
 //!   the generated app project.
-//! - [`modules`] — compatibility re-exports for CNG-owned dependency
-//!   resolution used by build-system adapters.
+//! - [`modules`] — module discovery of `whisker-cng`, re-exported.
 //!
 //! Sync-only API. Dev-server callers wrap invocations in
 //! `tokio::task::spawn_blocking`; the cli runs them directly.
@@ -27,11 +26,15 @@ pub mod android;
 pub mod capture;
 pub mod child_guard;
 pub mod desktop;
+pub mod gc;
 pub mod ios;
 pub mod macos;
 pub mod modules;
+mod typescript;
 pub mod ui;
 pub mod web;
+
+pub use whisker_cng::cargo_target_dir;
 
 pub use capture::{
     CaptureShims, capture_env_vars, capture_env_vars_all_crates, capture_env_vars_for_triple,

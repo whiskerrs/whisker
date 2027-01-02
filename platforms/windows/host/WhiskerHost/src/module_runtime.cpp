@@ -36,7 +36,8 @@ std::vector<Entry>& Defined() {
 }
 
 std::mutex sink_mutex;
-ModuleEventSink* active_sink = nullptr;
+// Of the open windows. An event goes to the last one.
+std::vector<ModuleEventSink*> sinks;
 
 class HostPromise final : public PromiseState {
  public:
@@ -85,7 +86,7 @@ void Module::SendEvent(std::string_view event, Value payload) {
     if (entry.module.get() == this) name = entry.definition->name();
   }
   std::lock_guard lock(sink_mutex);
-  if (active_sink) (*active_sink)(std::move(name), std::string(event), std::move(payload));
+  if (!sinks.empty()) (*sinks.back())(std::move(name), std::string(event), std::move(payload));
 }
 
 const ViewDefinition* FindModuleView(std::string_view element) {
@@ -97,14 +98,14 @@ const ViewDefinition* FindModuleView(std::string_view element) {
   return nullptr;
 }
 
-ModuleServices::ModuleServices(ModuleEventSink sink) {
+ModuleServices::ModuleServices(ModuleEventSink sink) : sink_(std::move(sink)) {
   std::lock_guard lock(sink_mutex);
-  active_sink = new ModuleEventSink(std::move(sink));
+  sinks.push_back(&sink_);
 }
 
 ModuleServices::~ModuleServices() {
   std::lock_guard lock(sink_mutex);
-  delete std::exchange(active_sink, nullptr);
+  std::erase(sinks, &sink_);
 }
 
 bool ModuleServices::Invoke(std::string_view module, std::string_view function,

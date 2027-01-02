@@ -8,6 +8,7 @@
 //! mount/swap behaviour is verified on-device.
 
 mod android_back;
+mod browser_history;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,9 +28,8 @@ use crate::render::transition::RouteTransition;
 /// Run `f` under a fresh runtime + a live owner (so `computed` reads have
 /// somewhere to allocate), then tear it down.
 fn with_runtime<F: FnOnce() -> T, T>(f: F) -> T {
-    let runtime =
-        whisker::runtime::RuntimeContext::new(whisker::runtime::RuntimeWakeHandle::new(|| {}));
-    runtime.enter(|| {
+    whisker::test::__in_window(|| {
+        whisker::runtime::view::uninstall_renderer(None);
         let owner = Owner::new(None);
         let out = owner.with(f);
         owner.dispose();
@@ -1155,27 +1155,8 @@ fn unmounting_the_stack_cleans_up_a_retired_entry() {
     });
 }
 
-// The native module delivery can't run headless, but the mapping Android's
-// internal platform driver performs — `backProgressed{progress}`
-// -> scrub the top controller, `backInvoked` -> commit -> `back()` — is
-// the shared `begin`/`scrub`/`settle` logic, which IS testable.
-
-use crate::render::platform_navigation::{back_progress, begin, scrub, settle};
+use crate::render::platform_navigation::{begin, scrub, settle};
 use crate::render::transition::SwipeEdge;
-use whisker::platform_module::WhiskerValue;
-
-#[test]
-fn back_progress_reads_payload() {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert("progress".to_string(), WhiskerValue::Float(0.42));
-    m.insert("swipeEdge".to_string(), WhiskerValue::Int(0));
-    assert!((back_progress(&WhiskerValue::Map(m)) - 0.42).abs() < 1e-6);
-    // Int progress coerces; out-of-range clamps; wrong shape → 0.
-    let mut mi = std::collections::BTreeMap::new();
-    mi.insert("progress".to_string(), WhiskerValue::Int(1));
-    assert_eq!(back_progress(&WhiskerValue::Map(mi)), 1.0);
-    assert_eq!(back_progress(&WhiskerValue::Null), 0.0);
-}
 
 #[test]
 fn predictive_back_progress_scrubs_top_controller() {
@@ -1201,11 +1182,11 @@ fn predictive_back_progress_scrubs_top_controller() {
         );
 
         // backProgressed{progress} → scrub: controller = 1 - progress.
-        scrub(&bridge, back_progress(&progress_payload(0.0)));
+        scrub(&bridge, 0.0);
         assert_eq!(ctrl.value().get_untracked(), 1.0, "progress 0 → present");
-        scrub(&bridge, back_progress(&progress_payload(0.5)));
+        scrub(&bridge, 0.5);
         assert_eq!(ctrl.value().get_untracked(), 0.5, "progress .5 → half away");
-        scrub(&bridge, back_progress(&progress_payload(1.0)));
+        scrub(&bridge, 1.0);
         assert_eq!(ctrl.value().get_untracked(), 0.0, "progress 1 → fully away");
     });
 }
@@ -1416,30 +1397,6 @@ fn predictive_back_works_with_grouped_tabs() {
             "commits the pop to home"
         );
     });
-}
-
-fn progress_payload(p: f64) -> WhiskerValue {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert("progress".to_string(), WhiskerValue::Float(p));
-    WhiskerValue::Map(m)
-}
-
-#[test]
-fn back_edge_decodes_payload() {
-    use crate::render::transition::SwipeEdge;
-    let mk = |edge: i64| {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert("swipeEdge".to_string(), WhiskerValue::Int(edge));
-        WhiskerValue::Map(m)
-    };
-    assert_eq!(SwipeEdge::from_android(0), SwipeEdge::Left);
-    assert_eq!(SwipeEdge::from_android(1), SwipeEdge::Right);
-    // Unknown / missing → Left default.
-    assert_eq!(SwipeEdge::from_android(7), SwipeEdge::Left);
-    assert_eq!(
-        crate::render::platform_navigation::back_progress(&mk(1)),
-        0.0
-    ); // no progress key
 }
 
 #[test]
@@ -1687,6 +1644,7 @@ fn one_transition_poses_all_four_directional_slots() {
 // blank after a `replace`" symptom, so it lets us reproduce it in-process.
 mod replace_repro {
     use super::*;
+    use crate::render::transition::{Pose, PoseContext, Role, Transition};
     use std::collections::BTreeMap;
     use whisker::ElementTag;
     use whisker::runtime::value::WhiskerValue;
@@ -2225,8 +2183,6 @@ mod replace_repro {
     /// screen out, even when that screen used a different transition.
     #[test]
     fn replace_drives_outgoing_opacity_with_the_incoming_transition() {
-        use crate::render::transition::{Pose, PoseContext, Role, Transition};
-
         struct SequentialFade;
         impl Transition for SequentialFade {
             fn config(&self) -> whisker::AnimConfig {
@@ -2584,10 +2540,483 @@ mod replace_repro {
         });
     }
 
+    const BARRIER: whisker::css::Color = whisker::css::Color::rgba(0, 0, 0, 0.5);
+    const SHOWN: (bool, Option<&str>, Option<f32>) = (false, Some("visible"), Some(1.0));
+
+    /// Stack { home, sheet (translucent modal with a barrier), detail/:id
+    /// (opaque slide) } whose leaves are tagged like [`real_leaf_handle`].
+    fn translucent_handle() -> RouterHandle {
+        let tree = CompiledTree::new(RouteTree::Stack(vec![
+            RouteTree::route("", "home"),
+            RouteTree::route("sheet", "sheet"),
+            RouteTree::route("detail/:id", "detail"),
+        ]));
+        let mk = |id: &'static str| {
+            move |inst: &RouteInstance| {
+                let el = whisker::runtime::view::create_element(ElementTag::View);
+                let cid = inst
+                    .params
+                    .get("id")
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string());
+                whisker::runtime::view::set_attribute(el, "cid", &cid);
+                el
+            }
+        };
+        let registry = RouteRegistry::new()
+            .route("home", mk("home"))
+            .route_with(
+                "sheet",
+                RouteTransition::modal().barrier(BARRIER),
+                mk("sheet"),
+            )
+            .route_with("detail", RouteTransition::slide(), mk("detail"));
+        RouterHandle::new((tree, registry))
+    }
+
+    /// The stack wrapper of the screen tagged `cid`.
+    fn wrapper_of(rec: &Rec, slot: Element, cid: &str) -> Element {
+        let content = rec.by_cid(cid).expect("screen content");
+        rec.direct_child_ancestor(slot, content)
+            .expect("stack wrapper")
+    }
+
+    /// The stack child painted directly below `wrapper`.
+    fn below(rec: &Rec, slot: Element, wrapper: Element) -> Element {
+        let children = rec.0.borrow().children[&slot].clone();
+        let index = children
+            .iter()
+            .position(|child| *child == wrapper)
+            .expect("wrapper in stack");
+        children[index - 1]
+    }
+
+    fn opacity_of(rec: &Rec, el: Element) -> f32 {
+        rec.concealment(el).2.expect("opacity applied")
+    }
+
+    #[test]
+    fn translucent_push_keeps_the_under_visible_and_fades_only_the_barrier() {
+        with_runtime(|| {
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                let home = wrapper_of(&rec, slot, "home");
+
+                h.navigate("/sheet").unwrap();
+                flush();
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+                assert_ne!(barrier, home, "the barrier sits between the screens");
+                assert_eq!(opacity_of(&rec, barrier), 0.0);
+                assert_eq!(
+                    rec.0
+                        .borrow()
+                        .pointer_events
+                        .get(&barrier)
+                        .map(String::as_str),
+                    Some("none"),
+                    "taps pass through the barrier",
+                );
+
+                whisker_animation::__step_for_tests(0.0);
+                whisker_animation::__step_for_tests(100.0);
+                flush();
+                let mid = opacity_of(&rec, barrier);
+                assert!(0.0 < mid && mid < 1.0, "the barrier fades in, got {mid}");
+
+                settle_animations();
+                assert_eq!(concealment_of(&rec, home), SHOWN, "home stays visible");
+                assert_eq!(concealment_of(&rec, barrier), SHOWN);
+
+                assert!(h.back().is_ok());
+                flush();
+                whisker_animation::__step_for_tests(0.0);
+                whisker_animation::__step_for_tests(100.0);
+                flush();
+                let mid = opacity_of(&rec, barrier);
+                assert!(0.0 < mid && mid < 1.0, "the barrier fades out, got {mid}");
+
+                settle_animations();
+                let children = rec.0.borrow().children[&slot].clone();
+                assert!(
+                    !children.contains(&barrier),
+                    "the barrier leaves with its screen"
+                );
+                assert!(!children.contains(&sheet));
+                assert_eq!(concealment_of(&rec, home), SHOWN);
+            });
+        });
+    }
+
+    /// Fades the screen beneath to `1.0 - self.0`, so its opacity tells whose
+    /// transition poses it. Translucent, so that screen is never concealed.
+    struct FadeUnder(f32);
+    impl Transition for FadeUnder {
+        fn config(&self) -> whisker::AnimConfig {
+            whisker::AnimConfig::linear(160)
+        }
+        fn pose(&self, ctx: PoseContext) -> Pose {
+            let opacity = match ctx.role {
+                Role::Top => 1.0,
+                Role::Under => 1.0 - self.0 * ctx.progress,
+            };
+            Pose::new(whisker::css::Transform::new(), opacity)
+        }
+        fn opaque(&self) -> bool {
+            false
+        }
+    }
+
+    /// [`translucent_handle`]'s routes with the given transitions.
+    fn handle_with(
+        home: RouteTransition,
+        sheet: RouteTransition,
+        detail: RouteTransition,
+    ) -> RouterHandle {
+        let tree = CompiledTree::new(RouteTree::Stack(vec![
+            RouteTree::route("", "home"),
+            RouteTree::route("sheet", "sheet"),
+            RouteTree::route("detail/:id", "detail"),
+        ]));
+        let mk = |id: &'static str| {
+            move |_: &RouteInstance| {
+                let el = whisker::runtime::view::create_element(ElementTag::View);
+                whisker::runtime::view::set_attribute(el, "cid", id);
+                el
+            }
+        };
+        let registry = RouteRegistry::new()
+            .route_with("home", home, mk("home"))
+            .route_with("sheet", sheet, mk("sheet"))
+            .route_with("detail", detail, mk("detail"));
+        RouterHandle::new((tree, registry))
+    }
+
+    fn fade_under(amount: f32) -> RouteTransition {
+        RouteTransition::custom(FadeUnder(amount))
+    }
+
+    /// Step the running transition to its end, checking on every frame that the
+    /// opacity of `under` is `1.0 - amount * progress`.
+    fn assert_under_follows(h: &RouterHandle, rec: &Rec, under: Element, amount: f32) {
+        let ctrl = h
+            .active_stack_bridge()
+            .and_then(|b| b.under_pose)
+            .map(|pose| pose.ctrl.get_untracked());
+        let mut partial = false;
+        for frame in 0..16 {
+            whisker_animation::__step_for_tests(frame as f64 * 16.0);
+            flush();
+            if let Some(ctrl) = &ctrl {
+                let p = ctrl.value().get_untracked();
+                partial |= 0.0 < p && p < 1.0;
+                let opacity = opacity_of(rec, under);
+                assert!(
+                    (opacity - (1.0 - amount * p)).abs() < 1e-3,
+                    "at progress {p} the under has opacity {opacity}"
+                );
+            }
+        }
+        assert!(partial, "no frame showed the transition under way");
+        settle_animations();
+    }
+
+    #[test]
+    fn push_and_pop_pose_the_under_with_the_transition_above_it() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                let home = wrapper_of(&rec, slot, "home");
+
+                h.navigate("/sheet").unwrap();
+                flush();
+                assert_under_follows(&h, &rec, home, 0.2);
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
+
+                // The pop runs on the leaving screen's controller, which the
+                // revealed one follows until it settles.
+                let w = h.active_stack_bridge().unwrap().under_pose.unwrap();
+                h.back().unwrap();
+                flush();
+                let mut partial = false;
+                for frame in 0..6 {
+                    whisker_animation::__step_for_tests(frame as f64 * 16.0);
+                    flush();
+                    let p = w.ctrl.get_untracked().value().get_untracked();
+                    partial |= 0.0 < p && p < 1.0;
+                    assert!((opacity_of(&rec, home) - (1.0 - 0.2 * p)).abs() < 1e-3);
+                }
+                assert!(partial);
+                settle_animations();
+                assert_eq!(opacity_of(&rec, home), 1.0);
+            });
+        });
+    }
+
+    #[test]
+    fn a_resting_entry_is_posed_by_the_one_directly_above_it() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                h.navigate("/detail/1").unwrap();
+                flush();
+                settle_animations();
+
+                let home = wrapper_of(&rec, slot, "home");
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
+                assert!((opacity_of(&rec, sheet) - 0.5).abs() < 1e-3);
+            });
+        });
+    }
+
+    #[test]
+    fn replacing_a_translucent_top_animates_the_screen_it_left_visible() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(
+                    RouteTransition::slide(),
+                    RouteTransition::modal().translucent(),
+                    fade_under(0.5),
+                );
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+                assert_eq!(opacity_of(&rec, home), 1.0);
+
+                h.replace("/detail/1").unwrap();
+                flush();
+                assert_under_follows(&h, &rec, home, 0.5);
+                assert!((opacity_of(&rec, home) - 0.5).abs() < 1e-3);
+            });
+        });
+    }
+
+    #[test]
+    fn swipe_back_keeps_the_pose_of_a_screen_visible_under_a_translucent_one() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = handle_with(fade_under(0.8), fade_under(0.2), fade_under(0.5));
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+
+                let bridge = begin(&h, SwipeEdge::Left).expect("the sheet can reveal home");
+                flush();
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3, "no jump");
+                scrub(&bridge, 0.5);
+                flush();
+                assert!((opacity_of(&rec, home) - 0.9).abs() < 1e-3);
+
+                settle(&h, &bridge, /* commit = */ false, None);
+                settle_animations();
+                assert!((opacity_of(&rec, home) - 0.8).abs() < 1e-3);
+            });
+        });
+    }
+
+    #[test]
+    fn opaque_push_over_a_translucent_entry_covers_everything_beneath() {
+        with_runtime(|| {
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+
+                h.navigate("/detail/1").unwrap();
+                flush();
+                whisker_animation::__step_for_tests(0.0);
+                flush();
+                assert!(!rec.concealment(home).0, "nothing is covered mid-slide");
+                assert!(!rec.concealment(sheet).0);
+
+                settle_animations();
+                assert_eq!(concealment_of(&rec, home), COVERED);
+                assert_eq!(concealment_of(&rec, sheet), COVERED);
+                assert_eq!(concealment_of(&rec, barrier).1, Some("hidden"));
+
+                assert!(h.back().is_ok());
+                flush();
+                assert!(!rec.concealment(sheet).0, "the pop reveals the sheet");
+                assert!(!rec.concealment(home).0, "and what the sheet shows");
+                settle_animations();
+                assert_eq!(concealment_of(&rec, home), SHOWN);
+                assert_eq!(concealment_of(&rec, barrier), SHOWN);
+            });
+        });
+    }
+
+    #[test]
+    fn back_gesture_over_a_translucent_top_neither_dims_nor_re_covers() {
+        with_runtime(|| {
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+                let dim = below(&rec, slot, barrier);
+
+                let bridge = crate::render::platform_navigation::begin_with_mode(
+                    &h,
+                    crate::render::transition::PoseMode::Predictive(SwipeEdge::Left),
+                )
+                .expect("sheet can reveal home");
+                scrub(&bridge, 0.4);
+                flush();
+                assert_eq!(opacity_of(&rec, dim), 0.0, "the barrier already dims");
+                assert_eq!(opacity_of(&rec, barrier), 1.0, "held during the preview");
+
+                settle(&h, &bridge, /* commit = */ false, None);
+                settle_animations();
+                assert_eq!(concealment_of(&rec, home), SHOWN);
+                assert_eq!(concealment_of(&rec, barrier), SHOWN);
+            });
+        });
+    }
+
+    #[test]
+    fn replacing_an_opaque_top_with_a_translucent_one_reveals_the_entry_beneath() {
+        with_runtime(|| {
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/detail/1").unwrap();
+                flush();
+                settle_animations();
+                let home = wrapper_of(&rec, slot, "home");
+                assert_eq!(concealment_of(&rec, home), COVERED, "precondition");
+
+                h.replace("/sheet").unwrap();
+                flush();
+                assert!(!rec.concealment(home).0, "revealed as the sheet slides in");
+                settle_animations();
+                assert_eq!(concealment_of(&rec, home), SHOWN);
+            });
+        });
+    }
+
+    /// Whether `el` is still a child of the stack `slot`.
+    fn in_stack(rec: &Rec, slot: Element, el: Element) -> bool {
+        rec.0.borrow().children[&slot].contains(&el)
+    }
+
+    /// Whether the stack explicitly removed `el` from `slot`. Releasing an
+    /// element does not detach it on every Host, so the record checks for
+    /// the explicit removal rather than the recorder's own bookkeeping.
+    fn removed_from_stack(rec: &Rec, slot: Element, el: Element) -> bool {
+        let op = format!("remove {}->{}", slot.id(), el.id());
+        rec.0.borrow().ops.contains(&op)
+    }
+
+    #[test]
+    fn popped_barrier_is_hidden_with_its_entry_and_removed_after_the_teardown_delay() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+
+                h.back().unwrap();
+                flush();
+                finish_slide_out();
+                assert!(
+                    in_stack(&rec, slot, barrier),
+                    "kept until the teardown delay"
+                );
+                assert!(!removed_from_stack(&rec, slot, barrier));
+                assert_eq!(concealment_of(&rec, barrier).1, Some("hidden"));
+
+                whisker_animation::__step_for_tests(5200.0);
+                flush();
+                assert!(!in_stack(&rec, slot, sheet));
+                assert!(
+                    removed_from_stack(&rec, slot, barrier),
+                    "the barrier is torn down with its retired entry"
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn replaced_barrier_is_removed_after_the_teardown_delay() {
+        with_runtime(|| {
+            whisker_animation::__reset_for_tests();
+            let rec = Rec::default();
+            with_installed_renderer(Box::new(rec.clone()), || {
+                let h = translucent_handle();
+                let slot = mount_node(&h, NodePath::root());
+                flush();
+                h.navigate("/sheet").unwrap();
+                flush();
+                settle_animations();
+                let sheet = wrapper_of(&rec, slot, "sheet");
+                let barrier = below(&rec, slot, sheet);
+
+                h.replace("/detail/1").unwrap();
+                flush();
+                finish_slide_out();
+                assert_eq!(concealment_of(&rec, barrier).1, Some("hidden"));
+
+                whisker_animation::__step_for_tests(5200.0);
+                flush();
+                assert!(!in_stack(&rec, slot, sheet));
+                assert!(
+                    removed_from_stack(&rec, slot, barrier),
+                    "the barrier is torn down with its retired entry"
+                );
+            });
+        });
+    }
+
     /// Two-tab `Switch`; the NON-first branch's leaf renders a
     /// `create_element_by_name` element (standing in for a
-    /// `module_element` / `whisker-svg` `SvgRenderer`, i.e. what
-    /// `whisker-icons::Icon` mounts), tagged `cid=native-b` and given a
+    /// View of a module), tagged `cid=native-b` and given a
     /// `display-list` attr (a stand-in for the native prop).
     fn switch_with_native_second_branch() -> RouterHandle {
         let tree = CompiledTree::new(RouteTree::Switch(
@@ -2603,11 +3032,10 @@ mod replace_repro {
             el
         };
         let mk_b = move |_: &RouteInstance| {
-            // A named (module_element) element, like `whisker-svg:Svg`.
-            let el = whisker::runtime::view::create_element_by_name("whisker-svg:Svg");
+            let el = whisker::runtime::view::create_element_by_name("example:Native");
             whisker::runtime::view::set_attribute(el, "cid", "native-b");
             // The prop the native view needs to paint — dispatched here,
-            // at mount, exactly as `apply_attr` does for a real Svg.
+            // at mount, exactly as `apply_attr` does for a real one.
             whisker::runtime::view::set_attribute(el, "display-list", "AAAA");
             el
         };
@@ -2765,17 +3193,14 @@ fn navigation_after_focused_form_disposal_reaches_home() {
         let router = simple_handle();
         router.navigate("/detail/form").unwrap();
         let form = Owner::new(None);
-        let input = form.with(whisker::ElementRef::new);
-        input.__bind(whisker::runtime::view::Element::from_raw(42));
-        form.with(|| whisker::on_cleanup(move || input.__unbind()));
-        whisker::focus::note_focused(input);
+        super::keyboard::tests::focused_field(form);
 
         router.navigate("/detail/connections").unwrap();
         form.dispose();
         router.navigate("/").unwrap();
 
         assert_eq!(router.state().get().current().location.pathname, "/");
-        assert_eq!(whisker::focus::focused_element(), None);
+        assert!(whisker::focus::focused().is_none());
     });
 }
 

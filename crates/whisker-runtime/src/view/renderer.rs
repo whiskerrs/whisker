@@ -24,10 +24,11 @@ use std::rc::Rc;
 
 use super::handle::Element;
 use crate::element::ElementTag;
-use crate::event::Dataset;
+use crate::module_object::{ViewMeasure, ViewStyles};
 use crate::value::WhiskerValue;
+use crate::window::{self, Window};
 use whisker_engine::whisker_layout::LayoutParticipation;
-use whisker_protocol::{Accessibility, ElementSchema, LayoutGeometry};
+use whisker_protocol::{Accessibility, LayoutGeometry};
 use whisker_style::SpecifiedStyle;
 
 /// One internal resolved-layout notification.
@@ -112,18 +113,6 @@ pub trait DynRenderer {
     /// Returns a handle whose [`id`](Element::id) is `u32::MAX` when the
     /// tag is unknown to the element registry.
     fn create_element_by_name(&self, tag_name: &str) -> Element;
-    /// Schema-carrying path used by `#[module_element]`. Renderers that
-    /// negotiate schemas out of band can keep the default name-only behavior.
-    fn create_element_by_schema(&self, schema: &ElementSchema) -> Element {
-        self.create_element_by_name(&schema.name)
-    }
-    /// Registers a property-to-payload projection for a Custom leaf element.
-    fn set_measurement_builder(
-        &self,
-        _handle: Element,
-        _builder: crate::module_measurement::MeasurementPayloadBuilder,
-    ) {
-    }
     fn release_element(&self, handle: Element);
 
     fn set_attribute(&self, handle: Element, key: &str, value: &str);
@@ -148,9 +137,6 @@ pub trait DynRenderer {
 
     /// Stores the framework-level identifier used in event metadata.
     fn set_element_id(&self, _handle: Element, _id: String) {}
-
-    /// Stores structured metadata surfaced on event targets.
-    fn set_dataset(&self, _handle: Element, _dataset: Dataset) {}
 
     /// Replaces common accessibility semantics independently of element schema.
     fn set_accessibility(&self, _handle: Element, _accessibility: Accessibility) {}
@@ -198,9 +184,8 @@ pub trait DynRenderer {
     ///
     /// The callback receives the event body Host hands the handler
     /// as a [`WhiskerValue`] tree (the same wire as module
-    /// args/returns). A built-in builder's `on_<event>` method or a
-    /// `#[whisker::module_element]` `on_<event>` prop wraps a
-    /// typed-event / unit / raw-value closure into this single
+    /// args/returns). A built-in builder's `on_<event>` method wraps a
+    /// typed-event or unit closure into this single
     /// shape, deserializing the payload as needed. An event with no
     /// body fires the callback with [`WhiskerValue::Null`].
     fn set_event_listener(
@@ -307,20 +292,24 @@ pub trait DynRenderer {
         None
     }
 
+    /// Sets a prop of a `#[whisker::view]` by its number.
+    fn set_view_member(&self, _handle: Element, _member: u32, _value: WhiskerValue) {}
+
+    /// Sends the computed styles from now on as members of a `#[whisker::view]`.
+    fn bind_view_styles(&self, _handle: Element, _styles: ViewStyles) {}
+
+    /// Lets the content of a `#[whisker::view]` decide its size.
+    fn bind_view_measure(&self, _handle: Element, _measure: ViewMeasure) {}
+
+    /// Sets the value that a `#[measure]` takes.
+    fn set_view_content(&self, _handle: Element, _content: WhiskerValue) {}
+
     fn set_root(&self, root: Element);
     fn flush(&self);
 }
 
 thread_local! {
     static ELEMENT_CALLBACKS: RefCell<FxHashMap<Element, Vec<crate::lifetime::Cancellation>>> = RefCell::new(FxHashMap::default());
-    /// The active renderer for this thread. `None` outside any mount.
-    ///
-    /// Wrapped in `RefCell<Option<Box<dyn>>>` rather than holding the
-    /// renderer directly so [`install_renderer`] can swap one out for
-    /// another atomically and tests can run with no renderer installed
-    /// (where dispatch functions silently no-op + warn).
-    static CURRENT_RENDERER: RefCell<Option<Box<dyn DynRenderer>>> = const { RefCell::new(None) };
-
     /// Whisker-side mirror of every parent → ordered-children
     /// relationship the runtime has emitted. Maintained by
     /// [`append_child`] / [`remove_child`].
@@ -354,6 +343,13 @@ thread_local! {
 
     /// Monotonic counter for phantom IDs, starting at [`PHANTOM_BASE`].
     static NEXT_PHANTOM_ID: Cell<u32> = const { Cell::new(PHANTOM_BASE) };
+}
+
+/// The element, the number of the operation, and its arguments.
+pub(crate) type ViewOperation = (Element, u32, WhiskerValue);
+
+pub(crate) fn take_view_operations() -> Vec<ViewOperation> {
+    Window::current().operations.take()
 }
 
 pub(crate) struct ViewRuntimeState {
@@ -392,22 +388,22 @@ pub(crate) fn swap_runtime_state(state: &mut ViewRuntimeState) {
 /// disjoint without coordination.
 pub const PHANTOM_BASE: u32 = 1 << 31;
 
-/// Install `r` as the current renderer for this thread, returning
+/// Install `r` as the renderer of the current window, returning
 /// whatever renderer was installed before (so the caller can restore
 /// it later if needed).
 ///
 /// Most production callers install exactly once and never restore.
 /// Tests use the returned previous value to reset between cases.
-pub fn install_renderer(r: Box<dyn DynRenderer>) -> Option<Box<dyn DynRenderer>> {
-    CURRENT_RENDERER.with_borrow_mut(|slot| slot.replace(r))
+pub fn install_renderer(r: Box<dyn DynRenderer>) -> Option<Rc<dyn DynRenderer>> {
+    Window::current().renderer.replace(Some(r.into()))
 }
 
 /// Restore `prev` (typically what [`install_renderer`] handed back) as
 /// the current renderer, dropping whatever is installed now. Passing
 /// `None` leaves the slot empty, after which dispatch calls warn (in
 /// debug) and no-op.
-pub fn uninstall_renderer(prev: Option<Box<dyn DynRenderer>>) {
-    CURRENT_RENDERER.with_borrow_mut(|slot| *slot = prev);
+pub fn uninstall_renderer(prev: Option<Rc<dyn DynRenderer>>) {
+    Window::current().renderer.replace(prev);
 }
 
 /// Run `f` with `r` temporarily installed as the current renderer.
@@ -416,16 +412,13 @@ pub fn uninstall_renderer(prev: Option<Box<dyn DynRenderer>>) {
 /// rendering.
 pub fn with_installed_renderer<R>(r: Box<dyn DynRenderer>, f: impl FnOnce() -> R) -> R {
     let prev = install_renderer(r);
-    struct Restore(Option<Option<Box<dyn DynRenderer>>>);
+    struct Restore(Option<Rc<dyn DynRenderer>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            let _current = CURRENT_RENDERER.with_borrow_mut(|slot| slot.take());
-            if let Some(previous) = self.0.take().flatten() {
-                let _ = install_renderer(previous);
-            }
+            uninstall_renderer(self.0.take());
         }
     }
-    let _restore = Restore(Some(prev));
+    let _restore = Restore(prev);
     f()
 }
 
@@ -433,30 +426,34 @@ pub fn with_installed_renderer<R>(r: Box<dyn DynRenderer>, f: impl FnOnce() -> R
 /// distinguishes "renderer panicked" from "no renderer in this
 /// scope" in tests.
 pub fn current_renderer_id() -> Option<&'static str> {
-    CURRENT_RENDERER.with_borrow(|slot| slot.as_ref().map(|_| "installed"))
+    Window::current()
+        .renderer
+        .borrow()
+        .as_ref()
+        .map(|_| "installed")
 }
 
-/// Run `f` against the installed renderer under a **shared** borrow of
-/// the [`CURRENT_RENDERER`] slot.
-///
-/// The borrow must stay shared: if `f` (e.g. a `remove_child` that
-/// synchronously tears down native views) causes a native callback to
-/// re-enter Whisker through [`dispatch_event`] → another
-/// `with_renderer`, `RefCell` grants the nested shared borrow instead
-/// of aborting with "already borrowed".
-///
-/// Slot *swapping* ([`install_renderer`] / [`uninstall_renderer`]) uses
-/// `with_borrow_mut`; those are never called during dispatch, so they
-/// can't conflict with an outstanding shared borrow.
+/// Runs `f` against the renderer of the current window. No borrow is held, because `f` can remove
+/// a native view whose callback re-enters Whisker.
 fn with_renderer<R>(f: impl FnOnce(&dyn DynRenderer) -> R, default: R) -> R {
-    CURRENT_RENDERER.with_borrow(|slot| match slot.as_ref() {
-        Some(r) => f(r.as_ref()),
+    let window = Window::current();
+    let renderer = window.renderer.borrow().clone();
+    match renderer {
+        Some(renderer) => {
+            window.before_change();
+            f(&*renderer)
+        }
         None => {
             #[cfg(debug_assertions)]
             eprintln!("whisker-view: renderer call outside any installed renderer; ignored");
             default
         }
-    })
+    }
+}
+
+/// [`with_renderer`] for what an `ElementRef` can do, which also works from another window.
+fn with_renderer_of<R>(handle: Element, f: impl FnOnce(&dyn DynRenderer) -> R, default: R) -> R {
+    window::of(handle).run(|| with_renderer(f, default))
 }
 
 // Free-function dispatch — what the `render!` macro and reactive
@@ -470,25 +467,6 @@ pub fn create_element_by_name(tag_name: &str) -> Element {
         crate::reactive::with_runtime(|rt| {
             if let Some(owner_id) = rt.current_owner()
                 && let Some(owner) = rt.owners.get_mut(owner_id)
-            {
-                owner.elements.push(handle);
-            }
-        });
-    }
-    handle
-}
-
-/// Allocate a module element while making its Host-independent schema
-/// available to the active retained renderer.
-pub fn create_element_by_schema(schema: &ElementSchema) -> Element {
-    let handle = with_renderer(
-        |renderer| renderer.create_element_by_schema(schema),
-        Element(u32::MAX),
-    );
-    if handle.id() != u32::MAX {
-        crate::reactive::with_runtime(|runtime| {
-            if let Some(owner_id) = runtime.current_owner()
-                && let Some(owner) = runtime.owners.get_mut(owner_id)
             {
                 owner.elements.push(handle);
             }
@@ -542,11 +520,6 @@ pub fn release_element(handle: Element) {
 /// Stores a framework-level element identifier.
 pub fn set_element_id(handle: Element, id: String) {
     with_renderer(|renderer| renderer.set_element_id(handle, id), ())
-}
-
-/// Stores structured event metadata for an element.
-pub fn set_dataset(handle: Element, dataset: Dataset) {
-    with_renderer(|renderer| renderer.set_dataset(handle, dataset), ())
 }
 
 /// Replaces the common accessibility semantics for an element.
@@ -1074,7 +1047,8 @@ pub fn set_pointer_capture(handle: Element, pointer: i64) -> bool {
     if is_phantom(handle) {
         return false;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.set_pointer_capture(handle, pointer),
         false,
     )
@@ -1085,7 +1059,8 @@ pub fn release_pointer_capture(handle: Element, pointer: i64) {
     if is_phantom(handle) {
         return;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.release_pointer_capture(handle, pointer),
         (),
     );
@@ -1128,7 +1103,7 @@ pub(crate) fn request_list_layout() {
 
 #[doc(hidden)]
 pub fn enable_text_geometry(handle: Element) {
-    with_renderer(|renderer| renderer.enable_text_geometry(handle), ())
+    with_renderer_of(handle, |renderer| renderer.enable_text_geometry(handle), ())
 }
 
 #[doc(hidden)]
@@ -1136,7 +1111,8 @@ pub fn request_text_query(
     handle: Element,
     query: crate::text_query::TextQuery,
 ) -> crate::text_query::TextQueryFuture {
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.request_text_query(handle, query),
         crate::text_query::TextQueryFuture::failed(crate::text_query::TextQueryError::NotBound),
     )
@@ -1147,7 +1123,8 @@ pub fn set_text_selection(
     handle: Element,
     range: Option<whisker_protocol::TextRange>,
 ) -> Result<(), crate::text_query::TextQueryError> {
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.set_text_selection(handle, range),
         Err(crate::text_query::TextQueryError::NotBound),
     )
@@ -1164,10 +1141,50 @@ pub fn try_invoke_element_command(
     if is_phantom(handle) {
         return None;
     }
-    with_renderer(
+    with_renderer_of(
+        handle,
         |renderer| renderer.invoke_element_command(handle, command, parameters),
         None,
     )
+}
+
+#[doc(hidden)]
+pub fn set_view_member(handle: Element, member: u32, value: WhiskerValue) {
+    with_renderer(
+        |renderer| renderer.set_view_member(handle, member, value),
+        (),
+    );
+}
+
+#[doc(hidden)]
+pub fn bind_view_styles(handle: Element, styles: ViewStyles) {
+    with_renderer(|renderer| renderer.bind_view_styles(handle, styles), ());
+}
+
+#[doc(hidden)]
+pub fn bind_view_measure(handle: Element, measure: ViewMeasure) {
+    with_renderer(|renderer| renderer.bind_view_measure(handle, measure), ());
+}
+
+#[doc(hidden)]
+pub fn set_view_content(handle: Element, content: WhiskerValue) {
+    with_renderer(|renderer| renderer.set_view_content(handle, content), ());
+}
+
+/// Queues an operation of a `#[whisker::view]` until the props set by the same work are in the
+/// next frame. Needs no renderer, because a handler can run while there is none or while the
+/// scene is being presented.
+#[doc(hidden)]
+pub fn run_view_member(handle: Element, member: u32, value: WhiskerValue) {
+    let window = window::of(handle);
+    let is_first = {
+        let mut waiting = window.operations.borrow_mut();
+        waiting.push((handle, member, value));
+        waiting.len() == 1
+    };
+    if is_first {
+        window.wake();
+    }
 }
 
 /// Dispatch a reported event through the installed renderer's
@@ -1200,18 +1217,4 @@ pub fn flush() {
 #[doc(hidden)]
 pub fn mark_inline_truncation(handle: Element) {
     with_renderer(|renderer| renderer.mark_inline_truncation(handle), ());
-}
-
-/// Registers the payload function declared by `module_element`.
-#[doc(hidden)]
-pub fn set_measurement_builder(
-    handle: Element,
-    builder: crate::module_measurement::MeasurementPayloadBuilder,
-) {
-    if !is_phantom(handle) {
-        with_renderer(
-            |renderer| renderer.set_measurement_builder(handle, builder),
-            (),
-        );
-    }
 }

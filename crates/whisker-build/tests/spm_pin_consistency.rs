@@ -3,7 +3,7 @@
 //!
 //! The pbxproj cng renders references the remote `whisker` package at
 //! [`whisker_build::ios::WHISKER_IOS_SPM_VERSION`], while every
-//! module under `packages/*/Package.swift` pins the same package with
+//! module under `packages/` pins the same package with
 //! `exact:`. When the two disagree, SwiftPM resolution fails for
 //! every module-using app the moment its `gen/ios` is regenerated:
 //!
@@ -33,15 +33,18 @@ fn module_package_swift_pins_match_whisker_ios_spm_version() {
     let mut bad: Vec<String> = Vec::new();
 
     for entry in std::fs::read_dir(&packages).expect("read packages/") {
-        let manifest = entry.expect("dir entry").path().join("Package.swift");
-        let Ok(contents) = std::fs::read_to_string(&manifest) else {
-            continue; // package without an iOS half
-        };
-        for line in contents.lines() {
-            if line.contains(WHISKER_IOS_SPM_URL) {
-                checked += 1;
-                if !line.contains(&expected) {
-                    bad.push(format!("{}: {}", manifest.display(), line.trim()));
+        let package = entry.expect("dir entry").path();
+        for folder in ["", "ios", "apple"] {
+            let manifest = package.join(folder).join("Package.swift");
+            let Ok(contents) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            for line in contents.lines() {
+                if line.contains(WHISKER_IOS_SPM_URL) {
+                    checked += 1;
+                    if !line.contains(&expected) {
+                        bad.push(format!("{}: {}", manifest.display(), line.trim()));
+                    }
                 }
             }
         }

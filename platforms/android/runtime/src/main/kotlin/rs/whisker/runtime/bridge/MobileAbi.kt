@@ -12,7 +12,7 @@ internal object MobileAbi {
     const val VALUE_MAP: Int = 7
     const val VALUE_ERROR: Int = 8
     const val MOBILE_ABI_MAJOR: Int = 2
-    const val MOBILE_ABI_MINOR: Int = 32
+    const val MOBILE_ABI_MINOR: Int = 39
     const val FRAME_PROTOCOL_MAJOR: Int = 1
     const val FRAME_PROTOCOL_MINOR: Int = 5
     const val CAPABILITY_ELLIPTICAL_BORDER_RADIUS: Long = 0x0001
@@ -38,6 +38,17 @@ internal object MobileAbi {
     const val POINTER_TOUCH: Int = 1
     const val POINTER_PEN: Int = 2
     const val POINTER_UNKNOWN: Int = 3
+    const val MODULE_ARGUMENT_OBJECT: Int = 0
+    const val MODULE_ARGUMENT_BOOL: Int = 1
+    const val MODULE_ARGUMENT_TEXT: Int = 2
+    const val MODULE_ARGUMENT_NUMBER: Int = 3
+    const val MODULE_ARGUMENT_BYTES: Int = 4
+    const val MODULE_ARGUMENT_BORROWED: Int = 5
+    const val MODULE_ARGUMENT_WINDOW: Int = 6
+    const val MODULE_ANSWER_BYTES: Int = 0
+    const val MODULE_ANSWER_UTF8: Int = 1
+    const val MODULE_ANSWER_UTF16: Int = 2
+    const val MODULE_ANSWER_NONE: Int = 3
     const val APPLY_ACCEPTED: Int = 0
     const val APPLY_NEED_SNAPSHOT: Int = 1
     const val APPLY_REJECTED: Int = 2
@@ -71,6 +82,7 @@ internal object MobileAbi {
     const val OP_CURSOR: Int = 26
     const val OP_TEXT_STYLE: Int = 27
     const val OP_ACCESSIBILITY: Int = 28
+    const val OP_VIEWS: Int = 29
     const val IMAGE_RENDERING_AUTO: Int = 0
     const val IMAGE_RENDERING_PIXELATED: Int = 1
     const val IMAGE_RENDERING_CRISP_EDGES: Int = 2

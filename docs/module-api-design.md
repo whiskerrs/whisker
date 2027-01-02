@@ -6,24 +6,17 @@ slots into the rest of the framework instead of becoming a new
 five-th paradigm.
 
 This doc covers the **shape**: which Rust surface to expose to the
-app author, and why. For the **mechanics** (how the crate is laid
-out, and how Kotlin / Swift wire to Rust through the bridge), scaffold
-a crate with `whisker new-module`, read the reference module
-[`whisker-local-store`](../packages/whisker-local-store/), and see the
-crate-graph / bridge overview in [`architecture.md`](./architecture.md).
+app author, and why. For the **mechanics** (what to declare in Rust, and the
+class each platform needs), see the [module contract](module-contract.md).
+`whisker new-module` writes a crate to start from.
 
 > **Audience.** Authors of new module crates, and reviewers of new
 > module PRs.
 
-> **Distribution is crates.io-only.** A module is one ordinary crate
-> published to crates.io. There is **no** SwiftPM Registry or Maven
-> Central entry per module — the native Swift / Kotlin sources ship
-> *inside the crate tarball* via the `include` list in `Cargo.toml`
-> (`ios/**/*.swift`, `android/**/*.kt`, `Package.swift`,
-> `build.gradle.kts`). The iOS / Android builds extract them from the
-> downloaded crate. So your module's whole public contract — Rust
-> surface *and* native code — lives behind a single `whisker = "0.1"`
-> + `whisker-yourmodule = "0.1"` in the app's `Cargo.toml`.
+> **Distribution is crates.io-only.** A module is one ordinary crate. The
+> code of every platform ships inside it, through the `include` list in
+> `Cargo.toml`, and the build of the app takes it from there. There is no
+> SwiftPM Registry or Maven Central entry per module.
 
 ---
 
@@ -35,10 +28,10 @@ your module to the shape that fits its semantics and stop:
 | Shape | Looks like | Example | When |
 |---|---|---|---|
 | 1. **Component** | `<Image src=… />` | `whisker-image`, `whisker-svg`, `whisker-icons` | Pure native UI widget with no imperative methods |
-| 2. **Component + ref-bound handle** | `<Video ref:=h.r() />` + `h.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
-| 3. **Clone value-type handle** | `Player::new(url)` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
+| 2. **View with operations** | `Video(element_ref: video)` + `video.play()` | `whisker-video` | UI widget that *also* needs imperative methods |
+| 3. **Module object** | `Player::new(url)?` + `.play()` + `.status()` | `whisker-audio` | Native resource without a view, with lifetime + observable state |
 | 4. **Free fn returning a signal** | `safe_area_insets() -> ReadSignal<…>` | `whisker-safe-area` | Singleton environment observable (viewport, network, battery) |
-| 5. **Static methods / free fns** | `WhiskerLocalStore::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
+| 5. **Static methods / free fns** | `whisker_local_store::save(k, v)` | `whisker-local-store` | Stateless one-shot operation |
 
 The rest of this doc walks the decision and explains why each shape
 exists.
@@ -64,23 +57,23 @@ exists.
        ▼              ▼                          ▼             ▼
   ┌─────────┐    ┌─────────┐         ┌──────────────────┐  ┌────────────────┐
   │ Shape 2 │    │ Shape 1 │         │ Does it expose   │  │ Is it a single │
-  │  Comp + │    │  pure   │         │ observable state │  │ app-singleton  │
-  │  ref:   │    │ Component│        │ worth reacting   │  │ observable?    │
-  │ handle  │    └─────────┘         │ to?              │  └──┬──────────┬──┘
+  │ View +  │    │  pure   │         │ observable state │  │ app-singleton  │
+  │ element │    │ Component│        │ worth reacting   │  │ observable?    │
+  │ _ref    │    └─────────┘         │ to?              │  └──┬──────────┬──┘
   └─────────┘                        └──┬───────────┬───┘ yes │       no │
                                      yes │         no │         ▼          ▼
                                          ▼            ▼     ┌─────────┐  ┌──────────┐
                                     ┌─────────┐   ┌──────┐  │ Shape 4 │  │ Shape 5  │
                                     │ Shape 3 │   │Shape5│  │ free fn │  │ static / │
-                                    │  Clone  │   │static│  │ → signal│  │ free fn  │
-                                    │ handle  │   │      │  └─────────┘  └──────────┘
+                                    │ module  │   │static│  │ → signal│  │ free fn  │
+                                    │ object  │   │      │  └─────────┘  └──────────┘
                                     └─────────┘   └──────┘
 ```
 
 In words:
 
 1. **Render pixels?** → it's a component.
-   1a. With imperative methods? Shape 2 (handle attached via `ref:`).
+   1a. With imperative methods? Shape 2 (operations on its `ElementRef`).
    1b. Pure declarative? Shape 1.
 2. **Lifetime detached from UI?** → Shape 3 if observable, Shape 5
    if stateless.
@@ -88,71 +81,30 @@ In words:
 
 ---
 
-## The two macros, and the native side
+## What each shape is made of
 
-Every shape below uses one of two Rust-side macros:
-
-- `#[whisker::module_element(name = "package:Name", ...)]` — declares a
-  **Host view** element and its portable schema for `render!`. The element
-  name is explicit, stable, and versionless. Shapes 1 and 2 use it.
-- `whisker::module!("Name")` — resolves a **function module** handle
-  (`PlatformModule`) you `.invoke(method, args)` / `.on_event(...)` on.
-  Shapes 3, 4 and 5 build their typed wrappers over it. The name is
-  likewise crate-namespaced to `<crate>:Name`.
-
-There is **no** `#[whisker::platform_module]` attribute — function
-modules are plain Rust wrappers over `module!`, not macro-generated.
-
-The matching **Host** half is written with the `definition()`
-`ModuleDefinition` DSL. A module subclass overrides `definition()` and returns
-a `ModuleDefinition { Name(...); View(...); Prop(...); Command(...) }` block.
-Android KSP and the iOS build plugin only discover and register these handwritten
-definitions; they do not generate their contract. The Rust schema and Host
-definition are independently compiled and matched by strings at bootstrap.
-Web uses an ordinary Rust Host crate with the same definition shape. macOS
-reuses the iOS Swift package (`macos = { manifest = "Package.swift" }`). Windows
-and Linux service modules may share one `desktop/` crate whose
-`RustModuleDefinition` the Host answers in-process; a Rust Host crate is named
-`<package>-<directory>`. Linux views use `LinuxModuleDefinition` with one GTK
-widget per node. Windows modules are C++ (`windows = { sources = "windows" }`):
-a `whisker::Module` returns the same `ModuleDefinition` vocabulary from
-`whisker/module.h`, `WHISKER_MODULE(Type)` registers it, and CNG whole-archives
-the sources into the generated application. A Windows view draws its content box
-with Direct2D, so Composition clipping, opacity and paint order apply to it like
-any other node.
-
-Android/iOS use `Function` and `AsyncFunction` only at module level. A
-`View` block exposes one-way `Command`s and cannot declare `Function` or
-`AsyncFunction`. Observable component state travels through props and events;
-a genuinely service-like request belongs on a module-level function. Web/Desktop
-use the same vocabulary through their Rust builders. `Prop` always has separate
-set and clear callbacks, and all values are `WhiskerValue`. A `TextStyle` hook
-receives the resolved inherited text style. A synchronous `Measurement` hook
-returns an intrinsic size or reports the request unsupported.
-
-```swift
-// iOS — packages/whisker-local-store/ios/.../LocalStoreModule.swift
-public final class LocalStoreModule: Module {
-    public override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("WhiskerLocalStore")
-            Function("save") { (args: [WhiskerValue]) -> WhiskerValue in /* … */ }
-            // view modules add `View(WhiskerImageView.self)` + `Prop("src")` here
-        }
-    }
-}
-```
+Shapes 1 and 2 are a `#[whisker::view]`, and the others are built on a
+`#[whisker::module]`. Shapes 4 and 5 keep the object to themselves and give out
+free functions. Both pair a Rust `struct` with a class on each platform, as the
+[module contract](module-contract.md) describes.
 
 ---
 
 ## Shape 1 — Pure Component
 
 ```rust
-#[whisker::module_element(
-    name = "whisker-image:Image",
-    measurement = ReplacedContent,
-)]
-pub fn image(src: Signal<String>, mode: Signal<ImageMode>, style: whisker::Style) {}
+#[whisker::view]
+pub struct Image {
+    on_error: EventCallback<String>,
+}
+
+#[whisker::methods(Image)]
+pub trait ImageSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    #[prop(default = ImageMode::AspectFill)]
+    fn set_mode(&self, mode: ImageMode);
+}
 ```
 
 ```rust
@@ -183,36 +135,28 @@ there's nothing to observe.
 
 ---
 
-## Shape 2 — Component + ref-bound handle
+## Shape 2 — View with operations
 
 ```rust
-#[whisker::module_element(
-    name = "whisker-video:Video",
-    measurement = None,
-    commands = [("play", Null), ("pause", Null), ("seek", Float)],
-)]
-pub fn video(src: Signal<String>, style: whisker::Style) {}
+#[whisker::view]
+pub struct Video {}
 
-#[derive(Copy, Clone)]
-pub struct VideoHandle { r: ElementRef }
-
-impl VideoHandle {
-    pub fn new() -> Self;
-    pub fn r(&self) -> ElementRef;     // attach via `Video(element_ref: handle.r())`
-    pub fn play(&self) { let _ = self.r.command("play", WhiskerValue::Null); }
-    pub fn pause(&self) { let _ = self.r.command("pause", WhiskerValue::Null); }
-    pub fn seek(&self, secs: f64) {
-        let _ = self.r.command("seek", WhiskerValue::Float(secs));
-    }
+#[whisker::methods(Video)]
+pub trait VideoSpec {
+    #[prop]
+    fn set_src(&self, src: &str);
+    fn play(&self);
+    fn pause(&self);
+    fn seek(&self, seconds: f64);
 }
 ```
 
 ```rust
 // Usage
-let video = VideoHandle::new();
+let video = ElementRef::<Video>::new();
 render! {
     View {
-        Video(element_ref: video.r(), src: "clip.mp4", style: css!(height: px(200)))
+        Video(element_ref: video, src: "clip.mp4", style: css!(height: px(200)))
         View(on_tap: move |_| video.play()) { Text(value: "play") }
     }
 }
@@ -223,50 +167,44 @@ methods (`play`, `pause`, `seek`, `focus`, `scrollTo`, …). These are
 actions the user triggers in response to a tap or other event — not
 declarative state that a re-render can capture.
 
-**Why a separate handle:** the methods need to dispatch through the
-mounted element. Whisker exposes `ElementRef` for exactly this
-shape — the handle is `Copy` (just a slotmap key) so it copies freely
-into `on_tap` closures.
+**Lifetime:** creating the reference before the element is on screen is fine.
+Its operations do nothing until then. The native player exists while the element
+does. References are `Copy`, so they go into `on_tap` closures as they are.
 
-**Lifetime:** the *handle* is just a key; constructing one before the
-element mounts is fine (methods no-op until `element_ref:` binds). The
-*native player* tracks the mounted element and is released when the
-element is unmounted by its owner.
+**Reactive:** a signal field of the `struct` is readable through the reference.
+[The contract](module-contract.md#views) has the details.
 
-**Reactive:** *optional* — a Shape-2 module can expose a `status()`
-reactive signal if it has observable state worth binding (see
-[#128](https://github.com/whiskerrs/whisker/issues/128) for
-`whisker-video`'s pending decision on this).
-
-**Examples:** `whisker-video::Video` / `VideoHandle`.
+**Examples:** `whisker-video::Video`.
 
 ---
 
-## Shape 3 — Clone value-type handle
+## Shape 3 — Module object
 
 ```rust
-#[derive(Clone)]
-pub struct Player { /* Rc-backed */ }
+#[whisker::module]
+pub struct Player { status: RwSignal<PlaybackStatus> }
+
+#[whisker::methods(Player)]
+pub trait PlayerSpec {
+    fn new(source: &str) -> Result<Self, ModuleError>;
+    fn play(&self);
+    fn pause(&self);
+    fn seek_to(&self, position_seconds: f64);
+    // …
+}
 
 impl Player {
-    pub fn new(source: impl Into<String>) -> Self;
-    pub fn play(&self);
-    pub fn pause(&self);
-    pub fn seek_to(&self, s: f64);
     pub fn status(&self) -> ReadSignal<PlaybackStatus>;
-    // …
 }
 ```
 
 ```rust
 // Usage
-let player = Player::new("clip.mp3");
+let player = Player::new("clip.mp3")?;
 let status = player.status();
 render! {
     Text(value: computed(move || format!("{:.1}s", status.get().position)))
-    View(on_tap: { let p = player.clone(); move |_| p.play() }) {
-        Text(value: "play")
-    }
+    View(on_tap: move |_| player.play()) { Text(value: "play") }
 }
 ```
 
@@ -274,24 +212,18 @@ render! {
 socket, watchdog timer) that:
 
 1. has no visual representation of its own (no element in the tree),
-2. has a lifetime independent of any one UI element (can outlive a
-   tab change, can be shared between two unrelated views),
+2. can exist more than once, or be shared between unrelated views,
 3. has observable state worth binding (`position`, `is_playing`,
    connection state, etc.).
 
-**Why a Clone handle:** the native resource needs a Rust-side owner
-to release it. `Clone` lets the handle live in multiple closures
-without back-channel coordination. Internally it's `Rc<Inner>` so
-the native side releases on the last drop.
+**Why an object:** it is `Copy`, so closures use it without cloning, and
+it needs no release call. See [the contract](module-contract.md).
 
-**Lifetime:** ref-counted on the Rust side. The native resource
-releases when the last `Player` clone drops — typically when the
-component that owns the source clone unmounts and the scope
-disposes.
+**Lifetime:** the component that created it. `runtime_local!` keeps one for
+the app, and `shared()` keeps one while anything uses it.
 
-**Reactive:** `status() -> ReadSignal<T>` is the canonical entry
-point. The signal is process-global, dispatched per-player-id; all
-clones of the same handle see the same signal.
+**Reactive:** the platform writes the object's signals through handlers.
+`status() -> ReadSignal<T>` gives out one of them read-only.
 
 **Examples:** `whisker-audio::Player`.
 
@@ -315,8 +247,8 @@ let padding_style = computed(move || {
 render! { View(style: padding_style) { … } }
 ```
 
-**When:** the value is a **singleton observable** for the whole
-process — environment metadata that has one canonical answer at any
+**When:** the value is a **singleton observable** for the window or
+the app — environment metadata that has one canonical answer at any
 moment (safe-area insets, keyboard height, network reachability,
 battery level, dark-mode state, …). The app doesn't construct it; it
 just *observes* it.
@@ -325,9 +257,9 @@ just *observes* it.
 keep distinct copies of. A `Hook`-style call is the most direct
 expression.
 
-**Lifetime:** the underlying signal is process-global, lazily
-initialised on the first call via `OnceLock`. It stays alive for the
-process — never disposed.
+**Lifetime:** the module object that owns the signal sits in
+`window_local!`, or in `runtime_local!` when every window shares the value. The
+first call creates it, and it ends with that window or the runtime.
 
 **Reactive:** *the whole point* — the function returns a
 `ReadSignal<T>` directly.
@@ -339,30 +271,23 @@ process — never disposed.
 ## Shape 5 — Static methods / free fns
 
 ```rust
-pub struct WhiskerLocalStore;
-
-impl WhiskerLocalStore {
-    pub fn save(key: String, value: String) -> Result<bool, WhiskerModuleError>;
-    pub fn load(key: String) -> Result<Option<String>, WhiskerModuleError>;
-    pub fn remove(key: String) -> Result<(), WhiskerModuleError>;
-}
+pub fn save(key: &str, value: &str) -> Result<(), ModuleError>;
+pub fn load(key: &str) -> Result<Option<String>, ModuleError>;
+pub fn remove(key: &str) -> Result<(), ModuleError>;
 ```
 
 ```rust
 // Usage
-let _ = WhiskerLocalStore::save("user_id".into(), "abc".into())?;
-let loaded = WhiskerLocalStore::load("user_id".into())?;
+whisker_local_store::save("user_id", "abc")?;
+let loaded = whisker_local_store::load("user_id")?;
 ```
 
 **When:** the operation is **stateless and one-shot** — fire it,
 get a `Result`, done. No identity to carry across calls. No
 observation worth binding.
 
-**Why static methods (or free functions):** the unit struct
-`WhiskerLocalStore` is a namespace, nothing more. The functions
-could be free `whisker_local_store::save(…)` — it's a style
-preference; the unit-struct form lets the rustdoc page render the
-operations grouped under one heading.
+**Why free functions:** there is no value to hold, and the crate name already
+groups the operations.
 
 **Lifetime:** none.
 
@@ -371,8 +296,7 @@ state changing (e.g. someone else wrote to the same key), they
 should poll via a `resource()` — but that's the caller's concern,
 not the module's.
 
-**Examples:** `whisker-local-store::WhiskerLocalStore::{save, load,
-remove}`.
+**Examples:** `whisker_local_store::{save, load, remove}`.
 
 ---
 
@@ -384,7 +308,7 @@ shape exists because the underlying constraint shape is different:
 | Constraint | Implication |
 |---|---|
 | Native UI widgets must live in the element tree | Shape 1 / 2 — they have to be components |
-| Native resources have lifetime, observable state, and Rust-side ownership | Shape 3 — Rust handles + `Rc` are the right primitive |
+| Native resources have lifetime, observable state, and Rust-side ownership | Shape 3 — an object that ends with its Owner |
 | Some natives are singleton process-wide observables | Shape 4 — a free fn returning a signal removes ceremony |
 | Some operations are pure side-effecting calls | Shape 5 — wrapping them in a handle would be noise |
 
@@ -397,7 +321,7 @@ nodes. Whisker bridges to native widgets *plus* native resources
 
 - The `Player` lifetime is now tied to where in the tree it's mounted
   — moving the mount point unmounts + remounts (re-fetch, lost state).
-- The handle has to be passed back out via `ref:` (Shape 2), which is
+- The handle has to be passed back out via `element_ref:` (Shape 2), which is
   exactly Shape 3 plus an irrelevant element.
 - Sharing one player between two tabs becomes a context-provider
   ceremony.
@@ -406,7 +330,7 @@ nodes. Whisker bridges to native widgets *plus* native resources
 
 Hooks fit singleton observables (Shape 4). For multi-instance
 resources (two players running in parallel, two open camera
-sessions) you need value identity — distinct `Player` handles. Hooks
+sessions) you need value identity — distinct `Player` objects. Hooks
 return values keyed on call-site, not value-keyed, so they don't
 naturally compose for the multi-instance case.
 
@@ -414,7 +338,7 @@ naturally compose for the multi-instance case.
 
 Free functions work for Shape 4 / 5 but lose lifetime semantics for
 Shape 3. `play()` and `pause()` need to know *which* player —
-that's a handle, not a function.
+that's an object, not a function.
 
 The five shapes are the *minimum* set; anything fewer and one of
 those constraint axes gets paved over.
@@ -446,7 +370,7 @@ Symptoms: re-calling `use_player` with a new URL is ambiguous —
 new player, or new subscriber to the same one? Two components want
 two different players; can the hook give them distinct instances?
 
-Fix: make it Shape 3 (value identity is in the handle).
+Fix: make it Shape 3 (value identity is in the object).
 
 ### Anti-pattern C: Shape 3 for stateless ops
 
@@ -455,7 +379,7 @@ Fix: make it Shape 3 (value identity is in the handle).
 Symptoms: `new` doesn't do anything meaningful; the user has to
 think about lifetime where there is none.
 
-Fix: make it Shape 5 (`WhiskerLocalStore::save`).
+Fix: make it Shape 5 (`whisker_local_store::save`).
 
 ### Anti-pattern D: Shape 5 for observable state
 
@@ -478,12 +402,10 @@ and prone to drift. Pick one.
 
 ## Forward references
 
-- Concrete how-to for wiring Kotlin / Swift / Rust together →
-  scaffold with `whisker new-module`, then crib from the reference
-  module [`whisker-local-store`](../packages/whisker-local-store/)
-  (function module) or [`whisker-image`](../packages/whisker-image/)
-  (view module); crate-graph + bridge overview in
-  [`architecture.md`](./architecture.md).
+- What to write in Rust and on each platform → the
+  [module contract](module-contract.md). Modules to read:
+  [`whisker-keyboard`](../packages/whisker-keyboard/) for an object and
+  [`whisker-image`](../packages/whisker-image/) for a View.
 - `whisker-video` reactive surface decision →
   [issue #128](https://github.com/whiskerrs/whisker/issues/128)
 - Why `Owner` (Shape 3 mechanics) and what backs lifetime →
@@ -509,3 +431,54 @@ one, operations fail instead of falling back to shared temporary storage. Unix
 application data directories and files use owner-only 0700 and 0600 permissions,
 respectively. Existing values are retained at their existing per-user location.
 Local-store is plaintext storage; use secure-store for secrets.
+
+## System-browser URL policy
+
+`whisker_web_browser::open` and `open_auth_session` accept only absolute HTTP(S)
+URLs with a non-empty host. The check runs in the shared Rust API before the
+module is called, so every platform applies the same policy, and a refused URL
+returns `WebBrowserError::InvalidUrl`. Host name characters are not restricted, so
+internationalized and underscore host names are accepted. Application callback
+schemes are not system-browser launch URLs and are not subject to this policy.
+
+## Android login redirects
+
+`open_auth_session` listens for new intents of the Activity that shows the Whisker
+view while a login is open. It accepts an `ACTION_VIEW` intent whose URL matches the
+redirect URL. The Activity must be a `ComponentActivity`, and the redirect must
+reach it through an intent filter: `app.url_scheme`, or a filter that a project
+plugin adds, such as App Links or an `https` redirect.
+
+The comparison splits URLs into RFC 3986 components and looks at
+scheme, authority host, effective port, encoded path, and any fixed query
+parameters of the redirect URL. Scheme-only (`myapp://`), opaque (`myapp:callback`) and
+non-hostname authorities (`myapp://auth_cb/x`) are supported. A redirect URL that
+cannot match, for example one with a fragment or user info, fails the session
+immediately with an error. It does not infer authenticity from URL matching: the
+authentication caller must validate a fresh state value and complete PKCE
+verification before accepting an authorization code. Custom schemes may be
+invoked by any app, even when correctly registered.
+
+## WebView navigation origins
+
+Navigation patterns match parsed scheme, host and effective port, never URL
+query or path text. `https://*.example.com` permits subdomains on the default
+HTTPS port, excluding the apex; add a separate apex rule when needed. Explicit
+ports constrain the origin. The default broad `https://*` and `http://*` rules
+allow any valid host and port for their scheme. An empty list rejects
+all HTTP(S) navigation on both platforms.
+
+Patterns with a path, query, fragment or a wildcard anywhere but the leading
+host label never match, and the native side logs a warning for each. Migrate
+older glob patterns to origins:
+
+| Before | After |
+|--------|-------|
+| `https://example.com/*` | `https://example.com` |
+| `https://*.example.com/*` | `https://*.example.com` plus `https://example.com` for the apex |
+| `http://localhost:8080/*` | `http://localhost:8080` |
+
+The `url` prop follows the same rules for HTTP(S) URLs, matched by their
+encoded form, so non-ASCII paths and hosts work. A rejected `url` emits
+`navigation` with the URL and loads nothing. Other schemes, such as `file:` or
+`about:blank`, are not gated by the list.

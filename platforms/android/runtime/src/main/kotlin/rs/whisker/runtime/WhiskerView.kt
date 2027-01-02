@@ -12,35 +12,35 @@ import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import java.nio.ByteBuffer
+import rs.whisker.module.ModuleGlue
 import rs.whisker.runtime.WhiskerValue
-import rs.whisker.runtime.bridge.AndroidFrameBatch
 import rs.whisker.runtime.bridge.AndroidHostCapabilities
-import rs.whisker.runtime.bridge.MobileAbi
 import rs.whisker.runtime.input.normalizePointerInput
 import rs.whisker.runtime.measure.HostMeasurementProvider
 import rs.whisker.runtime.measure.HostMeasureBatchAbi
 import rs.whisker.runtime.measure.HostMeasureBatchResponse
-import rs.whisker.runtime.module.HostModuleDispatcher
-import rs.whisker.runtime.module.PendingModuleEvent
-import rs.whisker.runtime.module.PendingModuleEvents
 import rs.whisker.runtime.paint.HostRasterResourceStore
+import rs.whisker.runtime.paint.fitsNestedBackdropBudget
+import rs.whisker.runtime.paint.paintBoundsMissCrop
+import rs.whisker.runtime.paint.unionPaintBounds
 import rs.whisker.runtime.resource.HostResourceAbiEvent
 import rs.whisker.runtime.resource.HostResourceChannel
 import rs.whisker.runtime.resource.HostRasterSource
 import rs.whisker.runtime.resource.HostResourceService
 import rs.whisker.runtime.resource.HostResourceSnapshot
+import rs.whisker.runtime.scene.BackdropChange
+import rs.whisker.runtime.scene.BackdropDependency
+import rs.whisker.runtime.scene.BackdropRegistry
 import rs.whisker.runtime.scene.HostElementBootstrap
 import rs.whisker.runtime.scene.HostNode
 import rs.whisker.runtime.scene.HostScene
-import rs.whisker.runtime.scene.HostSceneOperation
-
-private const val HOST_APPLY_ACCEPTED = MobileAbi.APPLY_ACCEPTED
-private const val HOST_APPLY_REJECTED = MobileAbi.APPLY_REJECTED
 
 /** Logical pixels one mouse wheel notch moves. */
 private const val WHEEL_STEP = 48f
@@ -51,13 +51,10 @@ private class ScrollOffsetBatch(val nodes: LongArray, val offsets: FloatArray)
 class WhiskerView(context: Context) :
     WhiskerContainerView(context),
     Choreographer.FrameCallback,
-    WhiskerFrameHost,
-    WhiskerRuntimeOwner {
-    override val runtimeContext: Context
-        get() = context
-
+    WhiskerFrameHost {
     private val choreographer = Choreographer.getInstance()
     private var nativeHandle = 0L
+    private var creatingRuntime = false
     private var runtimePaused = false
     private var permanentlyDestroyed = false
     private var lifecycleOwner: LifecycleOwner? = null
@@ -67,10 +64,26 @@ class WhiskerView(context: Context) :
         }
     }
     private var frameScheduled = false
+    private var runningFrame = false
+    // Android's own animations, such as the progress of a back gesture, reach a frame only when they run before it.
+    private val moveFrameLast = Runnable {
+        if (frameScheduled) {
+            choreographer.removeFrameCallback(this)
+            choreographer.postFrameCallback(this)
+        }
+    }
     private var windowVisible = true
-    private var viewFrames = LinkedHashSet<WhiskerUI<*>>()
+    private var viewFrames = ArrayList<WhiskerFrameClient>()
+    private var spareViewFrames: ArrayList<WhiskerFrameClient>? = null
     private var runningViewFrames = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var backgroundDriveScheduled = false
+    private val backgroundDrive = Runnable {
+        backgroundDriveScheduled = false
+        if (nativeHandle != 0L && !runtimePaused && isAttachedToWindow && !windowVisible) {
+            nativeDriveBackground(nativeHandle)
+        }
+    }
     private val elements = WhiskerElementRegistry.newBindings()
     private val measurements = HostMeasurementProvider(context, elements)
     private val bootstrap = HostElementBootstrap(elements)
@@ -95,32 +108,32 @@ class WhiskerView(context: Context) :
     )
     private val resourceChannel = HostResourceChannel(resourceService)
     private var resourceEventObserver: ((HostResourceSnapshot) -> Unit)? = null
-    private val modules = HostModuleDispatcher(::nativeResolveModule)
     private var backdropCaptureTarget: HostNode? = null
     private var backdropCaptureReached = false
-    private val backdropCaptureAncestors = ArrayList<View>()
+    private val backdropCaptureInlineNodes = HashSet<View>()
+    private var backdropCaptureNestedVisits = 0
+    private val backdropNodes = BackdropRegistry<View>(
+        parentOf = { it.parent as? View },
+        drawsBefore = { parent, first, second ->
+            val group = parent as ViewGroup
+            val firstIndex = group.indexOfChild(first)
+            firstIndex >= 0 && firstIndex < group.indexOfChild(second)
+        },
+        paintsBefore = { parent, child ->
+            val node = parent as? HostNode
+            node == null || node.paintsBeforeChild(child)
+        },
+    )
+    private var invalidatingBackdrops = false
+
+    // The node whose RenderNode properties are being set, and what kind they are. Android reports
+    // a property change through onDescendantInvalidated synchronously from inside the setter.
+    private var propertyChangeSource: View? = null
+    private var propertyChangeKind = BackdropChange.Content
+    private var boundsChangeSource: View? = null
+    private var boundsBeforeChange: FloatArray? = null
     private val pendingContinuousEvents = PendingContinuousEvents()
     private var continuousEventFlushPending = false
-    private val pendingModuleEvents = PendingModuleEvents()
-    private val moduleEventFlush = Runnable {
-        val pending = pendingModuleEvents.drain(moduleEventSinkEpoch)
-        if (pending.isEmpty()) return@Runnable
-        scene.dispatchOrDefer {
-            val handle = nativeHandle
-            if (handle == 0L) return@dispatchOrDefer
-            var dispatched = false
-            pending.forEach { moduleEvent ->
-                dispatched = nativeDispatchModuleEvent(
-                    handle,
-                    moduleEvent.module,
-                    moduleEvent.event,
-                    moduleEvent.payload,
-                ) || dispatched
-            }
-            if (dispatched) requestFrameFromNative()
-        }
-    }
-    private var moduleEventSinkEpoch = 0L
     private val continuousEventFlush = Runnable {
         val pending = pendingContinuousEvents.drain()
         if (nativeHandle == 0L || pending.isEmpty()) return@Runnable
@@ -144,31 +157,64 @@ class WhiskerView(context: Context) :
         return current === this
     }
 
-    /** Records only content painted before [target] in Host draw order. */
-    internal fun recordBackdrop(canvas: Canvas, target: HostNode) {
+    /** Records only content painted before [target] in Host draw order; returns the nested recordings' visits. */
+    internal fun recordBackdrop(canvas: Canvas, target: HostNode): Int {
         check(backdropCaptureTarget == null)
+        // Earlier backdrops replay inline because their View RenderNodes, which hold their own
+        // captures, would make N stacked backdrops a 2^N node DAG for HWUI's prepareTree.
         var current = target.parent
         while (current is HostNode) {
-            backdropCaptureAncestors.add(current)
+            backdropCaptureInlineNodes.add(current)
             current = current.parent
         }
+        backdropNodes.collectAllPathsInto(backdropCaptureInlineNodes)
         backdropCaptureTarget = target
         backdropCaptureReached = false
+        backdropCaptureNestedVisits = 0
         try {
             super.draw(canvas)
+            return backdropCaptureNestedVisits
         } finally {
             backdropCaptureTarget = null
             backdropCaptureReached = false
-            backdropCaptureAncestors.clear()
+            backdropCaptureNestedVisits = 0
+            backdropCaptureInlineNodes.clear()
         }
     }
 
-    /** Replays target ancestors directly because their RenderNodes are mid-recording; null keeps the normal path. */
+    /** Reserves [visits] for an earlier recording drawn into the current capture, if they fit. */
+    internal fun admitNestedBackdropRecording(visits: Int): Boolean {
+        if (!fitsNestedBackdropBudget(backdropCaptureNestedVisits, visits)) return false
+        backdropCaptureNestedVisits += visits
+        return true
+    }
+
+    /** Replays target ancestors and earlier backdrop chains inline; null keeps the normal path. */
     internal fun drawBackdropCaptureChild(canvas: Canvas, child: View): Boolean? {
         val target = backdropCaptureTarget ?: return null
         if (child === target) backdropCaptureReached = true
         if (backdropCaptureReached) return false
-        if (!canvas.isHardwareAccelerated || child !in backdropCaptureAncestors) return null
+        if (child.visibility != VISIBLE) return false
+        if (child !in backdropCaptureInlineNodes) {
+            // A clipped subtree outside the recording crop adds no pixels, only prepareTree work.
+            if (
+                canvas.isHardwareAccelerated &&
+                child is HostNode &&
+                child.hasOverflowClip() &&
+                child.matrix.isIdentity &&
+                (Build.VERSION.SDK_INT < 29 || child.animationMatrix == null) &&
+                canvas.quickReject(
+                    child.left.toFloat(),
+                    child.top.toFloat(),
+                    child.right.toFloat(),
+                    child.bottom.toFloat(),
+                )
+            ) {
+                return false
+            }
+            return null
+        }
+        if (!canvas.isHardwareAccelerated) return null
         val save = canvas.save()
         canvas.translate(child.left.toFloat(), child.top.toFloat())
         if (Build.VERSION.SDK_INT >= 29) child.animationMatrix?.let(canvas::concat)
@@ -191,6 +237,139 @@ class WhiskerView(context: Context) :
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
         drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
+    internal fun updateBackdropNode(node: HostNode, active: Boolean) {
+        backdropNodes.update(node, active)
+    }
+
+    /**
+     * Marks the following setter calls as changing only RenderNode properties of [node], so
+     * backdrops below it can keep their recordings when nothing [node] paints before them is part
+     * of one. Returns false (and marks nothing) when another change is already being marked; only
+     * a true result must be paired with [endBackdropPropertyChange].
+     */
+    internal fun beginBackdropPropertyChange(node: View, kind: BackdropChange): Boolean {
+        if (propertyChangeSource != null) return false
+        propertyChangeSource = node
+        propertyChangeKind = kind
+        return true
+    }
+
+    internal fun endBackdropPropertyChange() {
+        propertyChangeSource = null
+        propertyChangeKind = BackdropChange.Content
+    }
+
+    /**
+     * Notes where [node] paints before a setter moves it, so a crop it leaves still redraws. Only
+     * a true result must be paired with [endBackdropBoundsChange].
+     */
+    internal fun beginBackdropBoundsChange(node: View): Boolean {
+        if (boundsChangeSource != null || backdropNodes.isEmpty) return false
+        boundsChangeSource = node
+        boundsBeforeChange = clippedRootBounds(node)
+        return true
+    }
+
+    internal fun endBackdropBoundsChange() {
+        boundsChangeSource = null
+        boundsBeforeChange = null
+    }
+
+    // Property-only changes (an ancestor's translation during a route transition) and repaints of
+    // the content beneath do not re-record a backdrop node, so its baked offset and snapshot go stale.
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        val change = if (target === propertyChangeSource) propertyChangeKind else BackdropChange.Content
+        invalidateBackdropCaptures(target, change)
+    }
+
+    // A child added to or removed from the root changes what a backdrop recording references, and
+    // the root does not report its own invalidation as a descendant one.
+    override fun onViewAdded(child: View) {
+        super.onViewAdded(child)
+        invalidateBackdropCaptures(this)
+    }
+
+    override fun onViewRemoved(child: View) {
+        super.onViewRemoved(child)
+        invalidateBackdropCaptures(this)
+    }
+
+    private fun invalidateBackdropCaptures(
+        target: View,
+        change: BackdropChange = BackdropChange.Content,
+    ) {
+        if (invalidatingBackdrops || backdropCaptureTarget != null || backdropNodes.isEmpty) return
+        invalidatingBackdrops = true
+        try {
+            var targetBoundsComputed = false
+            var targetBounds: FloatArray? = null
+            backdropNodes.forEachAffectedBy(target, change) { node, dependency ->
+                when (dependency) {
+                    BackdropDependency.Recapture -> (node as HostNode).invalidateBackdropCapture()
+                    BackdropDependency.Reposition -> (node as HostNode).repositionBackdrop()
+                    BackdropDependency.Redraw -> {
+                        val backdropNode = node as HostNode
+                        val crop = backdropNode.recordedBackdropCrop()
+                        if (crop != null) {
+                            if (!targetBoundsComputed) {
+                                targetBoundsComputed = true
+                                val after = clippedRootBounds(target)
+                                // A setter reports its change after applying it, hiding the bounds it left.
+                                targetBounds = if (target === boundsChangeSource) {
+                                    unionPaintBounds(boundsBeforeChange, after)
+                                } else {
+                                    after
+                                }
+                            }
+                            if (paintBoundsMissCrop(targetBounds, crop)) return@forEachAffectedBy
+                        }
+                        backdropNode.invalidate()
+                    }
+                }
+            }
+        } finally {
+            invalidatingBackdrops = false
+        }
+    }
+
+    /** Root-space `[left, top, right, bottom]` that [target] paints within, or null when unbounded. */
+    private fun clippedRootBounds(target: View): FloatArray? {
+        var host = target as? HostNode ?: return null
+        // A scaled or rotated node still paints within its nearest clipping ancestor.
+        if (
+            host.scaleX != 1f || host.scaleY != 1f || host.rotation != 0f ||
+            (Build.VERSION.SDK_INT >= 29 && host.animationMatrix != null)
+        ) {
+            var ancestor = host.parent as? View
+            while (ancestor != null && ancestor !== this) {
+                if (ancestor is HostNode && ancestor.hasOverflowClip()) {
+                    host = ancestor
+                    break
+                }
+                ancestor = ancestor.parent as? View
+            }
+        }
+        // A child Host node can be translated anywhere; a lone mounted view stays in the content box.
+        val bounded = host.hasOverflowClip() || (
+            host.boxShadows.isEmpty() && host.moduleContainer == null &&
+                (host.childCount == 0 || (host.childCount == 1 && host.getChildAt(0) !is HostNode))
+            )
+        if (!bounded || host.width <= 0 || host.height <= 0) return null
+        var x = 0f
+        var y = 0f
+        var current: View? = host
+        while (current != null && current !== this) {
+            if (current.scaleX != 1f || current.scaleY != 1f || current.rotation != 0f) return null
+            if (Build.VERSION.SDK_INT >= 29 && current.animationMatrix != null) return null
+            x += current.x - current.scrollX
+            y += current.y - current.scrollY
+            current = current.parent as? View
+        }
+        if (current !== this) return null
+        return floatArrayOf(x, y, x + host.width, y + host.height)
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (backdropCaptureTarget == null && continuousEventFlushPending) {
@@ -202,47 +381,44 @@ class WhiskerView(context: Context) :
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         bindLifecycleOwner()
-        WhiskerAppContext.pushRuntimeOwner(this)
+        AttachedViews.add(this)
         mountWhenSized()
         resumeRuntime()
     }
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
+        invalidateBackdropCaptures(this)
         mountWhenSized()
         requestFrameFromNative()
     }
 
     private fun mountWhenSized() {
         if (
-            !permanentlyDestroyed && nativeHandle == 0L &&
+            !permanentlyDestroyed && nativeHandle == 0L && !creatingRuntime &&
             isAttachedToWindow && width > 0 && height > 0
         ) {
-            moduleEventSinkEpoch += 1
-            val sinkEpoch = moduleEventSinkEpoch
-            WhiskerModuleEventCenter.installEventSink(this) { module, event, payload ->
-                val shouldPost = pendingModuleEvents.offer(
-                    PendingModuleEvent(sinkEpoch, module, event, payload),
-                )
-                if (shouldPost) {
-                    mainHandler.post(moduleEventFlush)
-                }
-            }
             val density = resources.displayMetrics.density
-            nativeHandle = nativeCreate(
+            creatingRuntime = true
+            val created = nativeCreate(
                 width / density,
                 height / density,
                 density,
                 AndroidHostCapabilities.current().wireValues(),
             )
+            creatingRuntime = false
+            if (permanentlyDestroyed) {
+                if (created != 0L) nativeDestroy(created)
+                return
+            }
+            nativeHandle = created
             if (nativeHandle != 0L) {
+                ModuleGlue.runtimeStarted()
                 runtimePaused = false
                 requestFrameFromNative()
                 // Module channels this runtime joined after another surface only reach it on the next inset dispatch.
                 mainHandler.post { if (isAttachedToWindow) ViewCompat.requestApplyInsets(this) }
             } else {
-                moduleEventSinkEpoch += 1
-                WhiskerModuleEventCenter.installEventSink(this, null)
                 Log.e("WhiskerView", "Unable to create the Rust runtime; see bootstrap diagnostics above")
             }
         }
@@ -253,9 +429,10 @@ class WhiskerView(context: Context) :
         frameScheduled = false
         continuousEventFlushPending = false
         choreographer.removeFrameCallback(this)
+        cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
         pendingContinuousEvents.clear()
-        WhiskerAppContext.popRuntimeOwner(this)
+        AttachedViews.remove(this)
         super.onDetachedFromWindow()
     }
 
@@ -301,8 +478,6 @@ class WhiskerView(context: Context) :
         permanentlyDestroyed = permanentlyDestroyed || permanent
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
         lifecycleOwner = null
-        moduleEventSinkEpoch += 1
-        WhiskerModuleEventCenter.installEventSink(this, null)
         val handle = nativeHandle
         nativeHandle = 0L
         runtimePaused = false
@@ -310,19 +485,19 @@ class WhiskerView(context: Context) :
         frameScheduled = false
         continuousEventFlushPending = false
         choreographer.removeFrameCallback(this)
+        cancelBackgroundDrive()
         mainHandler.removeCallbacks(continuousEventFlush)
-        mainHandler.removeCallbacks(moduleEventFlush)
         scene.clear()
         viewFrames.clear()
         pendingContinuousEvents.clear()
-        pendingModuleEvents.clear()
-        WhiskerAppContext.popRuntimeOwner(this)
+        AttachedViews.remove(this)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         windowVisible = visibility == View.VISIBLE
         if (windowVisible) {
+            cancelBackgroundDrive()
             mountWhenSized()
             requestFrameFromNative()
         } else {
@@ -331,7 +506,13 @@ class WhiskerView(context: Context) :
             choreographer.removeFrameCallback(this)
             mainHandler.removeCallbacks(continuousEventFlush)
             pendingContinuousEvents.clear()
+            requestFrameFromNative()
         }
+    }
+
+    private fun cancelBackgroundDrive() {
+        mainHandler.removeCallbacks(backgroundDrive)
+        backgroundDriveScheduled = false
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -425,8 +606,19 @@ class WhiskerView(context: Context) :
 
     /** Called from Rust through JNI. Safe even when the wake originates off-main. */
     fun requestFrameFromNative() {
-        if (!isAttachedToWindow || !windowVisible || nativeHandle == 0L) return
-        if (!isLaidOut || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { requestFrameFromNative() }
+            return
+        }
+        if (!isAttachedToWindow || runtimePaused || nativeHandle == 0L) return
+        if (!windowVisible) {
+            if (!backgroundDriveScheduled) {
+                backgroundDriveScheduled = true
+                mainHandler.post(backgroundDrive)
+            }
+            return
+        }
+        if (!isLaidOut) {
             post { requestFrameFromNative() }
             return
         }
@@ -435,6 +627,7 @@ class WhiskerView(context: Context) :
         if (!frameScheduled) {
             frameScheduled = true
             choreographer.postFrameCallback(this)
+            if (!runningFrame) mainHandler.post(moveFrameLast)
         }
     }
 
@@ -445,9 +638,8 @@ class WhiskerView(context: Context) :
             mountWhenSized()
             return
         }
+        runningFrame = true
         runViewFrames(frameTimeNanos)
-        // Queued module events (such as the first safe-area insets) must land before this frame lays out.
-        moduleEventFlush.run()
         val density = resources.displayMetrics.density
         val idle = nativeTick(
             handle,
@@ -458,23 +650,27 @@ class WhiskerView(context: Context) :
         )
         measurements.endFrame()
         if (!idle || viewFrames.isNotEmpty()) requestFrameFromNative()
+        runningFrame = false
     }
 
-    override fun requestViewFrame(view: WhiskerUI<*>) {
-        viewFrames.add(view)
+    override fun requestViewFrame(view: WhiskerFrameClient) {
+        if (view !in viewFrames) viewFrames.add(view)
         requestFrameFromNative()
     }
 
     private fun runViewFrames(frameTimeNanos: Long) {
         if (viewFrames.isEmpty()) return
         val due = viewFrames
-        viewFrames = LinkedHashSet()
+        viewFrames = spareViewFrames ?: ArrayList()
+        spareViewFrames = null
         runningViewFrames = true
         try {
-            due.forEach { it.runWhiskerFrame(frameTimeNanos) }
+            for (index in due.indices) due[index].runWhiskerFrame(frameTimeNanos)
         } finally {
             runningViewFrames = false
         }
+        due.clear()
+        spareViewFrames = due
     }
 
     fun beginBootstrapFromNative() = bootstrap.begin()
@@ -514,82 +710,9 @@ class WhiskerView(context: Context) :
 
     fun finishBootstrapFromNative(): Boolean = bootstrap.finish()
 
-    internal fun beginFrame(
-        mode: Int,
-        epoch: Int,
-        baseRevision: Long,
-        targetRevision: Long,
-    ): Int = scene.beginFrame(mode, epoch, baseRevision, targetRevision)
-
-    fun currentRevisionFromNative(): Long = scene.currentRevision()
-
-    /**
-     * Accepts one complete scene transaction through a single JNI method invocation.
-     *
-     * Each operation occupies ten longs in [metadata]: tag, flags, node, parent, child,
-     * index, member, integer, scalar bits, and wide. Variable-sized typed payloads remain
-     * in parallel arrays so JNI owns them for the duration of this call.
-     */
-    @Suppress("LongParameterList")
-    fun presentFrameFromNative(
-        mode: Int,
-        epoch: Int,
-        baseRevision: Long,
-        targetRevision: Long,
-        metadata: LongArray,
-        numbers: Array<FloatArray?>,
-        texts: Array<String?>,
-        names: Array<Array<String>?>,
-        values: Array<WhiskerValue?>,
-        response: LongArray,
-    ): Boolean {
-        if (response.size < 2) return false
-        val operationCount = metadata.size / AndroidFrameBatch.STRIDE
-        if (
-            metadata.size % AndroidFrameBatch.STRIDE != 0 ||
-            numbers.size != operationCount ||
-            texts.size != operationCount ||
-            names.size != operationCount ||
-            values.size != operationCount
-        ) {
-            response[0] = HOST_APPLY_REJECTED.toLong()
-            response[1] = scene.currentRevision()
-            return true
-        }
-
-        val beginStatus = scene.beginFrame(mode, epoch, baseRevision, targetRevision)
-        if (beginStatus != HOST_APPLY_ACCEPTED) {
-            response[0] = beginStatus.toLong()
-            response[1] = scene.currentRevision()
-            return true
-        }
-
-        repeat(operationCount) { index ->
-            val offset = index * AndroidFrameBatch.STRIDE
-            scene.stage(
-                HostSceneOperation(
-                    tag = metadata[offset + AndroidFrameBatch.TAG].toInt(),
-                    flags = metadata[offset + AndroidFrameBatch.FLAGS].toInt(),
-                    node = metadata[offset + AndroidFrameBatch.NODE],
-                    parent = metadata[offset + AndroidFrameBatch.PARENT],
-                    child = metadata[offset + AndroidFrameBatch.CHILD],
-                    index = metadata[offset + AndroidFrameBatch.INDEX].toInt(),
-                    member = metadata[offset + AndroidFrameBatch.MEMBER].toInt(),
-                    integer = metadata[offset + AndroidFrameBatch.INTEGER].toInt(),
-                    scalar = Float.fromBits(metadata[offset + AndroidFrameBatch.SCALAR].toInt()),
-                    wide = metadata[offset + AndroidFrameBatch.WIDE],
-                    numbers = numbers[index],
-                    text = texts[index],
-                    names = names[index],
-                    value = values[index],
-                ),
-            )
-        }
-
-        val accepted = scene.commit()
-        response[0] = (if (accepted) HOST_APPLY_ACCEPTED else HOST_APPLY_REJECTED).toLong()
-        response[1] = if (accepted) targetRevision else scene.currentRevision()
-        return true
+    /** Applies a whole frame, whose memory is only valid during the call. */
+    fun presentBytesFromNative(frame: ByteBuffer) {
+        ModuleGlue.orCrash { scene.applyFrame(frame) }
     }
 
     /** Registers an already decoded raster. Acquisition and eviction are separate Host concerns. */
@@ -647,43 +770,6 @@ class WhiskerView(context: Context) :
     internal fun observeRasterResourceEvents(observer: ((HostResourceSnapshot) -> Unit)?) {
         resourceEventObserver = observer
     }
-
-    @Suppress("LongParameterList")
-    internal fun stageOperation(
-        tag: Int,
-        flags: Int,
-        node: Long,
-        parent: Long,
-        child: Long,
-        index: Int,
-        member: Int,
-        integer: Int,
-        scalar: Float,
-        wide: Long,
-        numbers: FloatArray?,
-        text: String?,
-        names: Array<String>?,
-        value: WhiskerValue?,
-    ): Boolean = scene.stage(
-        HostSceneOperation(
-            tag,
-            flags,
-            node,
-            parent,
-            child,
-            index,
-            member,
-            integer,
-            scalar,
-            wide,
-            numbers,
-            text,
-            names,
-            value,
-        ),
-    )
-
-    internal fun commitFrame(): Boolean = scene.commit()
 
     private fun handleResourceEvent(event: HostResourceSnapshot) {
         val abiEvent = HostResourceChannel.encodeEvent(event)
@@ -749,21 +835,6 @@ class WhiskerView(context: Context) :
         }
     }
 
-    /** Called by the retained Rust runtime through its small JNI callback. */
-    fun invokeModuleFromNative(
-        module: String,
-        method: String,
-        args: Array<WhiskerValue>,
-        isAsync: Boolean,
-        callbackPtr: Long,
-        userDataPtr: Long,
-    ): Boolean = modules.invoke(module, method, args, isAsync, callbackPtr, userDataPtr)
-
-    /** Called by Rust on the first and last listener transition. */
-    fun observeModuleFromNative(module: String, event: String, observing: Boolean) {
-        modules.observe(this, module, event, observing)
-    }
-
     /** Processes one native intrinsic-measurement batch in a single Host call. */
     fun measureBatchFromNative(
         requestLongs: LongArray,
@@ -800,6 +871,7 @@ class WhiskerView(context: Context) :
         scale: Float,
     ): Boolean
     private external fun nativePause(handle: Long): Boolean
+    private external fun nativeDriveBackground(handle: Long)
     private external fun nativeResume(handle: Long): Boolean
     private external fun nativeDestroy(handle: Long)
     private external fun nativeDispatchEvent(
@@ -833,17 +905,6 @@ class WhiskerView(context: Context) :
         scroller: Long,
         scrollNodes: LongArray,
         scrollOffsets: FloatArray,
-    ): Boolean
-    private external fun nativeResolveModule(
-        callbackPtr: Long,
-        userDataPtr: Long,
-        payload: WhiskerValue,
-    )
-    private external fun nativeDispatchModuleEvent(
-        handle: Long,
-        module: String,
-        event: String,
-        payload: WhiskerValue,
     ): Boolean
     private external fun nativeDispatchResourceEvent(
         handle: Long,

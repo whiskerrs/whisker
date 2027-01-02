@@ -1,8 +1,8 @@
 //! Exercise the same application → asset plugin → renderer path as CNG.
 use std::path::{Path, PathBuf};
 use whisker_asset::{WhiskerAsset, WhiskerAssetConfig};
-use whisker_cng::{Config, Engine, ProjectEngine, android, ios, web};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_cng::{Config, ProjectEngine, android, ios, web};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 struct App(PathBuf);
 impl App {
@@ -24,7 +24,7 @@ impl App {
     fn config(&self) -> Config {
         let mut cfg = Config::default();
         cfg.name("AssetDemo").bundle_id("rs.whisker.assetdemo");
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir("assets").file("branding/logo.bin");
         });
         cfg.web(|w| {
@@ -32,86 +32,59 @@ impl App {
         });
         cfg
     }
-    fn compose(&self, platform: &str, cfg: &Config) -> anyhow::Result<ProjectIr> {
-        // Build application inputs with no dependency plugin execution; the
-        // project engine invokes WhiskerAsset after the initializer.
+    fn compose(&self, platform: &str, cfg: &Config) -> anyhow::Result<Project> {
         let inputs_cfg = Config {
             plugins: Default::default(),
             ..self.config()
         };
-        let (mut engine, initial) = match platform {
-            "android" => (
-                ProjectEngine::with_android_application(android::inputs_from_with_engine(
-                    &Engine::new(),
-                    &inputs_cfg,
-                    "asset_demo".into(),
-                    "../..".into(),
-                    "asset-demo".into(),
-                    "0.1.0".into(),
-                    "0.1.0".into(),
-                    "https://example.invalid/maven".into(),
-                )?),
-                ProjectIr::Android(Box::default()),
-            ),
-            "ios" => (
-                ProjectEngine::with_ios_application(ios::inputs_from_with_engine(
-                    &Engine::new(),
-                    &inputs_cfg,
-                    self.0.join("gen/ios/whisker_modules"),
-                    self.0.clone(),
-                    "asset-demo".into(),
-                )?),
-                ProjectIr::Ios(Default::default()),
-            ),
-            "web" => (
-                ProjectEngine::with_web_application(web::inputs_from(
-                    &inputs_cfg,
-                    "asset-demo".into(),
-                    self.0.clone(),
-                    "\"0.14\"".into(),
-                )?),
-                ProjectIr::Web(Box::default()),
-            ),
-            "macos" => (
-                ProjectEngine::with_macos_application(whisker_cng::macos::inputs_from(
-                    &inputs_cfg,
-                    "asset-demo".into(),
-                    self.0.clone(),
-                    self.0.clone(),
-                )?),
-                ProjectIr::Macos(Default::default()),
-            ),
-            "windows" | "linux" => {
-                let platform = platform.parse().unwrap();
-                let inputs = whisker_cng::desktop::inputs_from(
-                    &inputs_cfg,
-                    platform,
-                    "asset-demo".into(),
-                    self.0.clone(),
-                    "\"0.14\"".into(),
-                )?;
-                let empty = inputs.empty_project()?;
-                (
-                    if platform == whisker_cng::GenerationTarget::Windows {
-                        ProjectEngine::with_windows_application(inputs)
-                    } else {
-                        ProjectEngine::with_linux_application(inputs)
-                    },
-                    empty,
-                )
+        let project = match platform {
+            "android" => android::inputs_from(
+                &inputs_cfg,
+                "asset_demo".into(),
+                "../..".into(),
+                "asset-demo".into(),
+                "0.1.0".into(),
+                "0.1.0".into(),
+                "https://example.invalid/maven".into(),
+            )?
+            .project()?,
+            "ios" => {
+                ios::inputs_from(&inputs_cfg, self.0.clone(), "asset-demo".into())?.project()?
             }
-            _ => unreachable!(),
+            "web" => web::inputs_from(
+                &inputs_cfg,
+                "asset-demo".into(),
+                self.0.clone(),
+                "\"0.14\"".into(),
+            )?
+            .project()?,
+            "macos" => whisker_cng::macos::inputs_from(
+                &inputs_cfg,
+                "asset-demo".into(),
+                self.0.clone(),
+                self.0.clone(),
+            )?
+            .project()?,
+            platform => whisker_cng::desktop::inputs_from(
+                &inputs_cfg,
+                platform.parse()?,
+                "asset-demo".into(),
+                self.0.clone(),
+                "\"0.14\"".into(),
+            )?
+            .project()?,
         };
-        engine = engine.with_app_crate_dir(&self.0);
+        let mut engine = ProjectEngine::new(&self.0);
         engine.register(WhiskerAsset);
-        Ok(engine.compose(cfg, &initial)?.project)
+        Ok(engine.compose(cfg, project)?.project)
     }
     fn web(&self) -> web::WebProjectInputs {
-        let ProjectIr::Web(project) = self.compose("web", &self.config()).unwrap() else {
+        let Project::Web(project) = self.compose("web", &self.config()).unwrap() else {
             panic!()
         };
         web::WebProjectInputs {
             project: *project,
+            packages: Default::default(),
             app_crate_dir: Some(self.0.clone()),
             cargo_selection: Default::default(),
             template_version: 16,
@@ -139,11 +112,12 @@ fn text(files: &std::collections::BTreeMap<ProjectPath, FileEntry>, name: &str) 
 fn android_stages_assets_and_registers_the_main_source_set() {
     let app = App::new();
     app.fixtures();
-    let ProjectIr::Android(project) = app.compose("android", &app.config()).unwrap() else {
+    let Project::Android(project) = app.compose("android", &app.config()).unwrap() else {
         panic!()
     };
     let input = android::AndroidProjectInputs {
         project: *project,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 38,
@@ -176,11 +150,12 @@ fn android_stages_assets_and_registers_the_main_source_set() {
 fn ios_stages_assets_and_copies_one_folder_preserving_subdirectories() {
     let app = App::new();
     app.fixtures();
-    let ProjectIr::Ios(project) = app.compose("ios", &app.config()).unwrap() else {
+    let Project::Ios(project) = app.compose("ios", &app.config()).unwrap() else {
         panic!()
     };
     let input = ios::IosProjectInputs {
-        project,
+        project: *project,
+        packages: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
@@ -202,7 +177,7 @@ fn ios_stages_assets_and_copies_one_folder_preserving_subdirectories() {
         "{pbx}"
     );
     assert!(pbx.contains("whisker_assets in Resources"));
-    assert_eq!(input.project.apple.targets[&input.project.apple.application].resources.iter().filter(|r| matches!(r, AppleResource::Copy { resource } if resource.destination == path("whisker_assets"))).count(), 1);
+    assert_eq!(input.project.app.resources.iter().filter(|r| matches!(r, AppleResource::Copy { resource } if resource.destination == path("whisker_assets"))).count(), 1);
 }
 #[test]
 fn web_distributes_only_declared_assets_and_regeneration_removes_stale_files() {
@@ -245,7 +220,7 @@ fn bad_inputs_and_output_collisions_fail_without_overwriting_a_project() {
         ("assets", "assets/settings.json", "collide"),
     ] {
         let mut cfg = app.config();
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir(dir).file(file);
         });
         let err = app.compose("web", &cfg).unwrap_err();
@@ -261,42 +236,44 @@ fn bad_inputs_and_output_collisions_fail_without_overwriting_a_project() {
         before
     );
     std::fs::remove_file(app.0.join("assets/index.html")).unwrap();
-    let mut input = app.web();
-    input.project.files.insert(
-        path("whisker_assets/settings.json"),
+}
+#[test]
+fn an_asset_replaces_a_file_that_an_earlier_plugin_staged_at_the_same_path() {
+    let app = App::new();
+    app.fixtures();
+    let mut project = app.compose("web", &Config::default()).unwrap();
+    let Project::Web(web) = &mut project else {
+        panic!()
+    };
+    let staged = path("whisker_assets/settings.json");
+    web.files.insert(
+        staged.clone(),
         ProjectFile::Generated {
-            entry: FileEntry::text("another owner"),
+            entry: FileEntry::text("earlier"),
         },
     );
-    let mut current = ProjectIr::Web(Box::new(input.project));
-    let update = WhiskerAsset
-        .contribute(
-            &ProjectContext {
-                project: current.clone(),
-                app_crate_dir: Some(app.0.clone()),
-            },
-            &WhiskerAssetConfig {
-                dirs: vec!["assets".into()],
-                files: vec![],
-            },
-        )
-        .unwrap();
-    let before = current.clone();
-    assert!(update.apply_to(&mut current).is_err());
-    assert_eq!(current, before);
+    let mut config = WhiskerAssetConfig::default();
+    config.dir("assets");
+    WhiskerAsset.apply(&mut project, &app.0, &config).unwrap();
+    let Project::Web(web) = project else { panic!() };
+    assert_eq!(
+        web.files[&staged],
+        ProjectFile::AppFile {
+            source: path("assets/settings.json")
+        }
+    );
 }
 #[test]
 fn no_assets_is_a_noop_and_paths_must_be_relative() {
-    let ctx = ProjectContext {
-        project: ProjectIr::Web(Box::default()),
-        app_crate_dir: None,
-    };
-    assert_eq!(
+    let app = App::new();
+    let empty = app.compose("web", &Config::default()).unwrap();
+    let apply = |config: &WhiskerAssetConfig| {
+        let mut project = empty.clone();
         WhiskerAsset
-            .contribute(&ctx, &WhiskerAssetConfig::default())
-            .unwrap(),
-        ProjectUpdate::Keep
-    );
+            .apply(&mut project, &app.0, config)
+            .map(|()| project)
+    };
+    assert_eq!(apply(&WhiskerAssetConfig::default()).unwrap(), empty);
     for name in ["../assets", "/assets", "C:\\assets", "assets/../outside"] {
         let mut cfg = WhiskerAssetConfig::default();
         cfg.dir(name);
@@ -305,23 +282,8 @@ fn no_assets_is_a_noop_and_paths_must_be_relative() {
     let mut cfg = WhiskerAssetConfig::default();
     cfg.dir("./assets");
     WhiskerAsset.validate(&cfg).unwrap();
-    assert!(
-        WhiskerAsset
-            .contribute(&ctx, &cfg)
-            .unwrap_err()
-            .to_string()
-            .contains("app crate dir")
-    );
-    let app = App::new();
     std::fs::create_dir(app.0.join("assets")).unwrap();
-    let ctx = ProjectContext {
-        app_crate_dir: Some(app.0.clone()),
-        ..ctx
-    };
-    assert_eq!(
-        WhiskerAsset.contribute(&ctx, &cfg).unwrap(),
-        ProjectUpdate::Keep
-    );
+    assert_eq!(apply(&cfg).unwrap(), empty);
 }
 #[cfg(unix)]
 #[test]
@@ -332,7 +294,7 @@ fn symlink_roots_children_and_ancestors_are_rejected() {
     symlink(app.0.join("assets"), app.0.join("linked")).unwrap();
     for name in ["linked", "linked/photos"] {
         let mut cfg = app.config();
-        cfg.project_plugin::<WhiskerAsset>(|c| {
+        cfg.plugin::<WhiskerAsset>(|c| {
             c.dir(name);
         });
         assert!(format!("{:#}", app.compose("web", &cfg).unwrap_err()).contains("symlink"));
@@ -341,51 +303,15 @@ fn symlink_roots_children_and_ancestors_are_rejected() {
     assert!(format!("{:#}", app.compose("web", &app.config()).unwrap_err()).contains("symlink"));
 }
 #[test]
-fn android_uses_current_application_identity_and_directory() {
-    let app = App::new();
-    app.fixtures();
-    let ProjectIr::Android(mut project) = app.compose("android", &Config::default()).unwrap()
-    else {
-        panic!()
-    };
-    let mut module = project.modules.remove(&project.application).unwrap();
-    module.directory = path("custom-app");
-    project.application = ":custom".into();
-    project.modules.insert(":custom".into(), module);
-    let mut current = ProjectIr::Android(project);
-    let update = WhiskerAsset
-        .contribute(
-            &ProjectContext {
-                project: current.clone(),
-                app_crate_dir: Some(app.0.clone()),
-            },
-            &WhiskerAssetConfig {
-                dirs: vec!["assets".into()],
-                files: vec![],
-            },
-        )
-        .unwrap();
-    update.apply_to(&mut current).unwrap();
-    let ProjectIr::Android(project) = current else {
-        panic!()
-    };
-    assert!(
-        project
-            .files
-            .contains_key(&path("custom-app/src/main/assets/whisker/settings.json"))
-    );
-    assert!(!project.modules.contains_key(":app"));
-}
-
-#[test]
 fn macos_stages_assets_as_one_bundle_resource_folder() {
     let app = App::new();
     app.fixtures();
-    let ProjectIr::Macos(project) = app.compose("macos", &app.config()).unwrap() else {
+    let Project::Macos(project) = app.compose("macos", &app.config()).unwrap() else {
         panic!()
     };
     let inputs = whisker_cng::macos::MacosProjectInputs {
-        project,
+        project: *project,
+        packages: Default::default(),
         project_name: "AssetDemo".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),

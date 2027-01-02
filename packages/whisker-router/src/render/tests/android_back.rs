@@ -1,8 +1,13 @@
 use super::*;
 use crate::render::handle::StackBridge;
 use crate::render::platform_navigation::begin_with_mode;
+use crate::render::system_back::{self, BackEdge, SystemBack, SystemBackSpec};
+use crate::render::transition::PB_PREVIEW_SPLIT;
 use crate::render::transition::{Direction, PoseMode, pose_for};
+use std::cell::Cell;
 use whisker::css::{LengthPercentage, TransformFn};
+use whisker::test::set_host;
+use whisker::{Handlers, ModuleContext, ModuleError, provide_context};
 
 fn android_stack() -> RouterHandle {
     let tree = CompiledTree::new(RouteTree::Stack(vec![
@@ -57,68 +62,113 @@ fn android_button_back_uses_a_small_slide_and_fade_without_scale() {
     });
 }
 
-#[test]
-fn android_button_preview_events_do_not_start_a_swipe() {
-    use crate::render::platform_navigation::install_android_predictive_back;
-    use whisker::platform_module::WhiskerValue;
-    use whisker::runtime::module::{ModuleHost, with_module_host};
+struct FakeBack {
+    handlers: Handlers<SystemBack>,
+    enabled: Cell<bool>,
+}
 
+impl SystemBackSpec for FakeBack {
+    fn new(context: ModuleContext<SystemBack>) -> Result<Self, ModuleError> {
+        Ok(Self {
+            handlers: context.handlers,
+            enabled: Cell::new(false),
+        })
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        self.enabled.set(enabled);
+    }
+
+    fn corner_radius(&self) -> Result<Option<f64>, ModuleError> {
+        Ok(None)
+    }
+}
+
+/// Runs `body` with the detail screen shown and the back of its router observed.
+fn with_observed_stack(body: impl FnOnce(RouterHandle, Rc<FakeBack>)) {
+    with_runtime(|| {
+        let backs = set_host::<SystemBack, FakeBack>();
+        let nav = android_stack();
+        provide_context(nav.clone());
+        system_back::install(nav.clone());
+        deliver();
+        body(nav, backs.alive().pop().expect("one object"));
+    });
+}
+
+/// Runs the handlers a fake called and what they changed.
+fn deliver() {
+    whisker::runtime::drain_runtime_dispatches();
+    flush();
+}
+
+#[test]
+fn a_button_does_not_start_a_swipe() {
     for with_progress in [false, true] {
-        with_runtime(|| {
-            let host = ModuleHost::new(
-                |_, _, _, _, result| {
-                    result(WhiskerValue::Null);
-                    true
-                },
-                |_, _, _| {},
+        with_observed_stack(|nav, back| {
+            let bridge = nav.active_stack_bridge().unwrap();
+            back.handlers.on_start(BackEdge::Button);
+            if with_progress {
+                back.handlers.on_progress(0.5, 0.5);
+            }
+            deliver();
+            let binding = bridge.top_pose.as_ref().unwrap();
+            assert!(matches!(
+                binding.mode.get_untracked(),
+                PoseMode::Transition(_, Direction::Push)
+            ));
+            assert_eq!(
+                binding.ctrl.get_untracked().value().get_untracked(),
+                1.0,
+                "a button preview must not scrub the swipe controller"
             );
-            with_module_host(&host, || {
-                let nav = android_stack();
-                let bridge = nav.active_stack_bridge().unwrap();
-                install_android_predictive_back(nav.clone());
-                let payload = WhiskerValue::Map(
-                    [
-                        ("swipeEdge".into(), WhiskerValue::Int(2)),
-                        ("progress".into(), WhiskerValue::Float(0.5)),
-                    ]
-                    .into_iter()
-                    .collect(),
-                );
-                let events = if with_progress {
-                    &["backStarted", "backProgressed"][..]
-                } else {
-                    &["backStarted"][..]
-                };
-                for event in events {
-                    assert!(host.dispatch_event(
-                        "whisker-router:PredictiveBack",
-                        event,
-                        payload.clone()
-                    ));
-                }
-                flush();
-                let binding = bridge.top_pose.as_ref().unwrap();
-                assert!(matches!(
-                    binding.mode.get_untracked(),
-                    PoseMode::Transition(_, Direction::Push)
-                ));
-                assert_eq!(
-                    binding.ctrl.get_untracked().value().get_untracked(),
-                    1.0,
-                    "a button preview must not scrub the swipe controller"
-                );
-                assert!(host.dispatch_event(
-                    "whisker-router:PredictiveBack",
-                    "backInvoked",
-                    WhiskerValue::Null
-                ));
-                flush();
-                assert_button_slide_fade(&bridge);
-                settle_animations();
-                assert_eq!(nav.current().get().path, NodePath(vec![0]));
-            });
+
+            back.handlers.on_commit();
+            deliver();
+            assert_button_slide_fade(&bridge);
+            settle_animations();
+            assert_eq!(nav.current().get().path, NodePath(vec![0]));
         });
     }
+}
+
+#[test]
+fn a_swipe_moves_the_screens_until_it_is_released() {
+    with_observed_stack(|nav, back| {
+        let detail = nav.current().get().path;
+        let top = nav.active_stack_bridge().unwrap().top_ctrl.unwrap();
+
+        back.handlers.on_start(BackEdge::Right);
+        back.handlers.on_progress(0.5, 0.25);
+        deliver();
+        assert_eq!(
+            top.value().get_untracked(),
+            1.0 - 0.5 * (1.0 - PB_PREVIEW_SPLIT)
+        );
+        back.handlers.on_cancel();
+        deliver();
+        settle_animations();
+        assert_eq!(top.value().get_untracked(), 1.0);
+        assert_eq!(nav.current().get().path, detail);
+
+        // One frame can bring the whole gesture.
+        back.handlers.on_start(BackEdge::Left);
+        back.handlers.on_progress(1.0, 0.25);
+        back.handlers.on_commit();
+        deliver();
+        settle_animations();
+        assert_eq!(nav.current().get().path, NodePath(vec![0]));
+    });
+}
+
+#[test]
+fn android_handles_back_itself_when_nothing_can_go_back() {
+    with_observed_stack(|nav, back| {
+        assert!(back.enabled.get());
+        nav.back().unwrap();
+        flush();
+        assert!(!back.enabled.get());
+    });
 }
 
 #[test]

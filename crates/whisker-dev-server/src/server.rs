@@ -597,7 +597,13 @@ fn encode_patch_frame(patch: &Patch) -> Result<Vec<u8>> {
     let dylib = patch.dylib_bytes.as_slice();
     let len = 8 + json.len() + dylib.len();
     anyhow::ensure!(
-        json.len() <= protocol::MAX_CONTROL && len <= protocol::MAX_PAYLOAD,
+        json.len() <= protocol::MAX_CONTROL,
+        "hot-reload patch jump table header is {} bytes, over the {} byte control limit",
+        json.len(),
+        protocol::MAX_CONTROL
+    );
+    anyhow::ensure!(
+        len <= protocol::MAX_PAYLOAD,
         "hot-reload patch is {len} bytes, over the {} byte transport limit",
         protocol::MAX_PAYLOAD
     );
@@ -759,6 +765,32 @@ mod tests {
             "ifunc_count": 0
         }"#;
         serde_json::from_str(json).expect("dummy JumpTable")
+    }
+
+    #[test]
+    fn encode_patch_frame_reports_an_oversized_jump_table_header() {
+        let mut table = make_dummy_jump_table();
+        table.lib = "x".repeat(protocol::MAX_CONTROL).into();
+        let err = encode_patch_frame(&Patch {
+            table,
+            dylib_bytes: Arc::new(Vec::new()),
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("jump table header"), "{err}");
+        assert!(err.contains(&protocol::MAX_CONTROL.to_string()), "{err}");
+    }
+
+    #[test]
+    fn encode_patch_frame_reports_an_oversized_payload() {
+        let err = encode_patch_frame(&Patch {
+            table: make_dummy_jump_table(),
+            dylib_bytes: Arc::new(vec![0; protocol::MAX_PAYLOAD]),
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("transport limit"), "{err}");
+        assert!(err.contains(&protocol::MAX_PAYLOAD.to_string()), "{err}");
     }
 
     /// Spawn the server on an ephemeral port and return its address +

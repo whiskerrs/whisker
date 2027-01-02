@@ -437,19 +437,14 @@ fn immutable_tags_resume_same_commit_but_never_move() {
 }
 
 #[test]
-fn verifies_sdk_artifacts_and_both_gradle_plugin_markers() {
+fn verifies_sdk_artifacts_and_the_gradle_plugin_marker() {
     let sdk = native::artifact_urls("sdk", "0.1.22").unwrap();
-    assert_eq!(sdk.len(), 6);
+    assert_eq!(sdk.len(), 4);
     assert!(
         sdk.iter()
             .any(|url| url.ends_with("whisker-runtime-android-0.1.22.aar"))
     );
     let plugin = native::artifact_urls("gradle", "0.5.1").unwrap();
-    assert!(
-        plugin
-            .iter()
-            .any(|url| url.contains("/rs/whisker/rs.whisker.gradle.plugin/"))
-    );
     assert!(
         plugin
             .iter()

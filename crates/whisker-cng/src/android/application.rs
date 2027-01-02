@@ -2,51 +2,14 @@
 use super::*;
 use whisker_plugin::project::*;
 
-/// Whisker's standard Android application contribution.
-///
-/// Resolves native declarations from application inputs and returns Merge, just
-/// like a library plugin. Register with ProjectEngine::with_initializer to run
-/// before feature plugins. Inputs may include resolved legacy contributions;
-/// they are never reapplied after project plugins run.
-pub struct ApplicationPlugin {
-    inputs: AndroidInputs,
-}
-
-/// The application's settings come from AndroidInputs; no second override set
-/// is accepted through Config.plugins.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplicationPluginConfig {}
-
-impl whisker_plugin::PluginConfig for ApplicationPluginConfig {
-    const NAME: &'static str = ApplicationPlugin::NAME;
-}
-
-impl ApplicationPlugin {
-    /// Stable identity used in ordering constraints and composition reports.
-    pub const NAME: &'static str = "whisker-android-application";
-
-    /// Capture resolved application settings and native toolchain inputs.
-    pub fn new(inputs: AndroidInputs) -> Self {
-        Self { inputs }
+impl AndroidInputs {
+    /// The standard project, before any plugin edits it.
+    pub fn project(&self) -> Result<Project> {
+        Ok(Project::Android(Box::new(declarations(self)?)))
     }
 }
 
-impl ProjectPlugin for ApplicationPlugin {
-    type Config = ApplicationPluginConfig;
-
-    fn contribute(&self, context: &ProjectContext, _: &Self::Config) -> Result<ProjectUpdate> {
-        if !matches!(context.project, ProjectIr::Android(_)) {
-            return Ok(ProjectUpdate::Keep);
-        }
-        Ok(ProjectUpdate::Merge {
-            project: Box::new(ProjectIr::Android(Box::new(declarations(&self.inputs)?))),
-        })
-    }
-}
-
-/// Build the declarations owned by the standard application plugin.
-pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
+pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProject> {
     crate::background::AppBackground::parse(&inputs.background)?;
     anyhow::ensure!(
         inputs.application_id.split('.').all(|part| {
@@ -58,6 +21,17 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         "Android application ID must contain valid package identifiers"
     );
 
+    anyhow::ensure!(
+        inputs.main_activity_url_schemes.iter().all(|scheme| {
+            !scheme.is_empty()
+                && scheme.bytes().enumerate().all(|(index, byte)| {
+                    byte.is_ascii_alphabetic()
+                        || index > 0
+                            && (byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.'))
+                })
+        }),
+        "registered Android URL schemes must follow URI scheme syntax"
+    );
     let mut vars = template_vars(inputs);
     // These substitutions occur inside Kotlin string literals in the Host
     // snippets; model-owned IDs/metadata are rendered separately below.
@@ -65,6 +39,7 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
         "whisker_workspace_path",
         "whisker_host_sdk_path",
         "whisker_user_package",
+        "whisker_sdk_version",
         "whisker_gradle_plugin_version",
         "rust_lib_name",
     ] {
@@ -163,7 +138,6 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
     build.source_sets.insert(
         "main".into(),
         AndroidSourceSet {
-            manifest: Some(manifest(inputs)),
             sources: vec![
                 ProjectPath::new("app/src/main/java")?,
                 ProjectPath::new("app/src/main/kotlin")?,
@@ -171,14 +145,12 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
             ..Default::default()
         },
     );
-    let mut module = AndroidModule {
-        directory: ProjectPath::new("app")?,
-        kind: AndroidModuleKind::Application(AndroidApplication {
-            android: build,
-            application_id: Some(inputs.application_id.clone()),
-            dynamic_features: vec![],
-            asset_packs: vec![],
-        }),
+    let mut app = AndroidApp {
+        application_id: inputs.application_id.clone(),
+        manifest: manifest(inputs),
+        android: build,
+        dynamic_features: vec![],
+        asset_packs: vec![],
         build: GradleBuildScript {
             plugins: [
                 "com.android.application",
@@ -194,13 +166,15 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
             source: GradleDependencySource::Maven("androidx.activity:activity:1.8.2".into()),
         }],
     };
-    for entry in &inputs.extra_gradle_plugins {
-        add_plugin(&mut module.build, entry);
-    }
-    module.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n{}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version)), render_extra_gradle_dependencies(&inputs.extra_gradle_dependencies)));
-    let mut project = AndroidProjectIr {
-        application: ":app".into(),
-        modules: BTreeMap::from([(":app".into(), module)]),
+    app.build.statements.push(render(
+        include_str!("../templates/android/host-app.gradle.kts"),
+        &vars,
+    )?);
+    app.build.statements.push(format!("dependencies {{\n    if (rootProject.findProject(\":whisker-runtime\") != null) {{\n        implementation(project(\":whisker-runtime\"))\n    }} else {{\n        implementation({})\n    }}\n}}", super::project_render::quote(&format!("rs.whisker:whisker-runtime-android:{}", inputs.whisker_sdk_version))));
+    let mut project = AndroidProject {
+        app,
+        modules: BTreeMap::new(),
+        package_modules: BTreeMap::new(),
         settings: GradleSettings {
             plugin_management: GradlePluginManagement {
                 statements: vec![render(
@@ -208,12 +182,13 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
                     &vars,
                 )?],
                 repositories: repositories(true),
-                plugins: ["rs.whisker", "rs.whisker.gradle"]
-                    .map(|id| (id.into(), inputs.whisker_gradle_plugin_version.clone()))
-                    .into(),
+                plugins: [(
+                    "rs.whisker.gradle".into(),
+                    inputs.whisker_gradle_plugin_version.clone(),
+                )]
+                .into(),
                 ..Default::default()
             },
-            plugins: vec![plugin("rs.whisker", None, true)],
             dependency_resolution: GradleDependencyResolution {
                 repositories_mode: Some(GradleRepositoriesMode::FailOnProjectRepos),
                 repositories: repositories(false),
@@ -237,7 +212,10 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
                 plugin("com.android.library", Some("8.10.1"), false),
                 plugin("org.jetbrains.kotlin.android", Some("2.0.21"), false),
             ],
-            statements: vec![include_str!("../templates/android/host-root.gradle.kts").into()],
+            statements: vec![render(
+                include_str!("../templates/android/host-root.gradle.kts"),
+                &vars,
+            )?],
             ..Default::default()
         },
         properties: GRADLE_PROPERTIES
@@ -253,6 +231,10 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
     );
     for (path, template) in [
         (activity.as_str(), MAIN_ACTIVITY_KT),
+        (
+            "app/src/main/kotlin/rs/whisker/runtime/generated/AppRustLibrary.kt",
+            APP_RUST_LIBRARY_KT,
+        ),
         ("app/src/main/res/values/colors.xml", COLORS_XML),
         ("app/src/main/res/values/styles.xml", STYLES_XML),
         ("app/src/main/res/values-v31/styles.xml", STYLES_V31_XML),
@@ -282,15 +264,6 @@ pub(super) fn declarations(inputs: &AndroidInputs) -> Result<AndroidProjectIr> {
             .files
             .insert(ProjectPath::new(path)?, ProjectFile::Generated { entry });
     }
-    for (path, entry) in &inputs.extra_files {
-        crate::render::validate_extra_file_path(path)?;
-        project.files.insert(
-            ProjectPath::new(path.to_string_lossy())?,
-            ProjectFile::Generated {
-                entry: entry.clone(),
-            },
-        );
-    }
     Ok(project)
 }
 
@@ -300,13 +273,6 @@ pub(super) fn plugin(id: &str, version: Option<&str>, apply: bool) -> GradlePlug
         version: version.map(Into::into),
         alias: None,
         apply,
-    }
-}
-pub(crate) fn add_plugin(build: &mut GradleBuildScript, entry: &str) {
-    if entry.contains('(') {
-        build.plugin_statements.push(entry.into());
-    } else if !build.plugins.iter().any(|p| p.id == entry) {
-        build.plugins.push(plugin(entry, None, true));
     }
 }
 pub(crate) fn element(name: &str, attrs: &[(&str, &str)], children: Vec<XmlElement>) -> XmlElement {
@@ -384,28 +350,15 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
             .children
             .push(XmlNode::Element(element("intent-filter", &[], children)));
     }
-    let mut app = element(
+    let app = element(
         "application",
         &[
             ("android:label", &i.app_name),
             ("android:usesCleartextTraffic", "false"),
-            (
-                "android:theme",
-                i.android_theme.as_deref().unwrap_or("@style/Theme.Whisker"),
-            ),
+            ("android:theme", "@style/Theme.Whisker"),
         ],
         vec![activity],
     );
-    for a in &i.extra_application_attributes {
-        app.attributes.insert(a.name.clone(), a.value.clone());
-    }
-    for m in &i.extra_meta_data {
-        app.children.push(XmlNode::Element(element(
-            "meta-data",
-            &[("android:name", &m.name), ("android:value", &m.value)],
-            vec![],
-        )));
-    }
     let mut root = element(
         "manifest",
         &[(
@@ -414,17 +367,6 @@ fn manifest(i: &AndroidInputs) -> XmlElement {
         )],
         vec![],
     );
-    for permission in i
-        .extra_permissions
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        root.children.push(XmlNode::Element(element(
-            "uses-permission",
-            &[("android:name", permission)],
-            vec![],
-        )));
-    }
     root.children.push(XmlNode::Element(app));
     root
 }

@@ -8,9 +8,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.iconsexample")
-                .application_id("rs.whisker.iconsexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.iconsexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });
@@ -18,7 +16,7 @@ fn main() {
         app.ios(|i| {
             i.bundle_id("rs.whisker.iconsexample")
                 .scheme("WhiskerIconsExample")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         });
     });
 }

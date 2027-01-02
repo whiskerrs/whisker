@@ -5,6 +5,7 @@ use std::ffi::c_void;
 
 use whisker_engine::{FrameSink, MeasurementProvider};
 
+use super::HostConnection;
 use super::frame::MobileFrameSink;
 use super::measurement::MobileMeasurementHost;
 use crate::abi::{MeasureCallback, MobileHostCapabilities, PresentFrameCallback};
@@ -24,6 +25,9 @@ pub fn frame_sink(
         data,
         capabilities: super::decode_host_capabilities(capabilities)
             .unwrap_or_else(|error| panic!("Host capability negotiation failed: {error}")),
+        host: HostConnection::new(),
+        present_bytes: None,
+        bytes: Vec::new(),
     }
 }
 
@@ -36,5 +40,6 @@ pub fn measurement_provider(
         callback: measure,
         data,
         prepared: std::collections::HashMap::new(),
+        host: HostConnection::new(),
     }
 }

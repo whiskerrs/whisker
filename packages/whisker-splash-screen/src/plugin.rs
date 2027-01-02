@@ -5,23 +5,20 @@
 //! [`Plugin::apply`] turns it into the native launch screen.
 //!
 //! **Android** (Android 12 `SplashScreen` API): sets the app theme to a
-//! generated splash theme, injects `installSplashScreen()` into
-//! `MainActivity`, adds the `androidx.core:core-splashscreen` backport,
-//! and emits the theme + icon drawable.
+//! generated splash theme and emits the theme + icon drawable.
 //!
-//! **iOS** (`UILaunchScreen`, iOS 14+): sets the `UILaunchScreen`
-//! Info.plist dict (background color + centered image) and emits the
-//! matching `.colorset` / `.imageset` under `Assets.xcassets`. The image
+//! **iOS** (`UILaunchScreen`, iOS 14+): replaces the launch storyboard with
+//! the `UILaunchScreen` Info.plist dict (background color + centered image)
+//! and emits the matching `.colorset` / `.imageset` under `Assets.xcassets`. The image
 //! is emitted `@3x`, so `image_width` isn't honored exactly yet (needs
 //! image resizing — a follow-up).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use whisker_plugin::{
-    FileEntry, GenerateContext, Operation, PlistValue, Plugin, PluginConfig, Target,
-};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 /// How the splash image is scaled, matching `expo-splash-screen`'s
 /// `resizeMode`. (Android 12's animated-icon slot always centers +
@@ -122,10 +119,6 @@ impl WhiskerSplashScreenConfig {
     }
 }
 
-impl PluginConfig for WhiskerSplashScreenConfig {
-    const NAME: &'static str = "whisker-splash-screen";
-}
-
 /// The plugin the Whisker engine drives, and the config-plugin marker.
 pub struct WhiskerSplashScreen;
 
@@ -135,67 +128,45 @@ const ANDROID_ICON: &str = "whisker_splash_icon";
 /// The app's normal theme, restored after the splash (`postSplashScreenTheme`).
 /// Must match the manifest template's default.
 const ANDROID_POST_THEME: &str = "@style/Theme.Whisker";
-const ANDROID_SPLASHSCREEN_DEP: &str = "implementation(\"androidx.core:core-splashscreen:1.0.1\")";
 
 impl Plugin for WhiskerSplashScreen {
+    const NAME: &'static str = "whisker-splash-screen";
     type Config = WhiskerSplashScreenConfig;
-    fn apply(
-        &self,
-        ctx: &mut GenerateContext,
-        cfg: &WhiskerSplashScreenConfig,
-    ) -> anyhow::Result<()> {
-        // Read before mutating the per-target IR, so the borrows stay simple.
-        let image_bytes =
-            match &cfg.image {
-                Some(rel) => {
-                    let root = ctx.app_crate_dir.as_ref().ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "whisker-splash-screen: app_crate_dir is required to read the \
-                         splash image `{}`",
-                            rel.display()
-                        )
-                    })?;
-                    let path = root.join(rel);
-                    Some(std::fs::read(&path).map_err(|e| {
-                        anyhow::anyhow!("read splash image {}: {e}", path.display())
-                    })?)
-                }
-                None => None,
-            };
 
-        if ctx.android.is_some() {
-            apply_android(ctx, cfg, image_bytes.as_deref());
+    fn apply(&self, project: &mut Project, app_dir: &Path, cfg: &Self::Config) -> Result<()> {
+        match project {
+            Project::Android(android) => apply_android(android, cfg, read_image(app_dir, cfg)?),
+            Project::Ios(ios) => apply_ios(ios, cfg, read_image(app_dir, cfg)?),
+            _ => Ok(()),
         }
-        if ctx.ios.is_some() {
-            apply_ios(ctx, cfg, image_bytes.as_deref());
-        }
-        Ok(())
     }
 }
 
-/// Generate the Android 12 SplashScreen: point the app theme at a
-/// generated splash theme, inject `installSplashScreen()`, add the
-/// androidx backport, and emit the theme + icon drawable.
-fn apply_android(ctx: &mut GenerateContext, cfg: &WhiskerSplashScreenConfig, image: Option<&[u8]>) {
-    let android = ctx.android.as_mut().expect("android checked by caller");
+fn read_image(app_dir: &Path, cfg: &WhiskerSplashScreenConfig) -> Result<Option<Vec<u8>>> {
+    let Some(relative) = &cfg.image else {
+        return Ok(None);
+    };
+    let path = app_dir.join(relative);
+    std::fs::read(&path)
+        .map(Some)
+        .with_context(|| format!("read splash image {}", path.display()))
+}
 
-    android.manifest.application_theme = Some(ANDROID_THEME.to_string());
+fn add(files: &mut ProjectFiles, path: &str, entry: FileEntry) -> Result<()> {
+    files.insert(ProjectPath::new(path)?, ProjectFile::Generated { entry });
+    Ok(())
+}
 
-    // `installSplashScreen()` must run before `super.onCreate`.
-    android
-        .manifest
-        .main_activity_imports
-        .push("androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen".to_string());
-    android
-        .manifest
-        .main_activity_pre_super
-        .push("installSplashScreen()".to_string());
-
-    // The backport also enables the splash on API < 31.
-    android
-        .gradle
-        .dependencies
-        .push(ANDROID_SPLASHSCREEN_DEP.to_string());
+/// Point the app theme at a generated splash theme, and emit it and the icon drawable.
+fn apply_android(
+    android: &mut AndroidProject,
+    cfg: &WhiskerSplashScreenConfig,
+    image: Option<Vec<u8>>,
+) -> Result<()> {
+    let application = android.app.manifest.element("application", &[]);
+    application
+        .attributes
+        .insert("android:theme".into(), ANDROID_THEME.into());
 
     let icon_item = if image.is_some() {
         format!(
@@ -215,46 +186,20 @@ fn apply_android(ctx: &mut GenerateContext, cfg: &WhiskerSplashScreenConfig, ima
          </resources>\n",
         bg = cfg.bg(),
     );
-    android.extra_files.insert(
-        PathBuf::from("app/src/main/res/values/whisker_splash.xml"),
+    add(
+        &mut android.files,
+        "app/src/main/res/values/whisker_splash.xml",
         FileEntry::text(styles),
-    );
-
+    )?;
     // `-nodpi` so the system scales the one bitmap into the icon slot.
     if let Some(bytes) = image {
-        android.extra_files.insert(
-            PathBuf::from(format!(
-                "app/src/main/res/drawable-nodpi/{ANDROID_ICON}.png"
-            )),
-            FileEntry::binary(bytes),
-        );
+        add(
+            &mut android.files,
+            &format!("app/src/main/res/drawable-nodpi/{ANDROID_ICON}.png"),
+            FileEntry::binary(&bytes),
+        )?;
     }
-
-    let n = WhiskerSplashScreenConfig::NAME;
-    ctx.journal.record(
-        n,
-        Target::Android,
-        "manifest.application_theme",
-        Operation::Override,
-    );
-    ctx.journal.record(
-        n,
-        Target::Android,
-        "manifest.main_activity_pre_super",
-        Operation::ArrayPush { count: 1 },
-    );
-    ctx.journal.record(
-        n,
-        Target::Android,
-        "gradle.dependencies",
-        Operation::ArrayPush { count: 1 },
-    );
-    ctx.journal.record(
-        n,
-        Target::Android,
-        "extra_files",
-        Operation::ArrayPush { count: 1 },
-    );
+    Ok(())
 }
 
 const IOS_IMAGE_NAME: &str = "WhiskerSplashLogo";
@@ -267,58 +212,50 @@ const IOS_COLOR_NAME: &str = "WhiskerSplashBackground";
 /// `UILaunchScreen` shows the image at its natural point size; the
 /// image is emitted at `@3x`, so `image_width` is not yet honored
 /// exactly (that needs image resizing — a follow-up). iOS 14+.
-fn apply_ios(ctx: &mut GenerateContext, cfg: &WhiskerSplashScreenConfig, image: Option<&[u8]>) {
-    let ios = ctx.ios.as_mut().expect("ios checked by caller");
-
+fn apply_ios(
+    ios: &mut AppleProject,
+    cfg: &WhiskerSplashScreenConfig,
+    image: Option<Vec<u8>>,
+) -> Result<()> {
+    let catalog = "Resources/Assets.xcassets";
     let (r, g, b) = parse_hex_rgb(cfg.bg());
-    ios.extra_files.insert(
-        PathBuf::from(format!(
-            "Assets.xcassets/{IOS_COLOR_NAME}.colorset/Contents.json"
-        )),
+    add(
+        &mut ios.files,
+        &format!("{catalog}/{IOS_COLOR_NAME}.colorset/Contents.json"),
         FileEntry::text(colorset_json(r, g, b)),
-    );
-
-    let mut launch = BTreeMap::new();
-    launch.insert(
-        "UIColorName".to_string(),
-        PlistValue::String(IOS_COLOR_NAME.to_string()),
-    );
-    launch.insert(
-        "UIImageRespectsSafeAreaInsets".to_string(),
-        PlistValue::Boolean(false),
-    );
-
+    )?;
+    let mut launch = BTreeMap::from([
+        (
+            "UIColorName".into(),
+            PropertyListValue::String(IOS_COLOR_NAME.into()),
+        ),
+        (
+            "UIImageRespectsSafeAreaInsets".into(),
+            PropertyListValue::Boolean(false),
+        ),
+    ]);
     if let Some(bytes) = image {
-        ios.extra_files.insert(
-            PathBuf::from(format!(
-                "Assets.xcassets/{IOS_IMAGE_NAME}.imageset/Contents.json"
-            )),
+        let folder = format!("{catalog}/{IOS_IMAGE_NAME}.imageset");
+        add(
+            &mut ios.files,
+            &format!("{folder}/Contents.json"),
             FileEntry::text(imageset_json()),
-        );
-        ios.extra_files.insert(
-            PathBuf::from(format!(
-                "Assets.xcassets/{IOS_IMAGE_NAME}.imageset/logo.png"
-            )),
-            FileEntry::binary(bytes),
-        );
+        )?;
+        add(
+            &mut ios.files,
+            &format!("{folder}/logo.png"),
+            FileEntry::binary(&bytes),
+        )?;
         launch.insert(
-            "UIImageName".to_string(),
-            PlistValue::String(IOS_IMAGE_NAME.to_string()),
+            "UIImageName".into(),
+            PropertyListValue::String(IOS_IMAGE_NAME.into()),
         );
     }
-
-    ios.info_plist
-        .insert("UILaunchScreen".to_string(), PlistValue::Dict(launch));
-
-    let n = WhiskerSplashScreenConfig::NAME;
-    ctx.journal
-        .record(n, Target::Ios, "info_plist.UILaunchScreen", Operation::Set);
-    ctx.journal.record(
-        n,
-        Target::Ios,
-        "extra_files",
-        Operation::ArrayPush { count: 1 },
-    );
+    let info_plist = &mut ios.app.info_plist;
+    info_plist.insert("UILaunchScreen".into(), PropertyListValue::Dict(launch));
+    // iOS prefers a storyboard when both are set.
+    info_plist.remove("UILaunchStoryboardName");
+    Ok(())
 }
 
 /// `#RRGGBB` (or `RRGGBB`) → sRGB components in `0.0..=1.0`. Falls back
@@ -359,12 +296,21 @@ fn colorset_json(r: f32, g: f32, b: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whisker_plugin::{AndroidProjectIr, IosProjectIr};
 
-    fn ctx_with_android() -> GenerateContext {
-        GenerateContext {
-            android: Some(AndroidProjectIr::default()),
-            ..Default::default()
+    fn fixture(source: &str) -> Project {
+        serde_json::from_str(source).unwrap()
+    }
+
+    fn android() -> Project {
+        fixture(include_str!(
+            "../../../crates/whisker-plugin/src/project/fixtures/android.json"
+        ))
+    }
+
+    fn text<'a>(files: &'a ProjectFiles, path: &str) -> &'a str {
+        match &files[&ProjectPath::new(path).unwrap()] {
+            ProjectFile::Generated { entry } => &entry.contents,
+            other => panic!("{other:?}"),
         }
     }
 
@@ -380,89 +326,70 @@ mod tests {
     }
 
     #[test]
-    fn android_wires_theme_activity_gradle_and_styles() {
-        let mut ctx = ctx_with_android();
-        let cfg = {
-            let mut c = WhiskerSplashScreenConfig::default();
-            c.background_color("#123456");
-            c
-        };
-        WhiskerSplashScreen.apply(&mut ctx, &cfg).unwrap();
-        let a = ctx.android.unwrap();
-
-        assert_eq!(a.manifest.application_theme.as_deref(), Some(ANDROID_THEME));
-        assert!(
-            a.manifest
-                .main_activity_pre_super
-                .iter()
-                .any(|s| s == "installSplashScreen()")
-        );
-        assert!(
-            a.manifest
-                .main_activity_imports
-                .iter()
-                .any(|s| s.contains("installSplashScreen"))
-        );
-        assert!(
-            a.gradle
-                .dependencies
-                .iter()
-                .any(|d| d.contains("core-splashscreen"))
-        );
-
-        let styles = a
-            .extra_files
-            .get(&PathBuf::from("app/src/main/res/values/whisker_splash.xml"))
-            .expect("styles emitted");
-        assert!(styles.contents.contains("#123456"));
-        assert!(styles.contents.contains("parent=\"Theme.SplashScreen\""));
-        assert!(styles.contents.contains("postSplashScreenTheme"));
-        assert!(!styles.contents.contains("windowSplashScreenAnimatedIcon"));
-        assert!(
-            !a.extra_files
-                .keys()
-                .any(|p| p.to_string_lossy().contains("drawable"))
-        );
-    }
-
-    #[test]
-    fn missing_app_crate_dir_with_image_errors() {
-        // An image path but no `app_crate_dir` → clear error, not a guess.
-        let mut ctx = ctx_with_android();
+    fn android_uses_a_generated_theme() {
+        let mut project = android();
         let mut cfg = WhiskerSplashScreenConfig::default();
-        cfg.image("assets/splash.png");
-        let err = WhiskerSplashScreen.apply(&mut ctx, &cfg).unwrap_err();
-        assert!(err.to_string().contains("app_crate_dir"));
+        cfg.background_color("#123456");
+        WhiskerSplashScreen
+            .apply(&mut project, Path::new("."), &cfg)
+            .unwrap();
+        let Project::Android(mut android) = project else {
+            unreachable!()
+        };
+        let application = android.app.manifest.element("application", &[]);
+        assert_eq!(application.attributes["android:theme"], ANDROID_THEME);
+        let styles = text(&android.files, "app/src/main/res/values/whisker_splash.xml");
+        assert!(styles.contains("#123456"));
+        assert!(styles.contains("parent=\"Theme.SplashScreen\""));
+        assert!(styles.contains("postSplashScreenTheme"));
+        assert!(!styles.contains("windowSplashScreenAnimatedIcon"));
     }
 
     #[test]
-    fn ios_sets_launch_screen_dict_and_colorset() {
-        let mut ctx = GenerateContext {
-            ios: Some(IosProjectIr::default()),
-            ..Default::default()
+    fn a_missing_image_is_an_error_with_its_path() {
+        let mut cfg = WhiskerSplashScreenConfig::default();
+        cfg.image("assets/missing.png");
+        let error = WhiskerSplashScreen
+            .apply(&mut android(), Path::new("/no-app"), &cfg)
+            .unwrap_err();
+        assert!(error.to_string().contains("/no-app/assets/missing.png"));
+    }
+
+    #[test]
+    fn ios_replaces_the_launch_storyboard() {
+        let mut project = fixture(include_str!(
+            "../../../crates/whisker-plugin/src/project/fixtures/ios.json"
+        ));
+        let Project::Ios(ios) = &mut project else {
+            unreachable!()
         };
+        ios.app.info_plist.insert(
+            "UILaunchStoryboardName".into(),
+            PropertyListValue::String("LaunchScreen".into()),
+        );
         let mut cfg = WhiskerSplashScreenConfig::default();
         cfg.background_color("#ff0000");
-        WhiskerSplashScreen.apply(&mut ctx, &cfg).unwrap();
-        let ios = ctx.ios.unwrap();
-
-        match ios.info_plist.get("UILaunchScreen") {
-            Some(PlistValue::Dict(d)) => {
-                assert!(
-                    matches!(d.get("UIColorName"), Some(PlistValue::String(s)) if s == IOS_COLOR_NAME)
-                );
-                assert!(!d.contains_key("UIImageName"));
-            }
-            other => panic!("expected UILaunchScreen dict, got {other:?}"),
-        }
-        let cs = ios
-            .extra_files
-            .get(&PathBuf::from(format!(
-                "Assets.xcassets/{IOS_COLOR_NAME}.colorset/Contents.json"
-            )))
-            .expect("colorset emitted");
-        assert!(cs.contents.contains("\"red\" : \"1.000\""));
-        assert!(cs.contents.contains("\"green\" : \"0.000\""));
+        WhiskerSplashScreen
+            .apply(&mut project, Path::new("."), &cfg)
+            .unwrap();
+        let Project::Ios(ios) = project else {
+            unreachable!()
+        };
+        let PropertyListValue::Dict(launch) = &ios.app.info_plist["UILaunchScreen"] else {
+            panic!()
+        };
+        assert_eq!(
+            launch["UIColorName"],
+            PropertyListValue::String(IOS_COLOR_NAME.into())
+        );
+        assert!(!launch.contains_key("UIImageName"));
+        assert!(!ios.app.info_plist.contains_key("UILaunchStoryboardName"));
+        let color = text(
+            &ios.files,
+            &format!("Resources/Assets.xcassets/{IOS_COLOR_NAME}.colorset/Contents.json"),
+        );
+        assert!(color.contains("\"red\" : \"1.000\""));
+        assert!(color.contains("\"green\" : \"0.000\""));
     }
 
     #[test]

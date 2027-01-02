@@ -17,39 +17,6 @@ private final class ClipAnimationProbe: NSObject, CAAction {
     }
 }
 
-private final class EventLifecycleTestModule: Module {
-    var starts = 0
-    var stops = 0
-
-    override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("Clock")
-            Events("tick")
-            OnStartObserving("tick") { [weak self] in self?.starts += 1 }
-            OnStopObserving("tick") { [weak self] in self?.stops += 1 }
-        }
-    }
-}
-
-private enum ExpectedElementFailure: Error {
-    case property
-}
-
-private final class FailingElementModule: Module {
-    override func definition() -> ModuleDefinition {
-        ModuleDefinition {
-            Name("FailingElement")
-            View(WhiskerElementFactory(name: "whisker.test/Failing") {
-                UIView(frame: .zero)
-            }) {
-                Prop("checked") { (_: UIView, _: WhiskerValue) throws in
-                    throw ExpectedElementFailure.property
-                }
-            }
-        }
-    }
-}
-
 #if canImport(UIKit)
 private final class ZOrderCountingView: UIView {
     var reorderCount = 0
@@ -75,7 +42,7 @@ private final class WindowAttachmentProbe: UIView {
 final class HostConformanceTests: XCTestCase {
     override class func setUp() {
         super.setUp()
-        WhiskerModuleKernel.install(BuiltInElementModule())
+        builtInElements
     }
 
     func testBootstrapRejectsUnknownEnumDiscriminants() {
@@ -157,9 +124,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.target_revision = revision
                 frame.operations = buffer.baseAddress
                 frame.operation_count = buffer.count
-                var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
-                XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+                scene.present(frame)
             }
         }
         present([
@@ -208,9 +173,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.target_revision = revision
                 frame.operations = buffer.baseAddress
                 frame.operation_count = buffer.count
-                var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
-                XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+                scene.present(frame)
             }
         }
         present([
@@ -251,6 +214,66 @@ final class HostConformanceTests: XCTestCase {
 
 #endif
 #if canImport(UIKit)
+    func testInsertOrdersChildrenAboveAPaintSublayer() throws {
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let scene = HostScene(root: root, resources: HostResourceStore(),
+            logicalBounds: { root.bounds }, emitElementEvent: { _, _, _ in },
+            updateScrollOffset: { _, _ in }, removeScrollOffset: { _ in })
+        XCTAssertTrue(WhiskerElementRegistry.bind([WhiskerElementRegistration(
+            elementType: 1, name: WhiskerBuiltInElements.viewName,
+            childPolicy: .elements, measurement: .none)]))
+        func present(_ operations: [WhiskerMobileOperation], revision: UInt64) {
+            operations.withUnsafeBufferPointer { buffer in
+                var frame = WhiskerMobileFrame()
+                frame.abi_major = UInt16(WHISKER_MOBILE_ABI_MAJOR)
+                frame.protocol_major = 1
+                frame.mode = UInt8(revision == 1 ? WHISKER_FRAME_SNAPSHOT : WHISKER_FRAME_DELTA)
+                frame.scene_epoch = 1
+                frame.base_revision = revision - 1
+                frame.target_revision = revision
+                frame.operations = buffer.baseAddress
+                frame.operation_count = buffer.count
+                scene.present(frame)
+            }
+        }
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 1, member: 1),
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 2, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 2),
+        ], revision: 1)
+        let parent = try XCTUnwrap(root.subviews.first as? WhiskerNodeView)
+        let host = parent.sceneChildrenHost()
+        XCTAssertTrue(host === parent)
+        let first = try XCTUnwrap(host.subviews.first)
+        // A background paints into a sublayer below the children, so UIKit's
+        // layer-based subview indices are offset by one from the node indices.
+        host.layer.insertSublayer(CALayer(), at: 0)
+
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 3, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 3, index: 1),
+        ], revision: 2)
+        let appended = try XCTUnwrap(host.subviews.last)
+        XCTAssertTrue(host.subviews.first === first)
+        XCTAssertFalse(appended === first)
+
+        present([
+            operation(tag: UInt32(WHISKER_OP_CREATE), node: 4, member: 1),
+            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 4, index: 1),
+        ], revision: 3)
+        XCTAssertEqual(host.subviews.count, 3)
+        XCTAssertTrue(host.subviews[0] === first)
+        XCTAssertTrue(host.subviews[2] === appended)
+
+        present([operation(tag: UInt32(WHISKER_OP_MOVE), parent: 1, child: 2, index: 2)], revision: 4)
+        XCTAssertTrue(host.subviews.last === first)
+        present([operation(tag: UInt32(WHISKER_OP_MOVE), parent: 1, child: 2, index: 0)], revision: 5)
+        XCTAssertTrue(host.subviews.first === first)
+        XCTAssertTrue(host.subviews.last === appended)
+    }
+
+#endif
+#if canImport(UIKit)
     func testPaintOnlyFrameDoesNotReprojectRootZOrder() {
         let root = ZOrderCountingView()
         let scene = HostScene(
@@ -285,9 +308,7 @@ final class HostConformanceTests: XCTestCase {
                 frame.target_revision = targetRevision
                 frame.operations = UnsafePointer(buffer.baseAddress!)
                 frame.operation_count = buffer.count
-                var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
-                XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+                scene.present(frame)
             }
         }
 
@@ -315,26 +336,6 @@ final class HostConformanceTests: XCTestCase {
     }
 
 #endif
-    func testThrowingModulePropertyDisablesOnlyTheMountedElement() throws {
-        WhiskerModuleKernel.install(FailingElementModule())
-        let registration = WhiskerElementRegistration(
-            elementType: 20,
-            name: "whisker.test/Failing",
-            childPolicy: .none,
-            measurement: .none,
-            properties: [
-                WhiskerPropertyBinding(id: 1, name: "checked", value: .bool)
-            ]
-        )
-        XCTAssertTrue(WhiskerElementRegistry.bind([registration]))
-        let mounted = try XCTUnwrap(WhiskerElementRegistry.mount(20) { _, _ in })
-
-        mounted.setProperty(1, value: .bool(true))
-        mounted.setProperty(1, value: .bool(false))
-
-        XCTAssertFalse(mounted.view.isHidden)
-    }
-
     func testElementEventsWaitUntilAfterFramePresentationReturns() {
         var scheduled: (() -> Void)?
         let gate = HostEventGate { scheduled = $0 }
@@ -348,167 +349,6 @@ final class HostConformanceTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         scheduled?()
         XCTAssertEqual(events, ["first", "second"])
-    }
-
-    func testInvalidStructureAndLayoutAreRejectedBeforeUIKitMutation() throws {
-        let root = UIView()
-        let scene = HostScene(
-            root: root,
-            resources: HostResourceStore(),
-            logicalBounds: { CGRect(x: 0, y: 0, width: 100, height: 100) },
-            emitElementEvent: { _, _, _ in },
-            updateScrollOffset: { _, _ in },
-            removeScrollOffset: { _ in }
-        )
-        let registration = WhiskerElementRegistration(
-            elementType: 1,
-            name: WhiskerBuiltInElements.viewName,
-            childPolicy: .elements,
-            measurement: .none
-        )
-        XCTAssertTrue(WhiskerElementRegistry.bind([registration]))
-
-        func present(
-            _ operations: inout [WhiskerMobileOperation],
-            mode: UInt8,
-            baseRevision: UInt64,
-            targetRevision: UInt64
-        ) -> UInt8 {
-            operations.withUnsafeMutableBufferPointer { buffer in
-                var frame = WhiskerMobileFrame()
-                frame.abi_major = UInt16(WHISKER_MOBILE_ABI_MAJOR)
-                frame.protocol_major = 1
-                frame.mode = mode
-                frame.scene_epoch = 1
-                frame.base_revision = baseRevision
-                frame.target_revision = targetRevision
-                frame.operations = UnsafePointer(buffer.baseAddress!)
-                frame.operation_count = buffer.count
-                var response = WhiskerMobileApplyResponse()
-                XCTAssertTrue(scene.applyFrame(frame, response: &response))
-                return response.status
-            }
-        }
-
-        var snapshot = [
-            operation(tag: UInt32(WHISKER_OP_CREATE), node: 1, member: 1),
-            operation(tag: UInt32(WHISKER_OP_CREATE), node: 2, member: 1),
-            operation(tag: UInt32(WHISKER_OP_CREATE), node: 3, member: 1),
-            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 2),
-            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 2, child: 3),
-        ]
-        XCTAssertEqual(
-            present(
-                &snapshot,
-                mode: UInt8(WHISKER_FRAME_SNAPSHOT),
-                baseRevision: 0,
-                targetRevision: 1
-            ),
-            UInt8(WHISKER_APPLY_ACCEPTED)
-        )
-        let rootNode = try XCTUnwrap(root.subviews.first as? WhiskerNodeView)
-        let childNode = try XCTUnwrap(rootNode.sceneChildrenHost().subviews.first)
-
-        var cycle = [operation(tag: UInt32(WHISKER_OP_INSERT), parent: 3, child: 1)]
-        XCTAssertEqual(
-            present(
-                &cycle,
-                mode: UInt8(WHISKER_FRAME_DELTA),
-                baseRevision: 1,
-                targetRevision: 2
-            ),
-            UInt8(WHISKER_APPLY_REJECTED)
-        )
-        XCTAssertTrue(childNode.superview === rootNode.sceneChildrenHost())
-
-        var deletedDescendantUse = [
-            operation(tag: UInt32(WHISKER_OP_DELETE), node: 2),
-            operation(tag: UInt32(WHISKER_OP_BACKGROUND_LAYERS), node: 3),
-        ]
-        XCTAssertEqual(
-            present(
-                &deletedDescendantUse,
-                mode: UInt8(WHISKER_FRAME_DELTA),
-                baseRevision: 1,
-                targetRevision: 2
-            ),
-            UInt8(WHISKER_APPLY_REJECTED)
-        )
-        XCTAssertTrue(childNode.superview === rootNode.sceneChildrenHost())
-
-        var invalidInsertIndex = [
-            operation(tag: UInt32(WHISKER_OP_CREATE), node: 4, member: 1),
-            operation(tag: UInt32(WHISKER_OP_INSERT), parent: 1, child: 4, index: 2),
-        ]
-        XCTAssertEqual(
-            present(
-                &invalidInsertIndex,
-                mode: UInt8(WHISKER_FRAME_DELTA),
-                baseRevision: 1,
-                targetRevision: 2
-            ),
-            UInt8(WHISKER_APPLY_REJECTED)
-        )
-        XCTAssertTrue(childNode.superview === rootNode.sceneChildrenHost())
-
-        var invalidMoveIndex = [
-            operation(tag: UInt32(WHISKER_OP_MOVE), parent: 1, child: 2, index: 1)
-        ]
-        XCTAssertEqual(
-            present(
-                &invalidMoveIndex,
-                mode: UInt8(WHISKER_FRAME_DELTA),
-                baseRevision: 1,
-                targetRevision: 2
-            ),
-            UInt8(WHISKER_APPLY_REJECTED)
-        )
-        XCTAssertTrue(childNode.superview === rootNode.sceneChildrenHost())
-
-        var invalidLayout = WhiskerMobileLayoutGeometry()
-        invalidLayout.border.width = .nan
-        withUnsafePointer(to: &invalidLayout) { payload in
-            var operations = [operation(
-                tag: UInt32(WHISKER_OP_LAYOUT),
-                node: 1,
-                payload: UnsafeRawPointer(payload),
-                count: 1
-            )]
-            XCTAssertEqual(
-                present(
-                    &operations,
-                    mode: UInt8(WHISKER_FRAME_DELTA),
-                    baseRevision: 1,
-                    targetRevision: 2
-                ),
-                UInt8(WHISKER_APPLY_REJECTED)
-            )
-        }
-    }
-
-    func testEmptySnapshotAcceptsNullOperationPointer() {
-        let root = UIView()
-        let scene = HostScene(
-            root: root,
-            resources: HostResourceStore(),
-            logicalBounds: { .zero },
-            emitElementEvent: { _, _, _ in },
-            updateScrollOffset: { _, _ in },
-            removeScrollOffset: { _ in }
-        )
-        var frame = WhiskerMobileFrame()
-        frame.abi_major = UInt16(WHISKER_MOBILE_ABI_MAJOR)
-        frame.protocol_major = 1
-        frame.mode = UInt8(WHISKER_FRAME_SNAPSHOT)
-        frame.scene_epoch = 1
-        frame.target_revision = 1
-        frame.operations = nil
-        frame.operation_count = 0
-        var response = WhiskerMobileApplyResponse()
-
-        XCTAssertTrue(scene.applyFrame(frame, response: &response))
-        XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
-        XCTAssertEqual(response.revision, 1)
     }
 
     func testRuntimeOwnedPointerCaptureOperationsAreAcceptedByUIKit() {
@@ -538,9 +378,7 @@ final class HostConformanceTests: XCTestCase {
             frame.target_revision = 1
             frame.operations = UnsafePointer(buffer.baseAddress!)
             frame.operation_count = buffer.count
-            var response = WhiskerMobileApplyResponse()
-            XCTAssertTrue(view.applyFrame(frame, response: &response))
-            XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+            view.present(frame)
         }
     }
 
@@ -581,9 +419,7 @@ final class HostConformanceTests: XCTestCase {
             frame.target_revision = 1
             frame.operations = UnsafePointer(buffer.baseAddress!)
             frame.operation_count = buffer.count
-            var response = WhiskerMobileApplyResponse()
-            XCTAssertTrue(scene.applyFrame(frame, response: &response))
-            XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+            scene.present(frame)
         }
 
         XCTAssertEqual(captured, [7])
@@ -599,100 +435,20 @@ final class HostConformanceTests: XCTestCase {
         XCTAssertEqual(paragraph.lineBreakMode, .byWordWrapping)
     }
 
-    func testModuleEventsReachOnlyObservingSurfacesAndLifecycleIsAggregated() {
-        let module = EventLifecycleTestModule()
-        module.qualifiedName = "event-test:Clock"
-        WhiskerModuleEventCenter.register(module)
-        let moduleName = try! XCTUnwrap(module.qualifiedName)
-        let firstOwner = NSObject()
-        let secondOwner = NSObject()
-        var received: [String] = []
-        WhiskerModuleEventCenter.installEventSink(owner: firstOwner) { _, _, _ in
-            received.append("first")
-        }
-        WhiskerModuleEventCenter.installEventSink(owner: secondOwner) { _, _, _ in
-            received.append("second")
-        }
-        defer {
-            WhiskerModuleEventCenter.installEventSink(owner: firstOwner, nil)
-            WhiskerModuleEventCenter.installEventSink(owner: secondOwner, nil)
-        }
-
-        WhiskerModuleEventCenter.setObserving(
-            owner: firstOwner,
-            module: moduleName,
-            event: "tick",
-            observing: true
-        )
-        XCTAssertEqual(module.starts, 1)
-        WhiskerModuleEventCenter.dispatchSend(
-            module: moduleName,
-            event: "tick",
-            payload: .int(1)
-        )
-        XCTAssertEqual(received, ["first"])
-
-        received.removeAll()
-        WhiskerModuleEventCenter.setObserving(
-            owner: secondOwner,
-            module: moduleName,
-            event: "tick",
-            observing: true
-        )
-        XCTAssertEqual(module.starts, 1)
-        WhiskerModuleEventCenter.dispatchSend(
-            module: moduleName,
-            event: "tick",
-            payload: .int(2)
-        )
-        XCTAssertEqual(Set(received), Set(["first", "second"]))
-
-        WhiskerModuleEventCenter.installEventSink(owner: firstOwner, nil)
-        XCTAssertEqual(module.stops, 0)
-        received.removeAll()
-        WhiskerModuleEventCenter.dispatchSend(
-            module: moduleName,
-            event: "tick",
-            payload: .int(3)
-        )
-        XCTAssertEqual(received, ["second"])
-        WhiskerModuleEventCenter.installEventSink(owner: secondOwner, nil)
-        XCTAssertEqual(module.stops, 1)
-    }
-
-    func testPendingModuleEventsCoalesceWakeupsAndRejectEarlierMountEpoch() {
-        let pending = PendingModuleEvents()
-        XCTAssertTrue(pending.offer(PendingModuleEvent(
-            epoch: 1, module: "demo", event: "tick", payload: .int(1)
-        )))
-        XCTAssertFalse(pending.offer(PendingModuleEvent(
-            epoch: 1, module: "demo", event: "tick", payload: .int(2)
-        )))
-        XCTAssertEqual(pending.drain(epoch: 1).map(\.payload), [.int(1), .int(2)])
-
-        XCTAssertTrue(pending.offer(PendingModuleEvent(
-            epoch: 1, module: "demo", event: "tick", payload: .int(3)
-        )))
-        XCTAssertTrue(pending.drain(epoch: 2).isEmpty)
-    }
-
 #if canImport(UIKit)
     func testCommonAccessibilityMapsToUIKitNodeSemantics() {
         let node = WhiskerNodeView(element: "whisker.ui/View")
-        node.setAccessibility(.map([
-            "label": .string("Playback"),
-            "hint": .string("Starts the episode"),
-            "role": .string("button"),
-            "identifier": .string("playback-button"),
-            "hidden": .bool(false),
-            "modal": .bool(true),
-            "state": .map([
-                "disabled": .bool(true),
-                "selected": .bool(true),
-                "checked": .string("mixed"),
-                "expanded": .bool(false),
-            ]),
-        ]))
+        node.setAccessibility(HostAccessibility(
+            label: "Playback",
+            hint: "Starts the episode",
+            role: "button",
+            identifier: "playback-button",
+            modal: true,
+            disabled: true,
+            selected: true,
+            checked: "mixed",
+            expanded: false
+        ))
 
         XCTAssertTrue(node.isAccessibilityElement)
         XCTAssertEqual(node.accessibilityLabel, "Playback")
@@ -704,12 +460,7 @@ final class HostConformanceTests: XCTestCase {
         XCTAssertTrue(node.accessibilityTraits.contains(.selected))
         XCTAssertEqual(node.accessibilityValue, "Mixed")
 
-        node.setAccessibility(.map([
-            "role": .string("group"),
-            "hidden": .bool(false),
-            "modal": .bool(false),
-            "state": .map([:]),
-        ]))
+        node.setAccessibility(HostAccessibility(role: "group"))
         XCTAssertFalse(node.isAccessibilityElement)
         XCTAssertTrue(node.shouldGroupAccessibilityChildren)
     }
@@ -1205,7 +956,7 @@ final class HostConformanceTests: XCTestCase {
         )
     }
 
-    func testBackgroundLayerArrayRejectsAnUnregisteredResourceTransactionally() throws {
+    func testABackgroundLayerWithoutItsImageIsLeftOut() throws {
         var pixel: [UInt8] = [0, 0, 255, 255]
         let context = try XCTUnwrap(CGContext(
             data: &pixel,
@@ -1275,14 +1026,11 @@ final class HostConformanceTests: XCTestCase {
                         frame.target_revision = 1
                         frame.operations = UnsafePointer(operationBuffer.baseAddress!)
                         frame.operation_count = operationBuffer.count
-                        var response = WhiskerMobileApplyResponse()
-                        XCTAssertTrue(view.applyFrame(frame, response: &response))
-                        XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_REJECTED))
+                        view.present(frame)
                         XCTAssertTrue(
                             view.registerRasterResource(id: resourceID, image: raster)
                         )
-                        XCTAssertTrue(view.applyFrame(frame, response: &response))
-                        XCTAssertEqual(response.status, UInt8(WHISKER_APPLY_ACCEPTED))
+                        view.present(frame)
                     }
                 }
             }
@@ -1489,7 +1237,7 @@ final class HostConformanceTests: XCTestCase {
                 )
                 return withUnsafePointer(to: &command) { pointer in
                     whiskerIOSResourceCommand(
-                        Unmanaged.passUnretained(view).toOpaque(),
+                        hostData(view),
                         pointer
                     )
                 }
@@ -2034,7 +1782,7 @@ private final class Driver {
         let accepted = withUnsafePointer(to: &request) { requestPointer in
             withUnsafeMutablePointer(to: &response) { responsePointer in
                 whiskerIOSMeasure(
-                    Unmanaged.passUnretained(view).toOpaque(),
+                    hostData(view),
                     requestPointer,
                     1,
                     responsePointer
@@ -2187,7 +1935,7 @@ private final class Driver {
         raw.resource = UInt64(try number(command, "id"))
         raw.generation = UInt64(try number(command, "generation"))
         let accepted = withUnsafePointer(to: &raw) { pointer in
-            whiskerIOSResourceCommand(Unmanaged.passUnretained(view).toOpaque(), pointer)
+            whiskerIOSResourceCommand(hostData(view), pointer)
         }
         guard accepted else {
             throw Failure("release raster resource")
@@ -2266,11 +2014,7 @@ private final class Driver {
                         frame.operations = UnsafePointer(baseAddress)
                     }
                     frame.operation_count = buffer.count
-                    var response = WhiskerMobileApplyResponse()
-                    guard view.applyFrame(frame, response: &response),
-                          response.status == UInt8(WHISKER_APPLY_ACCEPTED) else {
-                        throw Failure("UIKit Host rejected fixture frame")
-                    }
+                    view.present(frame)
                 }
             }
         }
@@ -2803,11 +2547,7 @@ private final class Driver {
                                 frame.target_revision = revision
                                 frame.operations = UnsafePointer(buffer.baseAddress!)
                                 frame.operation_count = buffer.count
-                                var response = WhiskerMobileApplyResponse()
-                                guard view.applyFrame(frame, response: &response),
-                                      response.status == UInt8(WHISKER_APPLY_ACCEPTED) else {
-                                    throw Failure("UIKit Host rejected scene fixture frame")
-                                }
+                                view.present(frame)
                             }
                             }
                             }
@@ -2923,7 +2663,7 @@ private func dispatchResourceLoad(
                 len: dataBuffer.count
             )
             return withUnsafePointer(to: &raw) { pointer in
-                whiskerIOSResourceCommand(Unmanaged.passUnretained(view).toOpaque(), pointer)
+                whiskerIOSResourceCommand(hostData(view), pointer)
             }
         }
     }
@@ -3084,7 +2824,7 @@ private struct Failure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-private func operation(
+func operation(
     tag: UInt32,
     node: UInt64 = 1,
     parent: UInt64 = 0,

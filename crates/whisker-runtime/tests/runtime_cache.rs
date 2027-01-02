@@ -77,7 +77,7 @@ fn a_panicking_initializer_cleans_up_subscriptions_and_tasks_before_retrying() {
         static VALUE: usize = {
             let sub = PlatformModule::named("test").on_event("change", |_| {});
             on_cleanup(move || drop(sub));
-            whisker_runtime::tasks::spawn_local(std::future::pending());
+            whisker_runtime::task::spawn_local(std::future::pending::<()>());
             if ATTEMPTS.with(|attempts| { let n=attempts.get(); attempts.set(n+1); n }) == 0 { panic!("initialization failed"); }
             42
         };

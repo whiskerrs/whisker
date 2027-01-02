@@ -22,15 +22,14 @@
 //!
 //! See the crate-level docs for the conceptual model.
 //!
-//! The underlying [`Owner`] type is a `Copy` slotmap key
-//! defined in [`super::runtime`]; the methods on this page are
-//! attached to that type via an `impl` block.
+//! The [`Owner`] type is a `Copy` handle.
 
 use std::rc::Rc;
 
 use super::error::invariant;
 use super::runtime::{NodeId, Owner, Scope};
 use super::with_runtime;
+use crate::window::{Entered, Window};
 
 impl Owner {
     /// Create a new owner. If `parent` is `None` the current
@@ -53,12 +52,11 @@ impl Owner {
                     .is_none_or(|parent| rt.owners.get(parent).is_some_and(|owner| !owner.closing)),
                 "cannot create a child of a disposed owner"
             );
-            let parent_paused = parent
-                .and_then(|p| rt.owners.get(p))
-                .map(|o| o.paused)
-                .unwrap_or(false);
-            let mut scope = Scope::new(parent);
-            scope.paused = parent_paused;
+            let parent_scope = parent.and_then(|parent| rt.owners.get(parent));
+            let paused = parent_scope.is_some_and(|scope| scope.paused);
+            let window = parent_scope.map_or(&rt.window, |scope| &scope.window);
+            let mut scope = Scope::new(parent, window.clone());
+            scope.paused = paused;
             let id = rt.owners.insert(scope);
             if let Some(p) = parent
                 && let Some(parent_scope) = rt.owners.get_mut(p)
@@ -69,7 +67,8 @@ impl Owner {
         })
     }
 
-    /// Creates a parentless owner whose Copy handle does not dispose it on drop.
+    /// Creates a parentless owner whose Copy handle does not dispose it on drop. It belongs to the
+    /// window it is created in, which disposes it when it closes.
     /// Call `dispose` explicitly; use [`crate::runtime_local!`] for Runtime-owned caches.
     pub fn detached_root() -> Owner {
         with_runtime(|rt| {
@@ -77,7 +76,7 @@ impl Owner {
                 !rt.shutting_down,
                 "cannot create an owner during runtime shutdown"
             );
-            rt.owners.insert(Scope::new(None))
+            rt.insert_root()
         })
     }
 
@@ -86,7 +85,10 @@ impl Owner {
     /// view elements created via `render!`) allocated inside `f`
     /// will belong to this owner.
     pub fn with<R>(self, f: impl FnOnce() -> R) -> R {
-        with_runtime(|rt| rt.owner_stack.push(self));
+        let _window = Entered::new(|rt| {
+            rt.owner_stack.push(self);
+            rt.enter_window_of(self)
+        });
         struct Restore(Owner);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -101,12 +103,90 @@ impl Owner {
     }
 
     pub(crate) fn service() -> Self {
-        if let Some(owner) = with_runtime(|rt| rt.service_owner) {
+        Self::of_window(&with_runtime(|rt| rt.outside.clone()))
+    }
+
+    /// The parent of the values that `window` keeps in `window_local!`.
+    pub(crate) fn of_window(window: &Rc<Window>) -> Self {
+        if let Some(owner) = window.owner.get() {
             return owner;
         }
-        let owner = Self::detached_root();
-        with_runtime(|rt| rt.service_owner = Some(owner));
+        let owner = window.run(Self::detached_root);
+        window.owner.set(Some(owner));
         owner
+    }
+
+    /// Makes the runtime dispose `self` instead of the parent, from which contexts and error
+    /// boundaries are still looked up. `None` during shutdown.
+    pub(crate) fn keep(self) -> Option<()> {
+        let keeper = Self::keeper()?;
+        with_runtime(|rt| {
+            let scope = rt.owners.get_mut(self)?;
+            if let Some(before) = scope.keeper.replace(keeper).or(scope.parent) {
+                rt.forget_child(before, self);
+            }
+            rt.owners.get_mut(keeper)?.children.push(self);
+            // The parent's disposal has marked them when it waits for the current work.
+            let mut kept = vec![self];
+            while let Some(owner) = kept.pop() {
+                if let Some(scope) = rt.owners.get_mut(owner) {
+                    scope.closing = false;
+                    kept.extend(scope.children.iter().copied());
+                }
+            }
+            Some(())
+        })?;
+        self.resume();
+        Some(())
+    }
+
+    /// An owner that the runtime disposes, with `parent` for lookups. `None` during shutdown.
+    pub(crate) fn kept(parent: Option<Owner>) -> Option<Owner> {
+        let keeper = Self::keeper()?;
+        let owner = Self::new(Some(keeper));
+        with_runtime(|rt| {
+            let window = parent
+                .and_then(|parent| rt.owners.get(parent))
+                .map(|parent| parent.window.clone());
+            let scope = rt.owners.get_mut(owner).expect("it was just created");
+            scope.keeper = Some(keeper);
+            scope.parent = parent;
+            if let Some(window) = window {
+                scope.window = window;
+            }
+        });
+        Some(owner)
+    }
+
+    fn keeper() -> Option<Owner> {
+        if with_runtime(|rt| rt.shutting_down) {
+            return None;
+        }
+        Some(Self::service()).filter(|service| service.is_alive())
+    }
+
+    /// Takes over a node, which is then freed with `self`. Returns the owner it had.
+    pub(crate) fn adopt(self, node: NodeId) -> Option<Owner> {
+        with_runtime(|rt| {
+            let before = std::mem::replace(&mut rt.nodes.get_mut(node)?.owner, self);
+            if let Some(scope) = rt.owners.get_mut(before) {
+                scope.nodes.retain(|other| *other != node);
+            }
+            rt.owners.get_mut(self)?.nodes.push(node);
+            Some(before)
+        })
+    }
+
+    /// Runs `f` after the cleanups that exist and before the nodes are freed. `false` when
+    /// `self` is gone.
+    pub(crate) fn on_last_cleanup(self, f: impl FnOnce() + 'static) -> bool {
+        with_runtime(|rt| match rt.owners.get_mut(self) {
+            Some(scope) => {
+                scope.cleanups.insert(0, Box::new(f));
+                true
+            }
+            None => false,
+        })
     }
 
     /// Whether this owner still accepts new work.
@@ -162,17 +242,19 @@ impl Owner {
         let children;
         let nodes;
         let cleanups;
-        let parent;
+        let keeper;
         let mount_fn;
         let elements;
         let registrations;
+        let window;
         {
             let removed = with_runtime(|rt| rt.owners.remove(self));
             let Some(o) = removed else { return };
+            window = o.window;
             children = o.children;
             nodes = o.nodes;
             cleanups = o.cleanups;
-            parent = o.parent;
+            keeper = o.keeper.or(o.parent);
             mount_fn = o.mount_fn;
             elements = o.elements;
             registrations = o.registrations;
@@ -225,17 +307,15 @@ impl Owner {
             super::component::forget_pending_mounts(&stale);
         }
 
-        if let Some(p) = parent {
-            with_runtime(|rt| {
-                if let Some(parent_scope) = rt.owners.get_mut(p) {
-                    parent_scope.children.retain(|&c| c != self);
-                }
-            });
+        if let Some(keeper) = keeper {
+            with_runtime(|rt| rt.forget_child(keeper, self));
         }
 
         for child in children {
             child.dispose_now(report_to);
         }
+
+        let _window = Entered::new(|rt| rt.enter_window(&window));
 
         // Cleanups run before this owner's nodes are freed, so an
         // `on_cleanup` can still read and write the signals it closed
@@ -263,9 +343,11 @@ impl Owner {
             with_runtime(|rt| {
                 let mut out: Vec<(Rc<dyn super::runtime::ArcSubscription>, NodeId)> = Vec::new();
                 for node_id in &nodes {
-                    let Some(mut node) = rt.nodes.remove(*node_id) else {
+                    // A cleanup can have moved it with `adopt`.
+                    if rt.nodes.get(*node_id).is_none_or(|node| node.owner != self) {
                         continue;
-                    };
+                    }
+                    let mut node = rt.nodes.remove(*node_id).expect("it was just there");
                     for source in std::mem::take(&mut node.sources) {
                         if let Some(src_node) = rt.nodes.get_mut(source) {
                             src_node.subscribers.remove(node_id);
@@ -342,8 +424,7 @@ impl Owner {
     /// and move any of its deferred effects back onto the pending
     /// queue so they fire on the next flush.
     ///
-    /// Idempotent. Iterates [`super::runtime::ReactiveRuntime::deferred`]
-    /// and re-queues every node whose owner is no longer paused —
+    /// Idempotent. Re-queues every deferred node whose owner is no longer paused —
     /// including descendants resumed by this cascade, and any
     /// deferred node whose owner happens to have been unpaused by
     /// an earlier call.

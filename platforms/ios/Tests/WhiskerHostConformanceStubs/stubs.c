@@ -1,4 +1,10 @@
+#include <string.h>
+
 #include "../../Sources/WhiskerCBridge/include/whisker_mobile.h"
+#include "include/WhiskerHostConformanceStubs.h"
+
+void *whisker_stub_view;
+int whisker_stub_destroyed_views;
 
 void whisker_host_conformance_stubs_link_anchor(void) {}
 
@@ -36,7 +42,15 @@ void *whisker_view_create(float width,
   (void)invoke_module;
   (void)observe_module;
   (void)module_data;
-  return NULL;
+  return whisker_stub_view;
+}
+
+void whisker_view_present_bytes(void *handle,
+                                WhiskerMobilePresentBytesCallback present,
+                                void *data) {
+  (void)handle;
+  (void)present;
+  (void)data;
 }
 
 bool whisker_view_tick(void *handle,
@@ -53,9 +67,13 @@ bool whisker_view_tick(void *handle,
 }
 
 bool whisker_view_pause(void *handle) { (void)handle; return true; }
+void whisker_view_drive_background(void *handle) { (void)handle; }
 bool whisker_view_resume(void *handle) { (void)handle; return true; }
 
-void whisker_view_destroy(void *handle) { (void)handle; }
+void whisker_view_destroy(void *handle) {
+  (void)handle;
+  whisker_stub_destroyed_views += 1;
+}
 
 bool whisker_view_dispatch_event(void *handle,
                                  double timestamp_ms,
@@ -146,3 +164,101 @@ bool whisker_view_dispatch_resource_event(
   (void)event;
   return true;
 }
+
+static WhiskerMobileAppHost app_host;
+bool whisker_stub_app_opens_window;
+bool whisker_stub_app_reopens;
+
+void whisker_app_set_host(const WhiskerMobileAppHost *host) { app_host = *host; }
+
+bool whisker_stub_open_window(const char *title, float width, float height) {
+  WhiskerMobileWindowOptions options = {
+      .title = {.ptr = title, .len = strlen(title)}, .width = width, .height = height};
+  return app_host.open_window(&options);
+}
+
+void whisker_stub_focus_window(void *window) { app_host.focus_window(window); }
+
+void whisker_stub_close_window(void *window) { app_host.close_window(window); }
+
+bool whisker_app_start(void) { return whisker_stub_app_opens_window; }
+
+bool whisker_app_reopen(void) { return whisker_stub_app_reopens; }
+
+void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve) { (void)resolve; }
+
+void whisker_module_finish(int64_t call, bool failed, int64_t integer, uint32_t kind,
+                           const void *data, size_t count) {
+  (void)call;
+  (void)failed;
+  (void)integer;
+  (void)kind;
+  (void)data;
+  (void)count;
+}
+
+void whisker_module_notify(int64_t object, uint32_t handler, const uint8_t *arguments,
+                           size_t count) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+}
+
+const uint8_t *whisker_module_ask(int64_t object, uint32_t handler, const uint8_t *arguments,
+                                  size_t count, size_t *answered) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  *answered = 0;
+  return NULL;
+}
+
+void whisker_module_ask_with_surface(int64_t object, uint32_t handler, const uint8_t *arguments,
+                                     size_t count, void *surface) {
+  (void)object;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  (void)surface;
+}
+
+void whisker_module_start_runtime(void) {}
+
+void whisker_module_notify_class(const uint8_t *module, size_t module_len, uint64_t check,
+                                 uint32_t handler, const uint8_t *arguments, size_t count) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+}
+
+const uint8_t *whisker_module_ask_class(const uint8_t *module, size_t module_len, uint64_t check,
+                                        uint32_t handler, const uint8_t *arguments, size_t count,
+                                        size_t *answered) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  *answered = 0;
+  return NULL;
+}
+
+void whisker_module_request(const uint8_t *module, size_t module_len, uint64_t check,
+                            uint32_t handler, const uint8_t *arguments, size_t count, int64_t call,
+                            WhiskerMobileModuleReplyCallback reply) {
+  (void)module;
+  (void)module_len;
+  (void)check;
+  (void)handler;
+  (void)arguments;
+  (void)count;
+  reply(call, NULL, 0);
+}
+
+void whisker_module_cancel_request(int64_t call) { (void)call; }

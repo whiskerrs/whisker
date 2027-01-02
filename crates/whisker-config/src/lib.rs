@@ -4,14 +4,20 @@
 //! This crate contains configuration data; project generation belongs to
 //! `whisker-cng`.
 
+mod plugins;
 pub mod store;
 
+pub use plugins::{PluginConfigs, ProjectEdit};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use whisker_plugin::{Plugin, PluginConfig};
+use whisker_plugin::Plugin;
+pub use whisker_plugin::{
+    FileEntry, anyhow,
+    project::{self, Project},
+    serde_json,
+};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub name: Option<String>,
     pub bundle_id: Option<String>,
@@ -46,19 +52,12 @@ pub struct Config {
     pub android: AndroidConfig,
     #[serde(default)]
     pub web: WebConfig,
-    /// Per-plugin Config serialized as JSON, keyed by the Config
-    /// struct's `PluginConfig::NAME`. `whisker-cng` reads this map
-    /// when composing the selected plugin pipeline. Entries are configured
-    /// with `plugin` for the legacy engine or `project_plugin` for ProjectEngine.
-    ///
-    /// `BTreeMap` over `HashMap` for deterministic iteration order:
-    /// `whisker-cng`'s fingerprint hashes the serialized Config,
-    /// and HashMap's random ordering would break the skip path.
+    /// What [`plugin`](Self::plugin) and [`project`](Self::project) were called with.
     #[serde(default)]
-    pub plugins: BTreeMap<String, serde_json::Value>,
+    pub plugins: PluginConfigs,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WebConfig {
     /// URL path under which the Web app is served; defaults to `/`.
     pub base_path: Option<String>,
@@ -145,73 +144,47 @@ impl Config {
         self
     }
 
-    /// Configure a declarative project plugin for the explicit ProjectEngine.
+    /// Set the options of a plugin.
     ///
-    /// Like `plugin`, stores options by PluginConfig::NAME; the last call wins.
-    /// This configures rather than registers the implementation. All six platform
-    /// generators discover project binaries via metadata protocol = "project";
-    /// explicit ProjectEngine users register them themselves. Unknown plugin
-    /// configurations are errors.
+    /// The plugins named here run in the order of the calls, after the plugins that
+    /// `whisker.rs` does not name. A second call for the same plugin replaces the first
+    /// and moves the plugin to the end.
     ///
-    /// Panics if the configuration cannot be serialized, as does `plugin`.
-    pub fn project_plugin<P: whisker_plugin::project::ProjectPlugin>(
-        &mut self,
-        f: impl FnOnce(&mut P::Config),
-    ) -> &mut Self {
-        let mut cfg = P::Config::default();
-        f(&mut cfg);
-        let name = P::Config::NAME;
-        let json = serde_json::to_value(&cfg).unwrap_or_else(|e| {
-            panic!("Config::project_plugin: failed to serialize Config for plugin `{name}`: {e}")
-        });
-        self.plugins.insert(name.to_string(), json);
+    /// Panics if the options cannot be written as JSON.
+    pub fn plugin<P: Plugin>(&mut self, configure: impl FnOnce(&mut P::Config)) -> &mut Self {
+        let mut config = P::Config::default();
+        configure(&mut config);
+        let json = serde_json::to_value(&config)
+            .unwrap_or_else(|e| panic!("options of plugin `{}`: {e}", P::NAME));
+        self.plugins.insert(P::NAME, json);
         self
     }
 
-    /// Declare a Whisker CNG plugin and configure its options.
+    /// Edit the generated projects without a plugin.
     ///
-    /// `P` is the plugin type (the `Plugin` trait impl shipped by
-    /// the plugin author, e.g. `WhiskerAudio` from `whisker-audio`).
-    /// The closure receives a `&mut P::Config` — the typed config
-    /// struct paired with `P` — starting from `Config::default()`
-    /// so a no-config call site reads as `app.plugin::<P>(|_| {})`
-    /// and a configured one reads as `app.plugin::<P>(|c| c.field(...))`.
+    /// `edit` runs once for each generated platform, in the order of the calls to this
+    /// function and to [`plugin`](Self::plugin). It sees the edits of everything before it.
     ///
-    /// The resulting Config is serialized as JSON and stored under
-    /// `plugins[P::Config::NAME]`. Calling `plugin::<P>` twice for
-    /// the same `P` replaces the prior entry — last call wins.
+    /// ```
+    /// use whisker_config::{Config, Project, project::PropertyListValue};
     ///
-    /// ## Why the generic is `P: Plugin`, not `P: PluginConfig`
-    ///
-    /// `P` is the user-facing name of the plugin (the noun a user
-    /// would say out loud: "I'm using WhiskerAudio"); `P::Config`
-    /// is an implementation detail you only touch through the
-    /// closure parameter. Spelling the plugin's identity as the
-    /// turbofish keeps `app.plugin::<WhiskerAudio>(|c| …)` reading
-    /// like "enable the WhiskerAudio plugin" instead of "register
-    /// this config struct".
-    ///
-    /// # Panics
-    ///
-    /// If `serde_json::to_value(&cfg)` fails. In practice
-    /// `PluginConfig::serialize` is total for any sane Config
-    /// struct (the bound is enforced statically), so this only
-    /// fires if the Config holds something inexpressible in JSON
-    /// (e.g. a non-string map key or an enum without
-    /// `#[serde(tag = ...)]`). Plugin authors should fix their
-    /// Config; we don't return `Result` because `whisker.rs` is
-    /// meant to be ergonomic builder code, not error-handling code.
-    pub fn plugin<P>(&mut self, f: impl FnOnce(&mut P::Config)) -> &mut Self
-    where
-        P: Plugin,
-    {
-        let mut cfg = <P::Config as Default>::default();
-        f(&mut cfg);
-        let name = <P::Config as PluginConfig>::NAME;
-        let json = serde_json::to_value(&cfg).unwrap_or_else(|e| {
-            panic!("Config::plugin: failed to serialize Config for plugin `{name}`: {e}",)
-        });
-        self.plugins.insert(name.to_string(), json);
+    /// fn configure(app: &mut Config) {
+    ///     app.project(|project| {
+    ///         if let Project::Ios(ios) = project {
+    ///             ios.app.info_plist.insert(
+    ///                 "NSCameraUsageDescription".into(),
+    ///                 PropertyListValue::String("Scans receipts.".into()),
+    ///             );
+    ///         }
+    ///         Ok(())
+    ///     });
+    /// }
+    /// ```
+    pub fn project(
+        &mut self,
+        edit: impl Fn(&mut Project) -> anyhow::Result<()> + 'static,
+    ) -> &mut Self {
+        self.plugins.push_edit(ProjectEdit::new(edit));
         self
     }
 }
@@ -273,7 +246,7 @@ impl Orientation {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct IosConfig {
     /// CFBundleIdentifier of the iOS app. Used by `xcrun simctl
     /// install / terminate / launch` and as the right-hand side of
@@ -289,6 +262,10 @@ pub struct IosConfig {
     /// iOS-only override of [`Config::orientations`]; non-empty wins.
     #[serde(default)]
     pub orientations: Vec<Orientation>,
+    /// Devices the app runs on natively. Empty (the default) means iPhone
+    /// and iPad — see [`IosConfig::devices`].
+    #[serde(default)]
+    pub devices: Vec<IosDevice>,
 }
 
 impl IosConfig {
@@ -312,31 +289,33 @@ impl IosConfig {
         self.orientations = o.into_iter().collect();
         self
     }
+
+    /// Restrict the devices the app runs on natively (`TARGETED_DEVICE_FAMILY`).
+    ///
+    /// The App Store still offers an iPhone-only app on iPad, where it runs
+    /// scaled in compatibility mode.
+    pub fn devices(&mut self, d: impl IntoIterator<Item = IosDevice>) -> &mut Self {
+        self.devices = d.into_iter().collect();
+        self
+    }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// An Apple device family an iOS app can run on natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IosDevice {
+    Iphone,
+    Ipad,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AndroidConfig {
-    pub package: Option<String>,
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
-    /// Android `applicationId` (= JVM package the launcher invokes).
-    /// Used as the left side of `am start -n <id>/<launcher>`.
-    /// Distinct from `package` (the Kotlin/Java package the manifest
-    /// declares for `R.java` lookups), which is purely a build-time
-    /// convention.
+    /// `applicationId` of the app. Defaults to [`Config::bundle_id`].
     pub application_id: Option<String>,
-    /// Launcher activity class name, with a leading dot. `am start
-    /// -n` expands `.MainActivity` against `application_id`.
-    /// Defaults to `.MainActivity` if unset.
-    pub launcher_activity: Option<String>,
 }
 
 impl AndroidConfig {
-    pub fn package(&mut self, p: impl Into<String>) -> &mut Self {
-        self.package = Some(p.into());
-        self
-    }
-
     pub fn min_sdk(&mut self, v: u32) -> &mut Self {
         self.min_sdk = Some(v);
         self
@@ -351,166 +330,17 @@ impl AndroidConfig {
         self.application_id = Some(id.into());
         self
     }
-
-    pub fn launcher_activity(&mut self, a: impl Into<String>) -> &mut Self {
-        self.launcher_activity = Some(a.into());
-        self
-    }
-}
-
-/// Typed config for the built-in `whisker-app-icon` plugin.
-///
-/// Declared from `whisker.rs` via:
-///
-/// ```ignore
-/// app.plugin::<AppIcon>(|c| {
-///     c.source("assets/icon.png"); // 1024×1024 PNG
-/// });
-/// ```
-///
-/// `source` is a path relative to the app crate root (the directory
-/// holding `Cargo.toml` / `whisker.rs`) pointing at a square PNG of
-/// at least 1024×1024. From that single image the generator produces
-/// the iOS asset catalog (`Assets.xcassets/AppIcon.appiconset`,
-/// single-size — actool derives every runtime size) and the Android
-/// launcher icons: legacy mipmaps (`res/mipmap-*/ic_launcher.png`,
-/// API ≤ 25) plus an adaptive icon (API 26+, `source` as the
-/// foreground over a white background by default) and the
-/// `android:icon` manifest attribute. On macOS it produces a multiresolution
-/// `AppIcon.icns` registered through `CFBundleIconFile`.
-///
-/// Beyond the single shared source there are two per-platform
-/// refinement layers, both optional:
-///
-/// ```ignore
-/// app.plugin::<AppIcon>(|c| {
-///     c.source("assets/icon.png")
-///         // iOS: Icon Composer bundle — Liquid Glass appearances
-///         // (default/dark/clear/tinted) on iOS 26+, auto-fallback
-///         // on older versions. Replaces the PNG-derived catalog.
-///         .ios_icon("assets/AppIcon.icon")
-///         // Android: adaptive-icon layers (API 26+).
-///         .android_foreground("assets/icon-fg.png") // 108dp layer; keep art
-///         .android_background_color("#1E90FF")      //   in the central 66%
-///         .android_monochrome("assets/icon-fg.png"); // Android 13+ themed icon
-/// });
-/// ```
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct AppIconConfig {
-    /// Source image path, relative to the app crate root. Square
-    /// PNG, 1024×1024 or larger.
-    pub source: Option<PathBuf>,
-    /// Icon Composer bundle (`.icon`) for iOS. When set it replaces
-    /// the PNG-derived asset catalog: actool renders every
-    /// appearance (default / dark / clear / tinted Liquid Glass
-    /// variants on iOS 26+, flattened fallbacks on older OS
-    /// versions) from the bundle's layered definition. Building
-    /// requires Xcode 26+. [`Self::source`] is still required — it
-    /// keeps feeding the Android icons.
-    #[serde(default)]
-    pub ios_icon: Option<PathBuf>,
-    /// Adaptive-icon foreground layer (Android 26+). Square PNG with
-    /// transparency; launchers mask to the central ~66%, so keep the
-    /// artwork inside that safe zone. Falls back to [`Self::source`]
-    /// when unset.
-    #[serde(default)]
-    pub android_foreground: Option<PathBuf>,
-    /// Adaptive-icon background layer as an image. Mutually
-    /// exclusive with [`Self::android_background_color`].
-    #[serde(default)]
-    pub android_background: Option<PathBuf>,
-    /// Adaptive-icon background layer as a flat color
-    /// (`#RRGGBB` / `#AARRGGBB`). Defaults to white when neither
-    /// background field is set.
-    #[serde(default)]
-    pub android_background_color: Option<String>,
-    /// Monochrome layer for Android 13+ themed icons. Square PNG;
-    /// launchers tint it, only its alpha/luminance matters.
-    #[serde(default)]
-    pub android_monochrome: Option<PathBuf>,
-}
-
-impl AppIconConfig {
-    /// Set the source image (path relative to the app crate root,
-    /// e.g. `c.source("assets/icon.png")`).
-    pub fn source(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.source = Some(path.into());
-        self
-    }
-
-    /// Set an Icon Composer bundle for iOS (path relative to the app
-    /// crate root, e.g. `c.ios_icon("assets/AppIcon.icon")`).
-    pub fn ios_icon(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.ios_icon = Some(path.into());
-        self
-    }
-
-    /// Set the adaptive-icon foreground image (Android 26+).
-    pub fn android_foreground(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.android_foreground = Some(path.into());
-        self
-    }
-
-    /// Set the adaptive-icon background image (Android 26+).
-    pub fn android_background(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.android_background = Some(path.into());
-        self
-    }
-
-    /// Set the adaptive-icon background color (`#RRGGBB` /
-    /// `#AARRGGBB`, Android 26+).
-    pub fn android_background_color(&mut self, color: impl Into<String>) -> &mut Self {
-        self.android_background_color = Some(color.into());
-        self
-    }
-
-    /// Set the monochrome layer for Android 13+ themed icons.
-    pub fn android_monochrome(&mut self, path: impl Into<PathBuf>) -> &mut Self {
-        self.android_monochrome = Some(path.into());
-        self
-    }
-}
-
-impl PluginConfig for AppIconConfig {
-    const NAME: &'static str = "whisker-app-icon";
-}
-
-/// Marker type for `app.plugin::<AppIcon>(|c| …)`.
-///
-/// This is only the *declaration* half: `whisker.rs` is compiled by
-/// a probe that depends solely on `whisker-config`, so the type the
-/// user names in the turbofish must live here. The icon generation
-/// itself (PNG decode, density resizing, asset-catalog emission)
-/// runs in `whisker-cng`'s built-in plugin registered under the same
-/// [`PluginConfig::NAME`]; this impl's `apply` is a no-op and the
-/// type must not be registered with an engine.
-pub struct AppIcon;
-
-impl Plugin for AppIcon {
-    type Config = AppIconConfig;
-
-    fn apply(
-        &self,
-        _: &mut whisker_plugin::GenerateContext,
-        _: &AppIconConfig,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whisker_plugin::GenerateContext;
+    use std::path::Path;
 
     #[derive(Default, Serialize, Deserialize)]
     struct PermissionsConfig {
         camera_reason: Option<String>,
         permissions: Vec<String>,
-    }
-
-    impl PluginConfig for PermissionsConfig {
-        const NAME: &'static str = "whisker-permissions";
     }
 
     impl PermissionsConfig {
@@ -526,8 +356,9 @@ mod tests {
 
     struct Permissions;
     impl Plugin for Permissions {
+        const NAME: &'static str = "whisker-permissions";
         type Config = PermissionsConfig;
-        fn apply(&self, _: &mut GenerateContext, _: &PermissionsConfig) -> anyhow::Result<()> {
+        fn apply(&self, _: &mut Project, _: &Path, _: &PermissionsConfig) -> anyhow::Result<()> {
             Ok(())
         }
     }
@@ -535,10 +366,6 @@ mod tests {
     #[derive(Default, Serialize, Deserialize)]
     struct FirebaseConfig {
         google_service_path: Option<String>,
-    }
-
-    impl PluginConfig for FirebaseConfig {
-        const NAME: &'static str = "whisker-firebase";
     }
 
     impl FirebaseConfig {
@@ -550,8 +377,9 @@ mod tests {
 
     struct Firebase;
     impl Plugin for Firebase {
+        const NAME: &'static str = "whisker-firebase";
         type Config = FirebaseConfig;
-        fn apply(&self, _: &mut GenerateContext, _: &FirebaseConfig) -> anyhow::Result<()> {
+        fn apply(&self, _: &mut Project, _: &Path, _: &FirebaseConfig) -> anyhow::Result<()> {
             Ok(())
         }
     }
@@ -563,11 +391,11 @@ mod tests {
             c.google_service_path("ios/GoogleService-Info.plist");
         });
 
-        assert_eq!(app.plugins.len(), 1);
+        assert_eq!(app.plugins.names().count(), 1);
         let v = app
             .plugins
             .get("whisker-firebase")
-            .expect("entry keyed by PluginConfig::NAME");
+            .expect("entry keyed by Plugin::NAME");
         assert_eq!(
             v.get("google_service_path").and_then(|x| x.as_str()),
             Some("ios/GoogleService-Info.plist"),
@@ -593,9 +421,9 @@ mod tests {
             c.google_service_path("new.plist");
         });
 
-        assert_eq!(app.plugins.len(), 1);
+        assert_eq!(app.plugins.names().count(), 1);
         assert_eq!(
-            app.plugins["whisker-firebase"]["google_service_path"],
+            app.plugins.get("whisker-firebase").unwrap()["google_service_path"],
             "new.plist",
         );
     }
@@ -611,12 +439,10 @@ mod tests {
                 .add("android.permission.CAMERA");
         });
 
-        assert_eq!(app.plugins.len(), 2);
-        let keys: Vec<_> = app.plugins.keys().cloned().collect();
-        // BTreeMap → deterministic alphabetical order
-        assert_eq!(keys, vec!["whisker-firebase", "whisker-permissions"]);
+        let names: Vec<_> = app.plugins.names().collect();
+        assert_eq!(names, vec!["whisker-firebase", "whisker-permissions"]);
         assert_eq!(
-            app.plugins["whisker-permissions"]["permissions"][0],
+            app.plugins.get("whisker-permissions").unwrap()["permissions"][0],
             "android.permission.CAMERA",
         );
     }
@@ -632,8 +458,7 @@ mod tests {
         let json = serde_json::to_string(&app).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.name.as_deref(), Some("Demo"));
-        assert_eq!(back.plugins.len(), 1);
-        assert!(back.plugins.contains_key("whisker-firebase"));
+        assert!(back.plugins.get("whisker-firebase").is_some());
     }
 
     #[test]
@@ -654,7 +479,7 @@ mod tests {
         let json = r#"{"name":"OldApp","ios":{},"android":{}}"#;
         let back: Config = serde_json::from_str(json).unwrap();
         assert_eq!(back.name.as_deref(), Some("OldApp"));
-        assert!(back.plugins.is_empty());
+        assert_eq!(back.plugins.names().count(), 0);
     }
 
     #[test]

@@ -11,14 +11,17 @@ pub struct Viewport {
     pub scale: f32,
 }
 
-crate::runtime_local! {
+crate::window_local! {
     static VIEWPORT: RwSignal<Viewport> = RwSignal::new(Viewport::default());
 }
 
-/// Reactive accessor for the current runtime's viewport.
+/// Reactive accessor for the viewport of the window that the caller belongs to.
 ///
 /// The value changes when the Host resizes, for example on rotation.
-/// Must be called on the runtime's UI thread with that runtime entered.
+///
+/// # Panics
+///
+/// Outside a window, for example in a value of `runtime_local!`.
 pub fn viewport() -> ReadSignal<Viewport> {
     VIEWPORT.with(|signal| signal.read_only())
 }

@@ -1,6 +1,6 @@
 #![cfg(feature = "generate")]
 use std::{collections::BTreeMap, path::PathBuf};
-use whisker_cng::{Config, GenerationTarget as Target, ProjectEngine, desktop::*};
+use whisker_cng::{Config, GenerationTarget as Target, desktop::*};
 use whisker_plugin::{FileEntry, project::*};
 struct App(PathBuf);
 impl App {
@@ -35,18 +35,10 @@ impl App {
         self.compose(self.inputs(target))
     }
     fn compose(&self, inputs: DesktopInputs) -> DesktopProjectInputs {
-        let initial = inputs.empty_project().unwrap();
-        let selection = inputs.cargo_selection.clone();
-        let engine = if inputs.platform == Target::Windows {
-            ProjectEngine::with_windows_application(inputs)
-        } else {
-            ProjectEngine::with_linux_application(inputs)
-        };
-        let result = engine.compose(&Config::default(), &initial).unwrap();
         DesktopProjectInputs {
-            project: result.project,
+            project: inputs.project().unwrap(),
             app_crate_dir: Some(self.0.clone()),
-            cargo_selection: selection,
+            cargo_selection: inputs.cargo_selection,
         }
     }
 }
@@ -84,7 +76,11 @@ fn application_features_and_metadata_are_lowered_for_both_platforms() {
         assert!(!dependencies.contains_key("whisker-desktop"));
         let main = text(&files, "src/main.rs");
         assert!(main.contains(".with_background_rgb(16, 32, 48)"));
-        assert!(main.contains("run_with_application_hash"));
+        assert!(main.contains(&format!("whisker_{}::__run(", target.as_str())));
+        assert_eq!(
+            main.contains(r#""org.example.App","#),
+            target == Target::Linux
+        );
         let out = app.0.join(target.as_str());
         assert!(sync_project(&out, &project).unwrap());
         assert!(!sync_project(&out, &project).unwrap());
@@ -108,34 +104,10 @@ fn application_features_and_metadata_are_lowered_for_both_platforms() {
     }
 }
 #[test]
-fn windows_cpp_modules_are_whole_archived_through_a_helper_crate() {
-    let app = App::new();
-    let mut inputs = app.inputs(Target::Windows);
-    inputs.windows_sources = vec![app.0.join("svg/windows")];
-    let files = render_project(&app.compose(inputs)).unwrap();
-    let manifest: toml::Value = text(&files, "Cargo.toml").parse().unwrap();
-    assert_eq!(
-        manifest["dependencies"]["whisker-windows-modules"]["path"].as_str(),
-        Some("modules")
-    );
-    assert!(text(&files, "src/main.rs").contains("whisker_windows_modules::link();"));
-    let build = text(&files, "modules/build.rs");
-    assert!(build.contains(&format!(
-        "{:?}",
-        app.0.join("svg/windows").to_str().unwrap()
-    )));
-    assert!(build.contains("+whole-archive"));
-    let modules: toml::Value = text(&files, "modules/Cargo.toml").parse().unwrap();
-    assert_eq!(
-        modules["package"]["name"].as_str(),
-        Some("demo-whisker-windows-modules")
-    );
-}
-#[test]
 fn linux_serializes_actions_lists_xml_and_dbus_without_shell_rewriting() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     let entry = l.desktop_entries.values_mut().next().unwrap();
@@ -208,7 +180,7 @@ fn input_bytes_modes_stale_files_and_failed_preflight() {
     let app = App::new();
     let mut inputs = app.project(Target::Linux);
     std::fs::write(app.0.join("source"), "one").unwrap();
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     l.files.insert(
@@ -243,7 +215,7 @@ fn input_bytes_modes_stale_files_and_failed_preflight() {
 fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
     let app = App::new();
     let mut inputs = app.project(Target::Windows);
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.insert(
@@ -258,7 +230,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .to_string()
             .contains("owns build.rs")
     );
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.remove(&path("build.rs"));
@@ -279,7 +251,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
     let mut inputs = app.project(Target::Windows);
     std::fs::create_dir(app.0.join("assets")).unwrap();
     std::fs::write(app.0.join("assets/CON.txt"), "bad Windows name").unwrap();
-    let ProjectIr::Windows(w) = &mut inputs.project else {
+    let Project::Windows(w) = &mut inputs.project else {
         panic!()
     };
     w.files.insert(
@@ -295,7 +267,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .contains("reserved Windows")
     );
     let mut reserved = app.project(Target::Windows);
-    let ProjectIr::Windows(w) = &mut reserved.project else {
+    let Project::Windows(w) = &mut reserved.project else {
         panic!()
     };
     w.files.insert(
@@ -311,7 +283,7 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
             .contains("reserved desktop staging")
     );
     let mut inputs = app.project(Target::Linux);
-    let ProjectIr::Linux(l) = &mut inputs.project else {
+    let Project::Linux(l) = &mut inputs.project else {
         panic!()
     };
     l.packages.insert(
@@ -329,36 +301,21 @@ fn unsupported_packaging_build_scripts_and_expanded_path_collisions_fail() {
     );
 }
 #[test]
-fn empty_identities_initialize_but_cannot_silently_replace_an_application() {
-    let app = App::new();
-    for target in [Target::Windows, Target::Linux] {
-        let mut empty = app.inputs(target).empty_project().unwrap();
-        assert!(empty.validate_structure().is_err());
-        let initialized = app.project(target).project;
-        empty.merge_from(&initialized).unwrap();
-        assert_eq!(empty, initialized);
-        let mut changed = initialized.clone();
-        match &mut changed {
-            ProjectIr::Windows(w) => w.application = "other".into(),
-            ProjectIr::Linux(l) => l.app_id = "other".into(),
-            _ => unreachable!(),
-        }
-        assert!(empty.merge_from(&changed).is_err());
-        assert_eq!(empty, initialized);
-    }
-}
-
-#[test]
 #[ignore = "requires rc.exe or llvm-rc; set WHISKER_TEST_RC"]
 fn windows_resource_compiler_accepts_manifest_icon_and_unicode_version_info() {
     let app = App::new();
-    let mut inputs = app.inputs(Target::Windows);
-    let mut png = std::io::Cursor::new(vec![]);
-    image::RgbaImage::from_pixel(256, 256, image::Rgba([20, 30, 40, 255]))
-        .write_to(&mut png, image::ImageFormat::Png)
+    image::RgbaImage::from_pixel(1024, 1024, image::Rgba([20, 30, 40, 255]))
+        .save(app.0.join("icon.png"))
         .unwrap();
-    inputs.app_icon_png = Some(png.into_inner());
-    let project = app.compose(inputs);
+    let mut config = Config::default();
+    config.plugin::<whisker_cng::AppIcon>(|icon| {
+        icon.source("icon.png");
+    });
+    let mut project = app.project(Target::Windows);
+    project.project = whisker_cng::ProjectEngine::new(&app.0)
+        .compose(&config, project.project)
+        .unwrap()
+        .project;
     let out = app.0.join("windows");
     sync_project(&out, &project).unwrap();
     let output = std::process::Command::new(
@@ -374,4 +331,30 @@ fn windows_resource_compiler_accepts_manifest_icon_and_unicode_version_info() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(std::fs::metadata(out.join("resources.res")).unwrap().len() > 256);
+}
+#[test]
+fn a_plugin_edits_the_cargo_manifest() {
+    let app = App::new();
+    for target in [Target::Windows, Target::Linux] {
+        let mut project = app.compose(app.inputs(target));
+        let (manifest, files) = match &mut project.project {
+            Project::Windows(windows) => (&mut windows.cargo_manifest, &mut windows.files),
+            Project::Linux(linux) => (&mut linux.cargo_manifest, &mut linux.files),
+            _ => unreachable!(),
+        };
+        manifest.entry("profile".into()).or_default()["release"]["strip"] = true.into();
+        let entry = FileEntry::text("[package]\n");
+        files.insert(path("Cargo.toml"), ProjectFile::Generated { entry });
+        let error = render_project(&project).unwrap_err().to_string();
+        assert!(error.contains("written from `cargo_manifest`"), "{error}");
+
+        match &mut project.project {
+            Project::Windows(windows) => windows.files.remove(&path("Cargo.toml")),
+            Project::Linux(linux) => linux.files.remove(&path("Cargo.toml")),
+            _ => unreachable!(),
+        };
+        let files = render_project(&project).unwrap();
+        let written: toml::Table = text(&files, "Cargo.toml").parse().unwrap();
+        assert_eq!(written["profile"]["release"]["strip"].as_bool(), Some(true));
+    }
 }

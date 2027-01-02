@@ -62,7 +62,7 @@ pub fn build_app(inputs: &MacosBuild<'_>) -> Result<PathBuf> {
         .arg(format!("platform=macOS,arch={}", xcode_arch()))
         .arg("-derivedDataPath")
         .arg(inputs.derived_data)
-        // Whisker's codegen plugin and compiler macros have separate trust prompts that headless builds cannot answer.
+        // Plugins and macros of a module's Swift package have separate trust prompts that headless builds cannot answer.
         .arg("-skipPackagePluginValidation")
         .arg("-skipMacroValidation");
     if inputs.profile == Profile::Debug {
@@ -111,8 +111,7 @@ pub fn app_executable(app: &Path, project_name: &str) -> PathBuf {
 /// Single-arch Rust dylib the run-script phase compiled; hot patching reads
 /// the running app's symbols from this file.
 pub fn driver_dylib(workspace_root: &Path, package: &str) -> PathBuf {
-    workspace_root
-        .join("target")
+    whisker_cng::cargo_target_dir(workspace_root)
         .join(host_triple())
         .join("release")
         .join(format!("lib{}.dylib", package.replace('-', "_")))

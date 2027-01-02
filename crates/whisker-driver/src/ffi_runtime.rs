@@ -1,11 +1,15 @@
 //! Safe retained runtime behind the Android and iOS C entry points.
 
+use std::cell::RefCell;
 #[cfg(target_os = "android")]
 use std::ffi::CString;
 use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::abi::*;
 use crate::ffi_module::module_host;
+use crate::shared_runtime::shared_runtime;
 use crate::value_codec::{RawValueArena, decode_value};
 use whisker_driver_sys::{InvokeModuleCallback, ObserveModuleCallback};
 use whisker_engine::whisker_protocol::{
@@ -23,13 +27,17 @@ use whisker_engine::whisker_protocol::{
 };
 use whisker_engine::whisker_style::StyleEnvironment;
 use whisker_engine::{FrameSink, LayoutOptions, MeasurementProvider};
-use whisker_runtime::module::{
-    ModuleHost, RustModuleRuntime, linked_rust_modules, with_module_host,
-};
+use whisker_runtime::app_host::Application;
+#[cfg(not(feature = "hot-reload"))]
+use whisker_runtime::app_host::WindowContent;
+use whisker_runtime::module::{ModuleHost, with_module_host};
 use whisker_runtime::view::Element;
-use whisker_runtime::{ElementRegistry, RuntimeInstance, RuntimeWakeHandle, SurfaceRuntime};
+use whisker_runtime::{
+    ElementRegistry, RuntimeInstance, RuntimeLifecycle, RuntimeWakeHandle, SurfaceRuntime,
+};
 
 mod frame;
+mod frame_bytes;
 #[cfg(feature = "host-conformance")]
 #[doc(hidden)]
 pub mod host_conformance;
@@ -73,14 +81,46 @@ fn mobile_error(message: impl std::fmt::Display) {
 
 pub use whisker_driver_sys::RequestFrameCallback;
 
+/// What a handle points to. An entry point can be called while another one is on the stack, when a
+/// platform API that Rust called runs an event loop, so nothing here is borrowed mutably as a whole.
 struct MobileRuntime {
     runtime: RuntimeInstance,
-    hot_reload: MobileHotReload,
-    modules: std::rc::Rc<ModuleHost>,
-    rust_modules: RustModuleRuntime,
+    hot_reload: RefCell<MobileHotReload>,
+    modules: Rc<ModuleHost>,
+    resources: MobileResourceHost,
+    host: HostConnection,
+    frame: RefCell<MobileFrameState>,
+}
+
+/// Whether the Host still exists. Its callbacks must not be called afterwards.
+#[derive(Clone)]
+struct HostConnection(Arc<RwLock<bool>>);
+
+impl HostConnection {
+    fn new() -> Self {
+        Self(Arc::new(RwLock::new(true)))
+    }
+
+    fn is_open(&self) -> bool {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `call` from any thread unless the Host is gone. [`Self::close`] waits for it.
+    fn call(&self, call: impl FnOnce()) {
+        let is_open = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        if *is_open {
+            call();
+        }
+    }
+
+    fn close(&self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = false;
+    }
+}
+
+struct MobileFrameState {
     measurement: MobileMeasurementHost,
     sink: MobileFrameSink,
-    resources: MobileResourceHost,
     environment_epoch: u64,
     viewport_epoch: u32,
     viewport: Viewport,
@@ -97,13 +137,13 @@ struct MobileHotReload;
 impl MobileHotReload {
     fn new(
         _wake: RuntimeWakeHandle,
-        _application: fn() -> Element,
+        _content: WindowContent,
         _application_hash: fn() -> u64,
     ) -> Self {
         Self
     }
 
-    fn apply(&mut self, _runtime: &mut RuntimeInstance) -> Result<bool, String> {
+    fn apply(&mut self, _runtime: &RuntimeInstance) -> Result<bool, String> {
         Ok(false)
     }
 
@@ -181,8 +221,9 @@ fn decode_host_capabilities(
     .map_err(MobileCapabilityError::Protocol)
 }
 
-/// Mounts Rust, negotiates all element registrations with the Host, then
-/// enables measurement and frame production. All callbacks run on the caller.
+/// Opens a window in the runtime of the process. Mounts Rust, negotiates all element registrations
+/// with the Host, then enables measurement and frame production. All callbacks run on the caller,
+/// after the current work when Rust is running.
 ///
 /// # Safety
 ///
@@ -208,7 +249,7 @@ pub unsafe fn create(
     invoke_module: InvokeModuleCallback,
     observe_module: ObserveModuleCallback,
     module_data: *mut c_void,
-    application: fn() -> Element,
+    application: Application,
     application_hash: fn() -> u64,
 ) -> *mut c_void {
     #[cfg(target_os = "android")]
@@ -230,7 +271,13 @@ pub unsafe fn create(
         }
     };
     let wake_data = request_data as usize;
-    let wake = RuntimeWakeHandle::new(move || request_frame(wake_data as *mut c_void));
+    let host = HostConnection::new();
+    let wake = {
+        let host = host.clone();
+        RuntimeWakeHandle::new(move || {
+            host.call(|| request_frame(wake_data as *mut c_void));
+        })
+    };
     let registry = match ElementRegistry::standard_with_linked_providers() {
         Ok(registry) => registry,
         Err(error) => {
@@ -246,60 +293,98 @@ pub unsafe fn create(
         registry,
         capabilities.protocol(),
     );
-    let mut runtime = RuntimeInstance::new(surface, wake.clone());
-    let rust_modules = match RustModuleRuntime::with_fallback(
-        linked_rust_modules(),
-        move || request_frame(wake_data as *mut c_void),
-        module_host(module_data, invoke_module, observe_module),
-    ) {
-        Ok(modules) => modules,
-        Err(error) => {
-            mobile_error(format_args!(
-                "Whisker mobile module bootstrap failed: {error}"
-            ));
-            return std::ptr::null_mut();
-        }
+    let runtime = RuntimeInstance::with_shared_context(&shared_runtime(), surface, wake.clone());
+    let Some(content) = runtime.content(application) else {
+        mobile_error(
+            "this app returns nothing from `app()`, so only `window::open` shows a window",
+        );
+        return std::ptr::null_mut();
     };
-    let modules = std::rc::Rc::clone(rust_modules.host());
-    if let Err(error) = with_module_host(&modules, || runtime.mount(application)) {
-        mobile_error(format_args!("Whisker mobile mount failed: {error}"));
-        return std::ptr::null_mut();
-    }
-    let registrations = runtime.surface().element_registrations();
-    let owned_bootstrap = MobileBootstrapOwned::new(&registrations);
-    if !bootstrap(bootstrap_data, &owned_bootstrap.value) {
-        let _ = with_module_host(&modules, || runtime.unmount());
-        return std::ptr::null_mut();
-    }
-    let mut mobile = Box::new(MobileRuntime {
+    let hot_reload = MobileHotReload::new(wake, content.clone(), application_hash);
+    let mobile = Rc::new(MobileRuntime {
         runtime,
-        hot_reload: MobileHotReload::new(wake, application, application_hash),
-        modules,
-        rust_modules,
-        measurement: MobileMeasurementHost {
-            prepared: std::collections::HashMap::new(),
-            callback: measure,
-            data: measure_data,
-        },
-        sink: MobileFrameSink {
-            present: present_frame,
-            data: present_data,
-            capabilities,
-        },
+        hot_reload: RefCell::new(hot_reload),
+        modules: module_host(module_data, invoke_module, observe_module),
         resources: MobileResourceHost {
             callback: resource_command,
             data: resource_data,
         },
-        environment_epoch: 1,
-        viewport_epoch: 1,
-        viewport,
-        retrying_failed_frame: false,
+        frame: RefCell::new(MobileFrameState {
+            measurement: MobileMeasurementHost {
+                prepared: std::collections::HashMap::new(),
+                callback: measure,
+                data: measure_data,
+                host: host.clone(),
+            },
+            sink: MobileFrameSink {
+                present: present_frame,
+                data: present_data,
+                capabilities,
+                host: host.clone(),
+                present_bytes: None,
+                bytes: Vec::new(),
+            },
+            environment_epoch: 1,
+            viewport_epoch: 1,
+            viewport,
+            retrying_failed_frame: false,
+        }),
+        host,
     });
-    mobile.drain_resource_commands();
-    request_frame(request_data);
-    Box::into_raw(mobile).cast()
+    mobile.runtime.set_host(module_data);
+    let start = {
+        let mobile = mobile.clone();
+        move || {
+            let started = mobile.start(
+                move || content(),
+                |registrations| bootstrap(bootstrap_data, registrations),
+            );
+            if started {
+                request_frame(request_data);
+            }
+            started
+        }
+    };
+    if mobile.runtime.is_running() {
+        mobile.runtime.after_current_work(move || {
+            start();
+        });
+    } else if !start() {
+        return std::ptr::null_mut();
+    }
+    Rc::into_raw(mobile).cast_mut().cast()
 }
 
+/// Sends every later frame to `present` as one buffer. Must run before the first [`tick`].
+///
+/// # Safety
+/// `handle` must be a live pointer returned by [`create`] on this UI thread, and `data` must
+/// satisfy `present` until [`destroy`].
+pub unsafe fn present_bytes(handle: *mut c_void, present: PresentBytesCallback, data: *mut c_void) {
+    // SAFETY: the caller guarantees the handle.
+    if let Some(mobile) = unsafe { borrow(handle) } {
+        mobile.frame.borrow_mut().sink.present_bytes = Some((present, data));
+    }
+}
+
+/// Keeps the runtime alive during one entry point, which can outlast a nested [`destroy`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer returned by [`create`] on this UI thread.
+unsafe fn borrow(handle: *mut c_void) -> Option<Rc<MobileRuntime>> {
+    let runtime = handle.cast_const().cast::<MobileRuntime>();
+    if runtime.is_null() {
+        return None;
+    }
+    // SAFETY: the handle owns one strong count until `destroy`, and the runtime stays on this thread.
+    unsafe {
+        Rc::increment_strong_count(runtime);
+        Some(Rc::from_raw(runtime))
+    }
+}
+
+/// Returns whether there is nothing more to draw.
+///
 /// # Safety
 /// `handle` must be a live pointer returned by [`create`] on this UI thread.
 pub unsafe fn tick(
@@ -312,49 +397,27 @@ pub unsafe fn tick(
     let Some(viewport) = Viewport::new(width, height, scale) else {
         return true;
     };
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_mut() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return true;
     };
-    if mobile.viewport != viewport {
-        mobile.viewport = viewport;
-        mobile.environment_epoch = mobile.environment_epoch.saturating_add(1);
-        mobile.viewport_epoch = mobile.viewport_epoch.saturating_add(1);
+    if mobile.runtime.hold_frame(|message| mobile_error(message)) {
+        return true;
     }
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    if let Err(error) = with_module_host(&modules, || mobile.hot_reload.apply(&mut mobile.runtime))
-    {
-        mobile_error(format_args!("Whisker mobile hot reload failed: {error}"));
-    }
-    if let Err(error) = mobile.rust_modules.dispatch_pending_events(&mobile.runtime) {
-        mobile_error(format_args!("Whisker mobile module event failed: {error}"));
-    }
-    let frame_result = with_module_host(&modules, || {
-        mobile.runtime.drive_frame(
-            timestamp_ms,
-            viewport.environment(),
-            mobile.environment_epoch,
-            mobile.viewport_epoch,
-            &mut mobile.measurement,
-            &mut mobile.sink,
-            LayoutOptions::default(),
-        )
-    });
-    mobile.drain_resource_commands();
-    match frame_result {
-        Ok(drive) => {
-            mobile.hot_reload.record_frame(drive.timing);
-            mobile.retrying_failed_frame = false;
-            !drive.needs_frame
-        }
-        Err(error) => {
-            mobile_error(format_args!("Whisker mobile frame failed: {error}"));
-            if mobile.retrying_failed_frame {
-                true
-            } else {
-                mobile.retrying_failed_frame = true;
-                false
-            }
-        }
+    mobile.tick(timestamp_ms, viewport)
+}
+
+/// Processes work for a mounted runtime whose Host view is temporarily hidden.
+///
+/// # Safety
+/// `handle` must be a live pointer returned by [`create`] on this UI thread.
+pub unsafe fn drive_background(handle: *mut c_void) {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
+        return;
+    };
+    if !mobile.runtime.hold_frame(|message| mobile_error(message)) {
+        mobile.drive_background();
     }
 }
 
@@ -363,16 +426,18 @@ pub unsafe fn tick(
 /// # Safety
 /// `handle` must be a live pointer returned by [`create`] on this UI thread.
 pub unsafe fn pause(handle: *mut c_void) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_mut() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    with_module_host(&modules, || mobile.runtime.pause())
-        .map(|()| true)
-        .unwrap_or_else(|error| {
-            mobile_error(format_args!("Whisker mobile pause failed: {error}"));
-            false
-        })
+    if mobile.runtime.is_running() {
+        let waiting = Rc::clone(&mobile);
+        mobile.runtime.after_current_work(move || {
+            waiting.pause();
+        });
+        return true;
+    }
+    mobile.pause()
 }
 
 /// Resumes one retained runtime and schedules its deferred work.
@@ -380,27 +445,41 @@ pub unsafe fn pause(handle: *mut c_void) -> bool {
 /// # Safety
 /// `handle` must be a live pointer returned by [`create`] on this UI thread.
 pub unsafe fn resume(handle: *mut c_void) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_mut() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    with_module_host(&modules, || mobile.runtime.resume())
-        .map(|()| true)
-        .unwrap_or_else(|error| {
-            mobile_error(format_args!("Whisker mobile resume failed: {error}"));
-            false
-        })
+    if mobile.runtime.is_running() {
+        let waiting = Rc::clone(&mobile);
+        mobile.runtime.after_current_work(move || {
+            waiting.resume();
+        });
+        return true;
+    }
+    mobile.resume()
 }
 
+/// Closes the window. No callback of the Host is called after this returns, even when Rust is still
+/// running below the caller and the application ends only after that.
+///
 /// # Safety
 /// `handle` must be live and must not be used after this call.
 pub unsafe fn destroy(handle: *mut c_void) {
     if handle.is_null() {
         return;
     }
-    let mut mobile = unsafe { Box::from_raw(handle.cast::<MobileRuntime>()) };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    let _ = with_module_host(&modules, || mobile.runtime.unmount());
+    // SAFETY: the handle owns the strong count that `create` gave it.
+    let mobile = unsafe { Rc::from_raw(handle.cast_const().cast::<MobileRuntime>()) };
+    if !mobile.runtime.is_running() {
+        mobile.unmount();
+        mobile.host.close();
+        return;
+    }
+    mobile.modules.detach();
+    mobile.runtime.set_host(std::ptr::null_mut());
+    mobile.host.close();
+    let waiting = Rc::clone(&mobile);
+    mobile.runtime.after_current_work(move || waiting.unmount());
 }
 
 /// # Safety
@@ -413,7 +492,8 @@ pub unsafe fn dispatch_event(
     name_len: usize,
     detail: *const WhiskerValueRaw,
 ) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_ref() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
     let Some(node) = NodeId::new(node) else {
@@ -435,8 +515,7 @@ pub unsafe fn dispatch_event(
         target: Some(node),
         detail: unsafe { decode_value(detail) },
     };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    with_module_host(&modules, || mobile.runtime.dispatch_input(&event))
+    with_module_host(&mobile.modules, || mobile.runtime.dispatch_input(&event))
         .map(|value| value.consumed)
         .unwrap_or_else(|error| {
             eprintln!("Whisker mobile event failed: {error}");
@@ -465,7 +544,8 @@ pub unsafe fn dispatch_pointer(
     scroll_offsets: *const f32,
     scroll_count: usize,
 ) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_ref() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
     let Some(event) = mobile_pointer_event(
@@ -485,8 +565,7 @@ pub unsafe fn dispatch_pointer(
     else {
         return false;
     };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    with_module_host(&modules, || {
+    with_module_host(&mobile.modules, || {
         mobile
             .runtime
             .dispatch_input_with_presentation(&event, &presentation)
@@ -520,7 +599,8 @@ pub unsafe fn dispatch_wheel(
     scroll_offsets: *const f32,
     scroll_count: usize,
 ) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_ref() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
     let Some(presentation) =
@@ -551,8 +631,7 @@ pub unsafe fn dispatch_wheel(
         target: None,
         detail: WhiskerValue::map(detail),
     };
-    let modules = std::rc::Rc::clone(&mobile.modules);
-    with_module_host(&modules, || {
+    with_module_host(&mobile.modules, || {
         mobile
             .runtime
             .dispatch_input_with_presentation(&event, &presentation)
@@ -654,7 +733,8 @@ pub unsafe fn dispatch_module_event(
     event_len: usize,
     payload: *const WhiskerValueRaw,
 ) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_ref() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
     if module.is_null() || module_len == 0 || event.is_null() || event_len == 0 {
@@ -684,7 +764,8 @@ pub unsafe fn dispatch_resource_event(
     handle: *mut c_void,
     event: *const MobileResourceEvent,
 ) -> bool {
-    let Some(mobile) = (unsafe { handle.cast::<MobileRuntime>().as_ref() }) else {
+    // SAFETY: the caller guarantees the handle.
+    let Some(mobile) = (unsafe { borrow(handle) }) else {
         return false;
     };
     let Some(event) = (unsafe { event.as_ref() }).and_then(decode_resource_event) else {
@@ -701,8 +782,117 @@ pub unsafe fn dispatch_resource_event(
 }
 
 impl MobileRuntime {
-    fn drain_resource_commands(&mut self) {
+    fn start(
+        &self,
+        content: impl FnOnce() -> Element + 'static,
+        bootstrap: impl FnOnce(&MobileBootstrap) -> bool,
+    ) -> bool {
+        if !self.host.is_open() {
+            return false;
+        }
+        if let Err(error) = with_module_host(&self.modules, || self.runtime.mount(content)) {
+            mobile_error(format_args!("Whisker mobile mount failed: {error}"));
+            return false;
+        }
+        let registrations = self.runtime.surface().element_registrations();
+        if !bootstrap(&MobileBootstrapOwned::new(&registrations).value) {
+            self.unmount();
+            return false;
+        }
+        self.drain_resource_commands();
+        true
+    }
+
+    fn tick(&self, timestamp_ms: f64, viewport: Viewport) -> bool {
+        if let Err(error) = with_module_host(&self.modules, || {
+            self.hot_reload.borrow_mut().apply(&self.runtime)
+        }) {
+            mobile_error(format_args!("Whisker mobile hot reload failed: {error}"));
+        }
+        // Hot reload can end with a pause or a destroy that waited for it.
+        if self.runtime.lifecycle() != RuntimeLifecycle::Running {
+            return true;
+        }
+        let mut frame = self.frame.borrow_mut();
+        let MobileFrameState {
+            measurement,
+            sink,
+            environment_epoch,
+            viewport_epoch,
+            viewport: current,
+            retrying_failed_frame,
+        } = &mut *frame;
+        if *current != viewport {
+            *current = viewport;
+            *environment_epoch = environment_epoch.saturating_add(1);
+            *viewport_epoch = viewport_epoch.saturating_add(1);
+        }
+        let result = with_module_host(&self.modules, || {
+            self.runtime.drive_frame(
+                timestamp_ms,
+                viewport.environment(),
+                *environment_epoch,
+                *viewport_epoch,
+                measurement,
+                sink,
+                LayoutOptions::default(),
+            )
+        });
+        if !self.host.is_open() {
+            return true;
+        }
+        let idle = match result {
+            Ok(drive) => {
+                self.hot_reload.borrow().record_frame(drive.timing);
+                *retrying_failed_frame = false;
+                !drive.needs_frame
+            }
+            Err(error) => {
+                mobile_error(format_args!("Whisker mobile frame failed: {error}"));
+                std::mem::replace(retrying_failed_frame, true)
+            }
+        };
+        drop(frame);
+        self.drain_resource_commands();
+        idle
+    }
+
+    fn drive_background(&self) {
+        if let Err(error) = with_module_host(&self.modules, || self.runtime.drive_background()) {
+            mobile_error(format_args!(
+                "Whisker mobile background work failed: {error}"
+            ));
+        }
+        self.drain_resource_commands();
+    }
+
+    fn pause(&self) -> bool {
+        with_module_host(&self.modules, || self.runtime.pause())
+            .map(|()| true)
+            .unwrap_or_else(|error| {
+                mobile_error(format_args!("Whisker mobile pause failed: {error}"));
+                false
+            })
+    }
+
+    fn resume(&self) -> bool {
+        with_module_host(&self.modules, || self.runtime.resume())
+            .map(|()| true)
+            .unwrap_or_else(|error| {
+                mobile_error(format_args!("Whisker mobile resume failed: {error}"));
+                false
+            })
+    }
+
+    fn unmount(&self) {
+        let _ = with_module_host(&self.modules, || self.runtime.unmount());
+    }
+
+    fn drain_resource_commands(&self) {
         for command in self.runtime.surface().take_resource_commands() {
+            if !self.host.is_open() {
+                return;
+            }
             if self.resources.send(&command) {
                 continue;
             }
@@ -725,5 +915,7 @@ impl MobileRuntime {
     }
 }
 
+#[cfg(test)]
+mod nested_tests;
 #[cfg(test)]
 mod tests;

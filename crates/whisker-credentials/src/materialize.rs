@@ -9,7 +9,30 @@
 //! not into `gen/` or the credentials dir.
 
 use anyhow::{Context, Result};
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Removes this process's staging directories; only for the CLI's signal path,
+/// after builds have stopped.
+pub fn cleanup_staging() -> Result<()> {
+    let mut staging = STAGING.lock().unwrap_or_else(|error| error.into_inner());
+    let mut failure = None;
+    staging.retain(|path| match std::fs::remove_dir_all(path) {
+        Ok(()) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            failure = Some(error);
+            true
+        }
+    });
+    match failure {
+        Some(error) => Err(error).context("remove plaintext credential staging"),
+        None => Ok(()),
+    }
+}
 
 /// Guard owning the staging directory. Keep it alive for the whole
 /// build; everything under it disappears on drop.
@@ -19,6 +42,7 @@ pub struct MaterializedDir {
 
 impl MaterializedDir {
     pub fn new() -> Result<Self> {
+        let mut staging = STAGING.lock().unwrap_or_else(|error| error.into_inner());
         let dir = tempfile::Builder::new()
             .prefix("whisker-credentials-")
             .tempdir()
@@ -29,6 +53,7 @@ impl MaterializedDir {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
                 .context("chmod 700 credential staging dir")?;
         }
+        staging.push(dir.path().to_path_buf());
         Ok(Self { dir })
     }
 
@@ -43,21 +68,50 @@ impl MaterializedDir {
     /// permissions. Returns the absolute path to hand to
     /// xcodebuild / gradle.
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let _staging = STAGING.lock().unwrap_or_else(|error| error.into_inner());
+        anyhow::ensure!(
+            std::path::Path::new(name).components().count() == 1
+                && matches!(
+                    std::path::Path::new(name).components().next(),
+                    Some(std::path::Component::Normal(_))
+                ),
+            "credential staging names must be single file names"
+        );
         let path = self.dir.path().join(name);
-        std::fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("chmod 600 {}", path.display()))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options
+            .open(&path)
+            .context("create credential staging file")?;
+        file.write_all(bytes)
+            .context("write credential staging file")?;
         Ok(path)
+    }
+}
+
+impl Drop for MaterializedDir {
+    fn drop(&mut self) {
+        let mut staging = STAGING.lock().unwrap_or_else(|error| error.into_inner());
+        staging.retain(|path| path != self.dir.path());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_never_overwrites_existing_paths() {
+        let dir = MaterializedDir::new().unwrap();
+        let path = dir.write("secret.p8", b"original").unwrap();
+        assert!(dir.write("secret.p8", b"replacement").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
 
     #[test]
     fn files_are_owner_only_and_deleted_on_drop() {

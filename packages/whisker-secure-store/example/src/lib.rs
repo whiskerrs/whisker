@@ -8,7 +8,6 @@
 use whisker::css::{FlexDirection, FontWeight};
 use whisker::prelude::*;
 use whisker::runtime::view::Element;
-use whisker_secure_store::WhiskerSecureStore;
 
 const BG: u32 = 0x101012;
 const FG: u32 = 0xf0f0f3;
@@ -18,26 +17,25 @@ pub fn app() -> Element {
     let log = RwSignal::new("running secure-store round-trip…".to_string());
 
     on_mount(move || {
-        let key = "demo.session".to_string();
-        let secret = "tok_abc.dpop_xyz".to_string();
+        let key = "demo.session";
+        let secret = "tok_abc.dpop_xyz";
         let mut out = String::new();
 
-        match WhiskerSecureStore::save(key.clone(), secret.clone()) {
-            Ok(true) => out.push_str("save: ok\n"),
-            Ok(false) => out.push_str("save: returned false\n"),
+        match whisker_secure_store::save(key, secret) {
+            Ok(()) => out.push_str("save: ok\n"),
             Err(e) => out.push_str(&format!("save: ERROR {e}\n")),
         }
-        match WhiskerSecureStore::load(key.clone()) {
+        match whisker_secure_store::load(key) {
             Ok(Some(v)) if v == secret => out.push_str("load: matches saved value\n"),
             Ok(Some(v)) => out.push_str(&format!("load: MISMATCH {v}\n")),
             Ok(None) => out.push_str("load: None (expected a value)\n"),
             Err(e) => out.push_str(&format!("load: ERROR {e}\n")),
         }
-        match WhiskerSecureStore::remove(key.clone()) {
+        match whisker_secure_store::remove(key) {
             Ok(()) => out.push_str("remove: ok\n"),
             Err(e) => out.push_str(&format!("remove: ERROR {e}\n")),
         }
-        match WhiskerSecureStore::load(key.clone()) {
+        match whisker_secure_store::load(key) {
             Ok(None) => out.push_str("load after remove: None (correct)\n"),
             Ok(Some(v)) => out.push_str(&format!("load after remove: STILL PRESENT {v}\n")),
             Err(e) => out.push_str(&format!("load after remove: ERROR {e}\n")),

@@ -1,6 +1,7 @@
 //! Runtime ownership of one retained semantic surface.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
@@ -13,7 +14,7 @@ use crate::background_resources::{
     BackgroundProjection, BackgroundResourceError, BackgroundResourceManager,
 };
 use crate::element::ElementTag;
-use crate::event::Dataset;
+use crate::module_object::{ViewStyle, ViewStyles};
 use crate::transform_interpolation::interpolate_transform_style;
 #[cfg(test)]
 use crate::transform_interpolation::{identity_transform_function, interpolate_transform_function};
@@ -21,41 +22,72 @@ use crate::value::WhiskerValue;
 use crate::view::{BindType, DynRenderer, Element, LayoutObservation, with_installed_renderer};
 use whisker_engine::whisker_layout::LayoutSize;
 use whisker_engine::whisker_protocol::{
-    Accessibility, BoxPaint, ElementRegistration, ElementSchema, ElementTypeId, ElementValueKind,
+    Accessibility, BoxPaint, CommandId, ElementRegistration, ElementTypeId, ElementValueKind,
     HitTestBehavior, HostPresentationUpdate, InputEvent, InputEventError, InputPoint, LayoutRect,
-    MeasurementReady, NodeId, PaintColor, PointerInput, ResourceCommand, ResourceEvent, ResourceId,
-    ResourceMessageError, SurfaceId,
+    MeasurementReady, NodeId, PaintColor, PaintImage, PointerInput, PropertyId, ResourceCommand,
+    ResourceEvent, ResourceId, ResourceMessageError, SurfaceId,
 };
 #[cfg(test)]
 use whisker_engine::whisker_style::ComputedTransformFunction;
 use whisker_engine::whisker_style::{
     AnimationValue, ComputedFlexBasis, ComputedLayoutStyle, ComputedLengthPercentage,
-    ComputedLengthPercentageAuto, ComputedSizeValue, ComputedTransformStyle,
+    ComputedLengthPercentageAuto, ComputedSizeValue, ComputedStyle, ComputedTransformStyle,
     ComputedTransitionProperty, InheritedStyle, MotionDirection, MotionEasing, MotionFillMode,
     MotionIterationCount, MotionPlayState, ResolvedNodeStyle, SpecifiedStyle, StyleEnvironment,
     StyleNumber, StyleProperty, StyleResolutionError, resolve_style,
 };
 use whisker_engine::{
     DeferredMeasurementApply, FrameSink, LayoutError, LayoutOptions, LayoutProgress,
-    MeasurementProvider, PlainTextInput, SurfaceEngine, SurfaceError, SurfacePresentError,
-    lower_color, lower_paint, lower_transform,
+    MeasurementProvider, PlainTextInput, PreparedBackgroundLayers, PreparedStyle, PreparedText,
+    SceneError, SurfaceEngine, SurfaceError, SurfacePresentError, lower_color, lower_paint,
+    lower_text_style, lower_transform,
 };
 
-mod module_measurement;
+mod view_measurement;
 
+#[cfg(test)]
+mod failed_update_tests;
 #[cfg(test)]
 mod frame_applied_tests;
 
+#[cfg(test)]
+mod leaf_style_tests;
+#[cfg(test)]
+mod undeclared_member_tests;
+#[cfg(test)]
+mod view_operation_tests;
+
 const MAX_LIST_LAYOUT_PASSES: usize = 4;
+
+type LeafStyleUpdate = (Element, NodeId, ResolvedNodeStyle);
+
+/// Validated changes for a set of subtrees, not yet applied to the surface.
+struct SubtreePlan<'a> {
+    nodes: Vec<NodeUpdate>,
+    resolved: Vec<(Element, ResolvedNodeStyle)>,
+    background_resources: Cow<'a, BackgroundResourceManager>,
+    externally_used: Option<FxHashSet<ResourceId>>,
+    resource_commands: Vec<ResourceCommand>,
+}
+
+struct NodeUpdate {
+    node: NodeId,
+    style: PreparedStyle,
+    text_style: Option<whisker_protocol::TextStyleSnapshot>,
+    view_styles: Vec<(PropertyId, WhiskerValue)>,
+    background: Option<PreparedBackgroundLayers>,
+    text: Option<TextUpdate>,
+}
+
+struct TextUpdate {
+    selectable: Option<bool>,
+    event_mask: u64,
+    content: PreparedText,
+}
 
 /// A mutation emitted by `render!` that could not enter the retained surface.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RuntimeBindingError {
-    /// A payload builder requires a leaf element with Custom measurement.
-    InvalidMeasurementBinding {
-        /// Element with an incompatible schema.
-        element: Element,
-    },
     /// Logical text content could not be lowered into a valid paragraph.
     InvalidParagraph {
         /// Element whose content failed validation.
@@ -369,6 +401,7 @@ impl<MeasurementError: Error + 'static> Error for RuntimeLayoutError<Measurement
 /// call `set_root`, and then drive Host measurement through this handle.
 #[derive(Clone)]
 pub struct SurfaceRuntime {
+    id: SurfaceId,
     state: Rc<RefCell<BindingState>>,
 }
 
@@ -412,16 +445,17 @@ impl SurfaceRuntime {
         protocol: whisker_protocol::ProtocolVersion,
     ) -> Self {
         Self {
+            id: surface,
             state: Rc::new(RefCell::new(BindingState {
                 surface: SurfaceEngine::with_protocol(surface, protocol),
                 environment,
                 registry,
-                next_element: 0,
+                last_element: None,
                 elements: FxHashMap::default(),
                 node_elements: FxHashMap::default(),
                 text_layout_observed: FxHashSet::default(),
                 frame_applied_callbacks: FxHashMap::default(),
-                module_measurements: FxHashMap::default(),
+                view_measurements: FxHashMap::default(),
                 #[cfg(debug_assertions)]
                 text_style_diagnostics: RefCell::new(HashSet::new()),
                 presented_paragraphs: FxHashMap::default(),
@@ -441,7 +475,7 @@ impl SurfaceRuntime {
                 base_resolutions: FxHashMap::default(),
                 initial_inherited: RefCell::new(None),
                 #[cfg(test)]
-                surface_snapshot_count: 0,
+                subtree_commit_count: 0,
                 #[cfg(test)]
                 style_resolution_count: std::cell::Cell::new(0),
                 #[cfg(test)]
@@ -457,7 +491,7 @@ impl SurfaceRuntime {
 
     /// Returns the semantic surface identifier.
     pub fn surface(&self) -> SurfaceId {
-        self.state.borrow().surface.surface()
+        self.id
     }
 
     // List observers may invalidate the last layout pass. Keep driving those
@@ -476,6 +510,21 @@ impl SurfaceRuntime {
     /// Returns whether the scene held back a sub-pixel change it must still send exactly.
     pub fn has_deferred_presentation(&self) -> bool {
         self.state.borrow().surface.has_deferred_presentation()
+    }
+
+    /// `None` while a frame is being laid out or presented.
+    pub(crate) fn settled_revision(&self) -> Option<u64> {
+        let state = self.state.try_borrow().ok()?;
+        Some(state.surface.scene().accepted_revision())
+    }
+
+    /// Records where native scrollers are, without an event.
+    pub(crate) fn apply_presentation(
+        &self,
+        presentation: &[HostPresentationUpdate],
+    ) -> Result<(), RuntimeInputError> {
+        validate_presentation(presentation)?;
+        self.state.borrow_mut().apply_presentation(presentation)
     }
 
     /// Returns the element contracts negotiated by this surface runtime.
@@ -499,13 +548,13 @@ impl SurfaceRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn reset_surface_snapshot_count(&self) {
-        self.state.borrow_mut().surface_snapshot_count = 0;
+    pub(crate) fn reset_subtree_commit_count(&self) {
+        self.state.borrow_mut().subtree_commit_count = 0;
     }
 
     #[cfg(test)]
-    pub(crate) fn surface_snapshot_count(&self) -> usize {
-        self.state.borrow().surface_snapshot_count
+    pub(crate) fn subtree_commit_count(&self) -> usize {
+        self.state.borrow().subtree_commit_count
     }
 
     /// Returns the environment used for viewport-relative style resolution.
@@ -515,6 +564,20 @@ impl SurfaceRuntime {
 
     pub(crate) fn begin_mutation_batch(&self) {
         self.state.borrow_mut().begin_mutation_batch();
+    }
+
+    /// Puts the queued operations of Views after the props of this frame.
+    pub(crate) fn send_view_operations(&self) -> Result<(), RuntimeBindingError> {
+        let mut state = self.state.borrow_mut();
+        for (element, member, arguments) in crate::view::renderer::take_view_operations() {
+            // The View may have left the screen since.
+            let entry = state.elements.get(&element);
+            let target = entry.and_then(|it| Some((it.node?, it.kind.view_command(member))));
+            if let Some((node, command)) = target {
+                state.surface.invoke_command(node, command, arguments)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn finish_mutation_batch(&self) -> Result<(), RuntimeBindingError> {
@@ -606,8 +669,15 @@ impl SurfaceRuntime {
 
     /// Forgets every pointer that is down. Hosts end no pointer stream when
     /// the surface stops receiving input, so the owner calls this instead.
+    ///
+    /// Does nothing (and does not wake the runtime) when no pointer is down or
+    /// captured: background drives call this every time, and an unconditional
+    /// wake would schedule the next background drive forever.
     pub(crate) fn clear_active_pointers(&self) {
         let mut state = self.state.borrow_mut();
+        if state.active_pointers.is_empty() && !state.surface.has_pointer_captures() {
+            return;
+        }
         state.active_pointers.clear();
         let result = state
             .surface
@@ -701,30 +771,9 @@ impl SurfaceRuntime {
                 });
             }
             event.validate().map_err(RuntimeInputError::InvalidInput)?;
-            for update in presentation {
-                if !update.is_valid() {
-                    return Err(RuntimeInputError::InvalidPresentation);
-                }
-            }
+            validate_presentation(presentation)?;
             track_active_pointer(&mut state.active_pointers, event);
-            for update in presentation {
-                match *update {
-                    HostPresentationUpdate::ScrollOffset { node, offset } => {
-                        // The Host can observe a scroll callback immediately
-                        // before a committed frame removes that native node.
-                        // Keep newer updates in the same coalesced batch and
-                        // route the input against the current retained scene.
-                        if state.surface.node(node).is_none() {
-                            continue;
-                        }
-                        state
-                            .surface
-                            .update_host_scroll_offset(node, [offset.x, offset.y])
-                            .map_err(RuntimeBindingError::from)
-                            .map_err(RuntimeInputError::Binding)?;
-                    }
-                }
-            }
+            state.apply_presentation(presentation)?;
             let root = state.root.ok_or(RuntimeInputError::MissingRoot)?;
             if event.kind == whisker_protocol::InputEventKind::Wheel {
                 match state.plan_wheel(root, event)? {
@@ -896,7 +945,7 @@ impl SurfaceRuntime {
     ) -> Result<(), RuntimeResourceError> {
         let mut state = self.state.borrow_mut();
         state.enqueue_resource_command(command, false)?;
-        crate::runtime_wake::wake_runtime();
+        crate::runtime_wake::wake_window();
         Ok(())
     }
 
@@ -950,7 +999,8 @@ impl SurfaceRuntime {
         if state.background_resources.owns(resource) {
             // This only changes manager state. Scene mutation is intentionally
             // deferred to drive_layout/present, outside the Host callback.
-            debug_assert!(state.background_resources.apply_event(event));
+            let known = state.background_resources.apply_event(event);
+            debug_assert!(known);
         }
         state
             .resource_events
@@ -984,12 +1034,22 @@ impl SurfaceRuntime {
                 .flush_background_projections()
                 .map_err(RuntimeLayoutError::Binding)?;
             state
-                .flush_module_measurements()
+                .flush_view_measurements()
                 .map_err(RuntimeLayoutError::Binding)?;
             let root = state.root.ok_or(RuntimeLayoutError::MissingRoot)?;
-            let layout = state
-                .surface
-                .drive_layout(root, viewport, environment_epoch, provider, options)
+            let BindingState {
+                surface,
+                node_elements,
+                view_measurements,
+                ..
+            } = &mut *state;
+            let mut provider = view_measurement::ViewMeasurer {
+                host: provider,
+                elements: node_elements,
+                views: view_measurements,
+            };
+            let layout = surface
+                .drive_layout(root, viewport, environment_epoch, &mut provider, options)
                 .map_err(RuntimeLayoutError::Measurement)?;
             let transform_updates =
                 BindingState::active_transform_updates(&state.elements, &state.surface);
@@ -1144,14 +1204,16 @@ impl SurfaceRuntime {
                 Vec::new()
             };
         drop(state);
-        with_installed_renderer(self.renderer(), || {
-            for (callback, revision) in applied_callbacks {
-                callback(revision);
-            }
-            for (callback, body) in notifications {
-                callback(body);
-            }
-        });
+        if !applied_callbacks.is_empty() || !notifications.is_empty() {
+            with_installed_renderer(self.renderer(), || {
+                for (callback, revision) in applied_callbacks {
+                    callback(revision);
+                }
+                for (callback, body) in notifications {
+                    callback(body);
+                }
+            });
+        }
         Ok(presentation)
     }
 
@@ -1235,7 +1297,6 @@ struct BoundElement {
     text: Option<PlainTextInput>,
     raw_text: String,
     id: String,
-    dataset: BTreeMap<String, WhiskerValue>,
     accessibility: Accessibility,
     listeners: HashMap<String, Vec<RuntimeListener>>,
     last_text_layout: Option<WhiskerValue>,
@@ -1245,6 +1306,7 @@ struct BoundElement {
     layout_observers: Option<Box<LayoutObservers>>,
     layout_batch_end_observers: Vec<Rc<dyn Fn() + 'static>>,
     style_initialized: bool,
+    view_styles: ViewStyles,
     opacity_transition: Option<Box<ActiveTransition<f32>>>,
     color_transitions: Option<Box<ActiveColorTransitions>>,
     text_color_transition: Option<Box<ActiveTransition<RgbaColor>>>,
@@ -1255,7 +1317,7 @@ struct BoundElement {
 }
 
 // One result per element. The base style is immutable; parent values and
-// environment are compared explicitly, including during speculative batches.
+// environment are compared explicitly.
 #[derive(Clone)]
 struct CachedStyleResolution {
     specified: SpecifiedStyle,
@@ -1315,12 +1377,52 @@ impl BoundElementKind {
             Self::Registered { registration } => Some(registration),
         }
     }
+
+    /// The property that carries a member of a View, and whether the View is written in C++,
+    /// where each has its own registration.
+    fn view_property(&self, member: u32) -> (PropertyId, bool) {
+        let registration = self.registration();
+        let declared = PropertyId::new(member)
+            .filter(|id| registration.is_some_and(|it| it.property(*id).is_some()));
+        (
+            declared.unwrap_or(PropertyId::view_member(member)),
+            declared.is_some(),
+        )
+    }
+
+    /// The command that carries an operation of a View.
+    fn view_command(&self, member: u32) -> CommandId {
+        let registration = self.registration();
+        CommandId::new(member)
+            .filter(|id| registration.is_some_and(|it| it.command(*id).is_some()))
+            .unwrap_or(CommandId::view_member(member))
+    }
 }
 
 impl BoundElement {
     fn effective_specified(&self) -> SpecifiedStyle {
         self.base_specified.clone().merge(self.specified.clone())
     }
+
+    fn view_style_values(&self, style: &ComputedStyle) -> Vec<(PropertyId, WhiskerValue)> {
+        let styles = self.view_styles.iter();
+        styles
+            .map(|&(view_style, member)| {
+                let (property, is_cpp) = self.kind.view_property(member);
+                (property, view_style.value(style, is_cpp, view_color))
+            })
+            .collect()
+    }
+
+    fn color_property(&self) -> Option<PropertyId> {
+        let mut styles = self.view_styles.iter();
+        let (_, member) = styles.find(|(style, _)| *style == ViewStyle::Color)?;
+        Some(self.kind.view_property(*member).0)
+    }
+}
+
+fn view_color(color: &whisker_engine::whisker_style::ColorValue) -> i64 {
+    RgbaColor::from_paint(&lower_color(color)).map_or(0xff00_0000, RgbaColor::argb)
 }
 
 fn active_transform_origin(
@@ -1379,13 +1481,13 @@ struct BindingState {
     surface: SurfaceEngine,
     environment: StyleEnvironment,
     registry: ElementRegistry,
-    next_element: u32,
+    last_element: Option<u32>,
     elements: FxHashMap<Element, BoundElement>,
     node_elements: FxHashMap<NodeId, Element>,
     text_queries: Rc<RefCell<crate::text_query::Queries>>,
     text_layout_observed: FxHashSet<Element>,
     frame_applied_callbacks: FxHashMap<Element, Vec<FrameAppliedCallback>>,
-    module_measurements: FxHashMap<Element, module_measurement::Binding>,
+    view_measurements: FxHashMap<Element, view_measurement::Binding>,
     #[cfg(debug_assertions)]
     text_style_diagnostics: RefCell<
         HashSet<(
@@ -1411,7 +1513,7 @@ struct BindingState {
     base_resolutions: FxHashMap<ElementTypeId, (StyleEnvironment, ResolvedNodeStyle)>,
     initial_inherited: RefCell<Option<(StyleEnvironment, InheritedStyle)>>,
     #[cfg(test)]
-    surface_snapshot_count: usize,
+    subtree_commit_count: usize,
     #[cfg(test)]
     style_resolution_count: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -1442,7 +1544,39 @@ struct EnvironmentStyleUpdate {
     text: Option<PlainTextInput>,
 }
 
+fn validate_presentation(presentation: &[HostPresentationUpdate]) -> Result<(), RuntimeInputError> {
+    if presentation.iter().all(|update| update.is_valid()) {
+        Ok(())
+    } else {
+        Err(RuntimeInputError::InvalidPresentation)
+    }
+}
+
 impl BindingState {
+    fn apply_presentation(
+        &mut self,
+        presentation: &[HostPresentationUpdate],
+    ) -> Result<(), RuntimeInputError> {
+        for update in presentation {
+            match *update {
+                HostPresentationUpdate::ScrollOffset { node, offset } => {
+                    // The Host can observe a scroll callback immediately
+                    // before a committed frame removes that native node.
+                    // Keep newer updates in the same coalesced batch and
+                    // route the input against the current retained scene.
+                    if self.surface.node(node).is_none() {
+                        continue;
+                    }
+                    self.surface
+                        .update_host_scroll_offset(node, [offset.x, offset.y])
+                        .map_err(RuntimeBindingError::from)
+                        .map_err(RuntimeInputError::Binding)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn target_value(&self, node: NodeId) -> WhiskerValue {
         let element = self.node_elements.get(&node).copied();
         element.map_or(WhiskerValue::Null, |element| {
@@ -1473,14 +1607,6 @@ impl BindingState {
                 WhiskerValue::String(metadata.map(|entry| entry.id.clone()).unwrap_or_default()),
             ),
             ("uid", WhiskerValue::Int(uid as i64)),
-            (
-                "dataset",
-                WhiskerValue::Map(
-                    metadata
-                        .map(|entry| entry.dataset.clone())
-                        .unwrap_or_default(),
-                ),
-            ),
         ])
     }
 
@@ -1585,7 +1711,7 @@ impl BindingState {
 
     fn record(&mut self, result: Result<(), RuntimeBindingError>) {
         match result {
-            Ok(()) => crate::runtime_wake::wake_runtime(),
+            Ok(()) => crate::runtime_wake::wake_window(),
             Err(error) if self.error.is_none() => self.error = Some(error),
             Err(_) => {}
         }
@@ -1665,16 +1791,20 @@ impl BindingState {
         if projections.is_empty() {
             return Ok(());
         }
-        let mut surface = self.surface.clone();
-        for BackgroundProjection { node, layers } in &projections {
+        let prepared = projections
+            .iter()
             // A node can be released between completion delivery and the next
             // safe boundary. `remove_nodes` normally removes its dirty bit,
             // while this guard keeps the boundary robust to duplicate release.
-            if surface.node(*node).is_some() {
-                surface.set_background_layers(*node, layers.clone())?;
-            }
+            .filter(|projection| self.surface.node(projection.node).is_some())
+            .map(|BackgroundProjection { node, layers }| {
+                self.surface
+                    .prepare_background_layers(*node, layers.clone(), None)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for layers in prepared {
+            self.surface.apply_background_layers(layers);
         }
-        self.surface = surface;
         self.background_resources
             .commit_dirty_projections(&projections);
         Ok(())
@@ -1712,6 +1842,10 @@ impl BindingState {
             surface.update_computed_style(node, update.resolved.computed())?;
             if self.element(update.element)?.kind.receives_text_style() {
                 surface.set_text_style(node, update.resolved.computed())?;
+            }
+            let entry = self.element(update.element)?;
+            for (property, value) in entry.view_style_values(update.resolved.computed()) {
+                surface.set_property(node, property, value)?;
             }
             let background = background_resources.reconcile_node(
                 node,
@@ -1823,11 +1957,10 @@ impl BindingState {
         &mut self,
         registration: Option<ElementRegistration>,
     ) -> Result<Element, RuntimeBindingError> {
-        if self.next_element == u32::MAX {
-            return Err(RuntimeBindingError::ElementIdExhausted);
-        }
-        let handle = Element::from_raw(self.next_element);
-        self.next_element += 1;
+        let id = crate::window::next_element_id(self.last_element)
+            .ok_or(RuntimeBindingError::ElementIdExhausted)?;
+        self.last_element = Some(id);
+        let handle = Element::from_raw(id);
         let (kind, node, base_specified, resolved, text) = if let Some(registration) = registration
         {
             let base_specified = self.registry.base_style(&registration).clone();
@@ -1881,7 +2014,6 @@ impl BindingState {
                 text,
                 raw_text: String::new(),
                 id: String::new(),
-                dataset: BTreeMap::new(),
                 accessibility: Accessibility::default(),
                 listeners: HashMap::new(),
                 last_text_layout: None,
@@ -1891,6 +2023,7 @@ impl BindingState {
                 layout_observers: None,
                 layout_batch_end_observers: Vec::new(),
                 style_initialized: false,
+                view_styles: &[],
                 opacity_transition: None,
                 color_transitions: None,
                 text_color_transition: None,
@@ -2127,17 +2260,27 @@ impl BindingState {
                 current = self.elements.get(&element).and_then(|entry| entry.parent);
             }
         }
+        if let Some(updates) = self.leaf_style_updates(&roots, &dirty_paths)? {
+            for (element, node, resolved) in updates {
+                self.surface
+                    .update_computed_style(node, resolved.computed())?;
+                self.element_mut(element)?.resolved = Some(resolved);
+            }
+            return Ok(());
+        }
         #[cfg(test)]
         {
-            self.surface_snapshot_count += 1;
+            self.subtree_commit_count += 1;
         }
-        // One speculative snapshot preserves the existing all-or-nothing
-        // lowering contract for every dirty root in this event.
-        let mut surface = self.surface.clone();
-        let mut background_resources = self.background_resources.clone();
-        let externally_used = self.externally_used_resource_ids();
-        let mut updates = Vec::new();
-        let mut resource_commands = Vec::new();
+        // Everything that can fail runs before the first retained mutation, so a
+        // rejected style leaves no part of the batch applied.
+        let mut plan = SubtreePlan {
+            nodes: Vec::new(),
+            resolved: Vec::new(),
+            background_resources: Cow::Borrowed(&self.background_resources),
+            externally_used: None,
+            resource_commands: Vec::new(),
+        };
         for element in &roots {
             let parent_style = self
                 .element(*element)?
@@ -2145,38 +2288,110 @@ impl BindingState {
                 .and_then(|parent| self.elements.get(&parent))
                 .and_then(|parent| parent.resolved.as_ref())
                 .map(|resolved| resolved.inherited_for_children().clone());
-            self.prepare_subtree(
-                *element,
-                parent_style.as_ref(),
-                &mut surface,
-                &mut background_resources,
-                &externally_used,
-                &mut updates,
-                &mut resource_commands,
-                &dirty_paths,
-            )?;
+            self.prepare_subtree(*element, parent_style.as_ref(), &mut plan, &dirty_paths)?;
         }
-        Self::reapply_active_transitions(&self.elements, &mut surface)?;
-
-        self.surface = surface;
-        self.background_resources = background_resources;
-        for (element, resolved) in updates {
+        let SubtreePlan {
+            nodes,
+            resolved,
+            background_resources,
+            resource_commands,
+            ..
+        } = plan;
+        if let Cow::Owned(background_resources) = background_resources {
+            self.background_resources = background_resources;
+        }
+        for update in nodes {
+            Self::apply_node_update(&mut self.surface, update)?;
+        }
+        // The styles are committed by now, so an animation that cannot be drawn
+        // must not undo them; `step_motion` reports it on the next frame.
+        let _ = Self::reapply_active_transitions(&self.elements, &mut self.surface);
+        for (element, resolved) in resolved {
             self.element_mut(element)?.resolved = Some(resolved);
         }
         self.enqueue_automatic_commands(resource_commands);
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Resolves `roots` whose new style only changes their own retained
+    /// node's paint, or returns `None` when any root needs a subtree plan.
+    ///
+    /// The checks rule out every error `SurfaceEngine::update_computed_style`
+    /// can return, so the caller applies the batch in place without losing
+    /// all-or-nothing semantics.
+    fn leaf_style_updates(
+        &self,
+        roots: &[Element],
+        dirty_paths: &FxHashSet<Element>,
+    ) -> Result<Option<Vec<LeafStyleUpdate>>, RuntimeBindingError> {
+        if self.surface.scene().has_prepared_frame() {
+            return Ok(None);
+        }
+        let mut updates = Vec::with_capacity(roots.len());
+        for &element in roots {
+            let entry = self.element(element)?;
+            let (Some(node), Some(previous)) = (entry.node, entry.resolved.as_ref()) else {
+                return Ok(None);
+            };
+            let Some(retained) = self.surface.node(node) else {
+                return Ok(None);
+            };
+            if entry.kind.is_raw_text()
+                || entry.kind.is_rich_text()
+                || entry.kind.receives_text_style()
+                // The first values must go out even when no style changes.
+                || !entry.view_styles.is_empty()
+                || entry.text.is_some()
+                || has_active_transition(entry)
+                || !entry.animations.is_empty()
+                || entry.layout_transitions.is_some()
+                || entry.children.iter().any(|child| dirty_paths.contains(child))
+                // Radial layers are canonicalized against the box paint.
+                || retained
+                    .background_layers()
+                    .iter()
+                    .any(|layer| matches!(layer.image, PaintImage::RadialGradient { .. }))
+            {
+                return Ok(None);
+            }
+            let parent_style = entry
+                .parent
+                .and_then(|parent| self.elements.get(&parent))
+                .and_then(|parent| parent.resolved.as_ref())
+                .map(ResolvedNodeStyle::inherited_for_children);
+            let resolved =
+                self.resolve_node_style(element, &entry.specified, parent_style, self.environment)?;
+            let (before, after) = (previous.computed(), resolved.computed());
+            if previous.inherited_for_children() != resolved.inherited_for_children()
+                || before.paint().background_images != after.paint().background_images
+                || before.paint().background_layers != after.paint().background_layers
+                || self.surface.layout_tree().style(node) != Some(after.layout())
+            {
+                return Ok(None);
+            }
+            if let Some(geometry) = self
+                .surface
+                .last_layout()
+                .and_then(|layout| layout.get(node))
+                && lower_transform(
+                    &lower_paint(after.paint(), after.layout()).transform,
+                    geometry.border_box.width,
+                    geometry.border_box.height,
+                )
+                .is_none()
+            {
+                return Ok(None);
+            }
+            updates.push((element, node, resolved));
+        }
+        Ok(Some(updates))
+    }
+
     fn prepare_subtree(
         &self,
         element: Element,
         parent_style: Option<&InheritedStyle>,
-        surface: &mut SurfaceEngine,
-        background_resources: &mut BackgroundResourceManager,
-        externally_used: &FxHashSet<ResourceId>,
-        updates: &mut Vec<(Element, ResolvedNodeStyle)>,
-        resource_commands: &mut Vec<ResourceCommand>,
+        plan: &mut SubtreePlan<'_>,
         dirty_paths: &FxHashSet<Element>,
     ) -> Result<(), RuntimeBindingError> {
         let entry = self.element(element)?;
@@ -2186,43 +2401,69 @@ impl BindingState {
         let resolved =
             self.resolve_node_style(element, &entry.specified, parent_style, self.environment)?;
         if let Some(node) = entry.node {
-            surface.update_computed_style(node, resolved.computed())?;
-            if entry.kind.receives_text_style() {
-                surface.set_text_style(node, resolved.computed())?;
-            }
-            let background = background_resources.reconcile_node(
-                node,
-                &resolved.computed().paint().background_images,
-                &resolved.computed().paint().background_layers,
-                externally_used,
-            )?;
-            surface.set_background_layers(node, background.layers)?;
-            resource_commands.extend(background.commands);
-            if let Some(text) = &entry.text {
-                if let Some(selectable) = entry.text_selectable {
-                    surface.set_property(
-                        node,
-                        whisker_protocol::PropertyId::new(1).unwrap(),
-                        WhiskerValue::Bool(selectable),
-                    )?;
-                }
-                surface.set_event_mask(node, self.paragraph_event_mask(element))?;
-                let paragraph =
-                    self.compile_paragraph(element, text, &resolved, self.environment)?;
-                updates.extend(paragraph.resolved);
-                surface.set_rich_text(
+            let computed = resolved.computed();
+            let style = self.surface.prepare_computed_style(node, computed)?;
+            let text_style = entry
+                .kind
+                .receives_text_style()
+                .then(|| {
+                    let style = lower_text_style(computed);
+                    style
+                        .validate()
+                        .map_err(|error| SurfaceError::Scene(SceneError::InvalidText { error }))
+                        .map(|()| style)
+                })
+                .transpose()?;
+            let images = &computed.paint().background_images;
+            let background = if images.is_empty() && !plan.background_resources.tracks(node) {
+                None
+            } else {
+                let background = plan.background_resources.to_mut().reconcile_node(
                     node,
-                    &paragraph.input,
-                    resolved.computed(),
-                    &paragraph.runs,
-                    &paragraph.attachments,
+                    images,
+                    &computed.paint().background_layers,
+                    plan.externally_used
+                        .get_or_insert_with(|| self.externally_used_resource_ids()),
                 )?;
-            }
+                plan.resource_commands.extend(background.commands);
+                Some(self.surface.prepare_background_layers(
+                    node,
+                    background.layers,
+                    Some(&style),
+                )?)
+            };
+            let text = match &entry.text {
+                Some(text) => {
+                    let paragraph =
+                        self.compile_paragraph(element, text, &resolved, self.environment)?;
+                    plan.resolved.extend(paragraph.resolved);
+                    Some(TextUpdate {
+                        selectable: entry.text_selectable,
+                        event_mask: self.paragraph_event_mask(element),
+                        content: self.surface.prepare_rich_text(
+                            node,
+                            &paragraph.input,
+                            computed,
+                            &paragraph.runs,
+                            paragraph.attachments,
+                        )?,
+                    })
+                }
+                None => None,
+            };
+            plan.nodes.push(NodeUpdate {
+                node,
+                style,
+                text_style,
+                view_styles: entry.view_style_values(computed),
+                background,
+                text,
+            });
         }
         let inherited_changed = entry.resolved.as_ref().is_none_or(|previous| {
             previous.inherited_for_children() != resolved.inherited_for_children()
         });
-        updates.push((element, resolved.clone()));
+        plan.resolved.push((element, resolved.clone()));
         for child in &entry.children {
             if (entry.kind.is_rich_text() || inherited_changed || dirty_paths.contains(child))
                 && !self.element(*child)?.kind.is_raw_text()
@@ -2230,14 +2471,39 @@ impl BindingState {
                 self.prepare_subtree(
                     *child,
                     Some(resolved.inherited_for_children()),
-                    surface,
-                    background_resources,
-                    externally_used,
-                    updates,
-                    resource_commands,
+                    plan,
                     dirty_paths,
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    fn apply_node_update(
+        surface: &mut SurfaceEngine,
+        update: NodeUpdate,
+    ) -> Result<(), RuntimeBindingError> {
+        let node = update.node;
+        surface.apply_computed_style(update.style);
+        if let Some(style) = update.text_style {
+            surface.set_text_style_snapshot(node, style)?;
+        }
+        for (property, value) in update.view_styles {
+            surface.set_property(node, property, value)?;
+        }
+        if let Some(background) = update.background {
+            surface.apply_background_layers(background);
+        }
+        if let Some(text) = update.text {
+            if let Some(selectable) = text.selectable {
+                surface.set_property(
+                    node,
+                    whisker_protocol::PropertyId::new(1).unwrap(),
+                    WhiskerValue::Bool(selectable),
+                )?;
+            }
+            surface.set_event_mask(node, text.event_mask)?;
+            surface.apply_rich_text(text.content);
         }
         Ok(())
     }
@@ -2744,7 +3010,7 @@ mod input_tests {
             SurfaceId::new(91).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         runtime.mount(|| create_element(ElementTag::View)).unwrap();
         let root = surface.root().unwrap();
@@ -2880,7 +3146,7 @@ mod layout_observer_tests {
             SurfaceId::new(94).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let rows = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -2917,9 +3183,9 @@ mod layout_observer_tests {
             })
             .unwrap();
 
-        surface.reset_surface_snapshot_count();
+        surface.reset_subtree_commit_count();
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -2929,9 +3195,9 @@ mod layout_observer_tests {
             })
             .unwrap();
         assert_eq!(rows.borrow().len(), 24);
-        assert_eq!(surface.surface_snapshot_count(), 1);
+        assert_eq!(surface.subtree_commit_count(), 1);
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -2964,7 +3230,7 @@ mod layout_observer_tests {
             SurfaceId::new(96).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handle = Rc::new(Cell::new(None));
         runtime
@@ -2993,7 +3259,7 @@ mod layout_observer_tests {
                 }
             })
             .unwrap();
-        let result = runtime.with_context(|| {
+        let result = runtime.run(|| {
             surface.drive_layout(
                 LayoutSize::new(320.0, 480.0),
                 1,
@@ -3017,7 +3283,7 @@ mod layout_observer_tests {
             ));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3149,7 +3415,7 @@ mod layout_observer_tests {
             SurfaceId::new(96).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3187,7 +3453,7 @@ mod layout_observer_tests {
             SurfaceId::new(97).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3252,7 +3518,7 @@ mod layout_observer_tests {
             SurfaceId::new(95).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let handles = Rc::new(RefCell::new(Vec::new()));
         runtime
@@ -3381,7 +3647,7 @@ mod layout_observer_tests {
             SurfaceId::new(92).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let observed = Rc::new(Cell::new(0));
         let completed_batches = Rc::new(Cell::new(0));
@@ -3413,7 +3679,7 @@ mod layout_observer_tests {
 
         let mut provider = NoMeasurements;
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3429,7 +3695,7 @@ mod layout_observer_tests {
             set_specified_style(sibling.get().unwrap(), &absolute_box(30.0, 10.0));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3458,7 +3724,7 @@ mod layout_observer_tests {
             SurfaceId::new(93).unwrap(),
             StyleEnvironment::new(320.0, 480.0, 1.0, 14.0),
         );
-        let mut runtime =
+        let runtime =
             crate::RuntimeInstance::new(surface.clone(), crate::RuntimeWakeHandle::new(|| {}));
         let observations = Rc::new(RefCell::new(Vec::new()));
         let root_handle = Rc::new(Cell::new(None));
@@ -3485,7 +3751,7 @@ mod layout_observer_tests {
 
         let mut provider = NoMeasurements;
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3510,7 +3776,7 @@ mod layout_observer_tests {
             set_specified_style(root_handle.get().unwrap(), &hidden);
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,
@@ -3529,7 +3795,7 @@ mod layout_observer_tests {
             set_specified_style(root_handle.get().unwrap(), &absolute_box(100.0, 100.0));
         });
         runtime
-            .with_context(|| {
+            .run(|| {
                 surface.drive_layout(
                     LayoutSize::new(320.0, 480.0),
                     1,

@@ -32,7 +32,7 @@
 
 #define WHISKER_MOBILE_ABI_MAJOR 2
 
-#define WHISKER_MOBILE_ABI_MINOR 32
+#define WHISKER_MOBILE_ABI_MINOR 39
 
 #define WHISKER_FRAME_PROTOCOL_MAJOR 1
 
@@ -83,6 +83,43 @@
 #define WHISKER_POINTER_PEN 2
 
 #define WHISKER_POINTER_UNKNOWN 3
+
+#define WHISKER_MODULE_ARGUMENT_OBJECT 0
+
+#define WHISKER_MODULE_ARGUMENT_BOOL 1
+
+#define WHISKER_MODULE_ARGUMENT_TEXT 2
+
+/**
+ * The integer has the bits of an `f64`.
+ */
+#define WHISKER_MODULE_ARGUMENT_NUMBER 3
+
+/**
+ * A packed `Vec`, to which `text` points.
+ */
+#define WHISKER_MODULE_ARGUMENT_BYTES 4
+
+/**
+ * A `&[u8]`, to which `text` points during the call.
+ */
+#define WHISKER_MODULE_ARGUMENT_BORROWED 5
+
+/**
+ * The integer is the `module_data` of the window that the call belongs to, or 0.
+ */
+#define WHISKER_MODULE_ARGUMENT_WINDOW 6
+
+#define WHISKER_MODULE_ANSWER_BYTES 0
+
+#define WHISKER_MODULE_ANSWER_UTF8 1
+
+#define WHISKER_MODULE_ANSWER_UTF16 2
+
+/**
+ * Only for `whisker_module_finish`: the answer is the integer, or there is none.
+ */
+#define WHISKER_MODULE_ANSWER_NONE 3
 
 #define WHISKER_APPLY_ACCEPTED 0
 
@@ -149,6 +186,20 @@
 #define WHISKER_OP_TEXT_STYLE 27
 
 #define WHISKER_OP_ACCESSIBILITY 28
+
+/**
+ * Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
+ * each operation of a `#[whisker::view]`, in the order they apply.
+ *
+ * A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
+ * the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
+ * a text four for its length plus its UTF-8 bytes. A `&[u8]` is like a text. A `Vec` has four for
+ * its length in bytes and four for the number of its items, which are packed like the fields of
+ * data. Everything is little-endian and packed.
+ *
+ * The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
+ */
+#define WHISKER_OP_VIEWS 29
 
 #define WHISKER_IMAGE_RENDERING_AUTO 0
 
@@ -558,6 +609,11 @@ typedef void (*WhiskerMobileObserveModuleCallback)(void*,
                                                    bool);
 
 /**
+ * Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
+ */
+typedef void (*WhiskerMobilePresentBytesCallback)(void*, const uint8_t*, size_t);
+
+/**
  * One borrowed Host-to-Rust resource completion.
  */
 typedef struct WhiskerMobileResourceEvent {
@@ -571,6 +627,92 @@ typedef struct WhiskerMobileResourceEvent {
   uint32_t dimensions_mask;
   struct WhiskerStringRef diagnostic;
 } WhiskerMobileResourceEvent;
+
+/**
+ * How a window that Rust opens looks.
+ */
+typedef struct WhiskerMobileWindowOptions {
+  struct WhiskerStringRef title;
+  /**
+   * The size of the content in logical pixels, or 0 for the default.
+   */
+  float width;
+  float height;
+} WhiskerMobileWindowOptions;
+
+/**
+ * What the app can ask for outside every element. All run on the UI thread. A `window` is the
+ * `module_data` of a view. A null function is one that the platform does not have.
+ */
+typedef struct WhiskerMobileAppHost {
+  /**
+   * Creates a window and its view before it returns, while Rust is running. Returns `false`
+   * when it could not. `options` is borrowed.
+   */
+  bool (*open_window)(const struct WhiskerMobileWindowOptions *options);
+  void (*focus_window)(void *window);
+  void (*close_window)(void *window);
+  /**
+   * `window` is where the app asked for it, or null.
+   */
+  void (*exit)(void *window);
+} WhiskerMobileAppHost;
+
+/**
+ * One argument of a call into generated module glue. `text` is UTF-8.
+ */
+typedef struct WhiskerMobileModuleArgument {
+  uint32_t kind;
+  int64_t integer;
+  struct WhiskerStringRef text;
+} WhiskerMobileModuleArgument;
+
+/**
+ * Filled in by generated module glue.
+ */
+typedef struct WhiskerMobileModuleAnswer {
+  /**
+   * The bytes are an encoded error: one byte for its case, then UTF-8 text.
+   */
+  bool failed;
+  int64_t integer;
+  void *data;
+  /**
+   * Called at most once with `data`, a `MODULE_ANSWER_*` kind and a number
+   * of units. Returns memory for exactly that many units.
+   */
+  void *(*reserve)(void*, uint32_t, size_t);
+} WhiskerMobileModuleAnswer;
+
+/**
+ * The glue of one module class. Valid for the life of the process.
+ */
+typedef struct WhiskerMobileModuleClass {
+  void *data;
+  uint64_t check;
+  void (*call)(void*,
+               uint32_t,
+               const struct WhiskerMobileModuleArgument*,
+               size_t,
+               struct WhiskerMobileModuleAnswer*);
+  /**
+   * The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+   */
+  uint32_t view;
+} WhiskerMobileModuleClass;
+
+/**
+ * Finds the glue registered under a UTF-8 name.
+ */
+typedef bool (*WhiskerMobileResolveModuleCallback)(const uint8_t*,
+                                                   size_t,
+                                                   struct WhiskerMobileModuleClass*);
+
+/**
+ * Gets the number of a call and its packed answer, or null when there will be none. The bytes are
+ * borrowed.
+ */
+typedef void (*WhiskerMobileModuleReplyCallback)(int64_t, const uint8_t*, size_t);
 
 typedef struct WhiskerMobileRect {
   float x;
@@ -769,6 +911,12 @@ typedef struct WhiskerMobileText {
   uint32_t _direction_pad;
 } WhiskerMobileText;
 
+typedef void (*WhiskerMobileCallModuleCallback)(void*,
+                                                uint32_t,
+                                                const struct WhiskerMobileModuleArgument*,
+                                                size_t,
+                                                struct WhiskerMobileModuleAnswer*);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -791,11 +939,21 @@ extern void *whisker_view_create(float width,
                                  WhiskerMobileObserveModuleCallback observe_module,
                                  void *module_data);
 
+/**
+ * Sends every later frame to `present`, in place of the callback for frames. Must run before
+ * the first `whisker_view_tick`.
+ */
+extern void whisker_view_present_bytes(void *handle,
+                                       WhiskerMobilePresentBytesCallback present,
+                                       void *data);
+
 extern bool whisker_view_tick(void *handle,
                               double timestamp_ms,
                               float width,
                               float height,
                               float scale);
+
+extern void whisker_view_drive_background(void *handle);
 
 extern bool whisker_view_pause(void *handle);
 
@@ -844,6 +1002,137 @@ extern bool whisker_view_dispatch_module_event(void *handle,
 
 extern bool whisker_view_dispatch_resource_event(void *handle,
                                                  const struct WhiskerMobileResourceEvent *event);
+
+/**
+ * Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS.
+ */
+extern void whisker_app_set_host(const struct WhiskerMobileAppHost *host);
+
+/**
+ * Starts the app on the UI thread, once. Returns whether the Host has to open the first window
+ * and end the app with the last one. Only on macOS and Windows.
+ */
+extern bool whisker_app_start(void);
+
+/**
+ * Ends the runtime, on the UI thread after every view was destroyed. Only on Windows.
+ */
+extern void whisker_app_end(void);
+
+/**
+ * Tells the app that the user started it again. Returns `false` when it does not handle that.
+ * Runs on the UI thread. Only on macOS and Windows.
+ */
+extern bool whisker_app_reopen(void);
+
+/**
+ * Must run before the first `whisker_view_create`. Later calls do nothing.
+ */
+extern void whisker_module_set_resolver(WhiskerMobileResolveModuleCallback resolve);
+
+/**
+ * Gives an `async` call its result. Runs on the UI thread. `data` holds `count` units of a
+ * `MODULE_ANSWER_*` kind and is borrowed. A failure is an encoded error, as in an answer.
+ */
+extern void whisker_module_finish(int64_t call,
+                                  bool failed,
+                                  int64_t integer,
+                                  uint32_t kind,
+                                  const void *data,
+                                  size_t count);
+
+/**
+ * Calls the handler with this number on an object, later on the UI thread. Works from any
+ * thread. `arguments` holds `count` packed bytes and is borrowed. The number `UINT32_MAX`
+ * ends the object instead.
+ */
+extern void whisker_module_notify(int64_t object,
+                                  uint32_t handler,
+                                  const uint8_t *arguments,
+                                  size_t count);
+
+/**
+ * Calls a handler with an answer and returns after it, on the UI thread. The result is the
+ * packed answer, whose length goes to `answered`, or null when the object is gone. It is
+ * valid until the next call. `arguments` holds `count` packed bytes and is borrowed.
+ */
+extern const uint8_t *whisker_module_ask(int64_t object,
+                                         uint32_t handler,
+                                         const uint8_t *arguments,
+                                         size_t count,
+                                         size_t *answered);
+
+/**
+ * Calls a handler that takes a surface and has no answer, and returns after it, on the UI
+ * thread. `arguments` holds the others as in `whisker_module_ask`. `surface` is an
+ * `ANativeWindow` or a `CAMetalLayer` and is borrowed.
+ */
+extern void whisker_module_ask_with_surface(int64_t object,
+                                            uint32_t handler,
+                                            const uint8_t *arguments,
+                                            size_t count,
+                                            void *surface);
+
+/**
+ * Creates the runtime unless it exists, on the UI thread. Must run before the four below.
+ */
+extern void whisker_module_start_runtime(void);
+
+/**
+ * Calls a handler without `&self`, later on the UI thread. Works from any thread. `module`
+ * holds the `module_len` UTF-8 bytes of `<crate>:<struct>`, `check` is the value of its
+ * contract, and `arguments` holds `count` packed bytes. All are borrowed.
+ */
+extern void whisker_module_notify_class(const uint8_t *module,
+                                        size_t module_len,
+                                        uint64_t check,
+                                        uint32_t handler,
+                                        const uint8_t *arguments,
+                                        size_t count);
+
+/**
+ * Calls a handler without `&self` and returns after it, on the UI thread. The result is as in
+ * `whisker_module_ask`, or null when Rust is already running.
+ */
+extern const uint8_t *whisker_module_ask_class(const uint8_t *module,
+                                               size_t module_len,
+                                               uint64_t check,
+                                               uint32_t handler,
+                                               const uint8_t *arguments,
+                                               size_t count,
+                                               size_t *answered);
+
+/**
+ * Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
+ * while Rust is not running, on the UI thread unless the runtime has ended.
+ */
+extern void whisker_module_request(const uint8_t *module,
+                                   size_t module_len,
+                                   uint64_t check,
+                                   uint32_t handler,
+                                   const uint8_t *arguments,
+                                   size_t count,
+                                   int64_t call,
+                                   WhiskerMobileModuleReplyCallback reply);
+
+/**
+ * Drops the work of `whisker_module_request`, from any thread. `reply` still runs.
+ */
+extern void whisker_module_cancel_request(int64_t call);
+
+/**
+ * Calls a handler with an answer by its name and returns after it, on the UI thread. Used by
+ * Windows. `arguments` is one value or an array of them. `surface` is a DirectComposition
+ * surface handle or null, and is borrowed. Calls `result` with the answer, unless the object
+ * is gone.
+ */
+extern void whisker_module_ask_named(int64_t object,
+                                     const uint8_t *handler,
+                                     size_t handler_len,
+                                     const struct WhiskerValueRaw *arguments,
+                                     void *surface,
+                                     WhiskerMobileModuleResultCallback result,
+                                     void *result_data);
 
 #ifdef __cplusplus
 }  // extern "C"

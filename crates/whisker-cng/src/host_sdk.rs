@@ -26,7 +26,11 @@ pub(crate) fn source_root(metadata: &cargo_metadata::Metadata) -> Option<PathBuf
         .iter()
         .filter(|package| package.name == "whisker")
         .filter(|package| selected.nodes.iter().any(|node| node.id == package.id))
-        .find_map(|package| find_from_crate(package.manifest_path.parent()?.as_std_path()))
+        .find_map(|package| {
+            find_from_crate(&crate::without_verbatim_prefix(
+                package.manifest_path.parent()?.as_std_path(),
+            ))
+        })
 }
 
 /// Walk from the `whisker` crate directory up to the repository root.
@@ -156,7 +160,8 @@ mod tests {
         let root = tmp.join("whisker");
         checkout(&root);
         let files =
-            crate::ios_modules::module_files(&[], &root, crate::modules::ModulePlatform::Ios);
+            crate::ios_modules::module_files(&[], &root, crate::modules::ModulePlatform::Ios)
+                .unwrap();
         let manifest = files
             .iter()
             .find(|(path, _)| path.as_str() == "whisker_modules/Package.swift")

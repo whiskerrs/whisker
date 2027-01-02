@@ -13,9 +13,7 @@ fn main() {
         });
         app.android(|android| {
             android
-                .package("rs.whisker.chat")
                 .application_id("rs.whisker.chat")
-                .launcher_activity(".MainActivity")
                 .min_sdk(24)
                 .target_sdk(36);
         });

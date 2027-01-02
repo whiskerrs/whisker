@@ -6,9 +6,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.svgexample")
-                .application_id("rs.whisker.svgexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.svgexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });
@@ -16,7 +14,7 @@ fn main() {
         app.ios(|i| {
             i.bundle_id("rs.whisker.svgexample")
                 .scheme("WhiskerSvgExample")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         });
     });
 }

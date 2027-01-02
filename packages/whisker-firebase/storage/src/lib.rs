@@ -11,15 +11,113 @@
 //! ```
 use std::collections::BTreeMap;
 use std::path::Path;
-use whisker::platform_module::WhiskerValue as Wire;
-use whisker_firebase_core::__private::unwrap_response;
+use whisker::ModuleError;
+use whisker_firebase_core::__private::describe;
 use whisker_firebase_core::FirebaseApp;
 pub use whisker_firebase_core::{FirebaseError, Result, Timestamp};
 
 const SERVICE: &str = "storage";
 
-fn module() -> whisker::PlatformModule {
-    whisker::module!("FirebaseStorage")
+#[whisker::module]
+struct StorageClient {}
+
+/// A path is relative to the root of the default bucket.
+#[whisker::methods(StorageClient)]
+trait StorageClientSpec {
+    fn new() -> Result<Self, NativeError>;
+    fn use_emulator(&self, host: &str, port: i32) -> Result<(), NativeError>;
+    async fn put_bytes(
+        &self,
+        path: &str,
+        data: &[u8],
+        attributes: Attributes,
+    ) -> Result<ObjectInfo, NativeError>;
+    async fn put_file(
+        &self,
+        path: &str,
+        file: &str,
+        attributes: Attributes,
+    ) -> Result<ObjectInfo, NativeError>;
+    async fn get_bytes(&self, path: &str, max_size: i64) -> Result<Vec<u8>, NativeError>;
+    async fn write_to_file(&self, path: &str, file: &str) -> Result<(), NativeError>;
+    async fn download_url(&self, path: &str) -> Result<String, NativeError>;
+    async fn get_metadata(&self, path: &str) -> Result<ObjectInfo, NativeError>;
+    async fn update_metadata(
+        &self,
+        path: &str,
+        changes: Attributes,
+    ) -> Result<ObjectInfo, NativeError>;
+    async fn delete(&self, path: &str) -> Result<(), NativeError>;
+    async fn list_all(&self, path: &str) -> Result<Listing, NativeError>;
+    async fn list(
+        &self,
+        path: &str,
+        max_results: i32,
+        page_token: Option<&str>,
+    ) -> Result<Listing, NativeError>;
+}
+
+#[whisker::data]
+struct Attributes {
+    content_type: Option<String>,
+    cache_control: Option<String>,
+    content_disposition: Option<String>,
+    content_encoding: Option<String>,
+    content_language: Option<String>,
+    custom: BTreeMap<String, String>,
+}
+
+#[whisker::data]
+struct ObjectInfo {
+    bucket: Option<String>,
+    full_path: Option<String>,
+    name: Option<String>,
+    size: i64,
+    generation: Option<String>,
+    md5_hash: Option<String>,
+    created_millis: Option<i64>,
+    updated_millis: Option<i64>,
+    attributes: Attributes,
+}
+
+#[whisker::data]
+struct Listing {
+    items: Vec<String>,
+    prefixes: Vec<String>,
+    next_page_token: Option<String>,
+}
+
+/// An error of the Host. Its code belongs to [`FirebaseError`], or is a number of the SDKs.
+#[whisker::data]
+#[derive(Clone, Debug)]
+struct NativeError {
+    code: String,
+    message: String,
+}
+
+impl From<ModuleError> for NativeError {
+    fn from(error: ModuleError) -> Self {
+        let (code, message) = describe(error);
+        Self { code, message }
+    }
+}
+
+impl From<NativeError> for FirebaseError {
+    fn from(error: NativeError) -> Self {
+        normalize(Self::new(SERVICE, error.code, error.message))
+    }
+}
+
+whisker::runtime_local! {
+    static CLIENT: Result<StorageClient, NativeError> = StorageClient::new();
+}
+
+/// `Storage` can be sent to another thread, where nothing can reach the Host.
+fn client() -> Result<StorageClient, NativeError> {
+    match whisker::runtime_dispatcher() {
+        Some(_) => CLIENT.with(Clone::clone),
+        None => Err(ModuleError::Unavailable.into()),
+    }
 }
 
 /// Both SDKs report the same numeric codes; map them to the JavaScript SDK's names.
@@ -41,24 +139,6 @@ fn normalize(mut error: FirebaseError) -> FirebaseError {
     };
     error.code = code.into();
     error
-}
-
-async fn call(method: &str, args: Vec<Wire>) -> Result<Wire> {
-    unwrap_response(SERVICE, module().invoke_async(method, args).await).map_err(normalize)
-}
-
-fn string(value: &str) -> Wire {
-    Wire::String(value.into())
-}
-
-fn unit(value: Wire) -> Result<()> {
-    match value {
-        Wire::Null => Ok(()),
-        _ => Err(FirebaseError::invalid_response(
-            SERVICE,
-            "expected an empty result",
-        )),
-    }
 }
 
 /// Cloud Storage for the default app's default bucket.
@@ -83,11 +163,13 @@ impl Storage {
 
     /// Route Storage to the Storage emulator. Call it before any other Storage operation.
     pub fn use_emulator(&self, host: &str, port: u16) -> Result<()> {
-        unwrap_response(
-            SERVICE,
-            module().invoke("useEmulator", vec![string(host), Wire::Int(port.into())]),
-        )
-        .and_then(unit)
+        if port == 0 {
+            return Err(FirebaseError::invalid_argument(
+                SERVICE,
+                "expected a nonzero port",
+            ));
+        }
+        Ok(client()?.use_emulator(host, port.into())?)
     }
 
     /// The bucket root.
@@ -146,14 +228,14 @@ impl StorageReference {
         StorageReference::new(&format!("{}/{path}", self.path))
     }
 
-    fn object(&self) -> Result<Wire> {
+    fn object(&self) -> Result<&str> {
         if self.path.is_empty() {
             return Err(FirebaseError::invalid_argument(
                 SERVICE,
                 "the bucket root is not an object",
             ));
         }
-        Ok(string(&self.path))
+        Ok(&self.path)
     }
 
     /// Upload data, replacing any existing object. Resolves when the upload completes.
@@ -166,17 +248,11 @@ impl StorageReference {
         data: &[u8],
         metadata: &SettableMetadata,
     ) -> Result<FullMetadata> {
-        FullMetadata::decode(
-            call(
-                "putBytes",
-                vec![
-                    self.object()?,
-                    Wire::Bytes(data.to_vec()),
-                    metadata.encode(),
-                ],
-            )
-            .await?,
-        )
+        let path = self.object()?;
+        Ok(client()?
+            .put_bytes(path, data, metadata.into())
+            .await?
+            .into())
     }
 
     /// Upload a local file without loading it into memory.
@@ -189,53 +265,50 @@ impl StorageReference {
         file: impl AsRef<Path>,
         metadata: &SettableMetadata,
     ) -> Result<FullMetadata> {
-        FullMetadata::decode(
-            call(
-                "putFile",
-                vec![self.object()?, path(file.as_ref())?, metadata.encode()],
-            )
-            .await?,
-        )
+        let (path, file) = (self.object()?, absolute(file.as_ref())?);
+        Ok(client()?
+            .put_file(path, file, metadata.into())
+            .await?
+            .into())
     }
 
     /// Download the object into memory; fails if it is larger than `max_size` bytes.
     pub async fn get_bytes(&self, max_size: u64) -> Result<Vec<u8>> {
         let max = i64::try_from(max_size).unwrap_or(i64::MAX);
-        match call("getBytes", vec![self.object()?, Wire::Int(max)]).await? {
-            Wire::Bytes(bytes) => Ok(bytes),
-            _ => Err(FirebaseError::invalid_response(SERVICE, "expected bytes")),
-        }
+        Ok(client()?.get_bytes(self.object()?, max).await?)
     }
 
     /// Download the object to a local file, replacing it if it exists.
     pub async fn write_to_file(&self, file: impl AsRef<Path>) -> Result<()> {
-        unit(call("writeToFile", vec![self.object()?, path(file.as_ref())?]).await?)
+        let (path, file) = (self.object()?, absolute(file.as_ref())?);
+        Ok(client()?.write_to_file(path, file).await?)
     }
 
     /// A long-lived HTTPS URL that anyone holding it can use to download the object.
     pub async fn download_url(&self) -> Result<String> {
-        match call("downloadUrl", vec![self.object()?]).await? {
-            Wire::String(url) => Ok(url),
-            _ => Err(FirebaseError::invalid_response(SERVICE, "expected a URL")),
-        }
+        Ok(client()?.download_url(self.object()?).await?)
     }
 
     pub async fn metadata(&self) -> Result<FullMetadata> {
-        FullMetadata::decode(call("getMetadata", vec![self.object()?]).await?)
+        Ok(client()?.get_metadata(self.object()?).await?.into())
     }
 
     /// Change the given fields; unset fields are left unchanged.
     pub async fn update_metadata(&self, metadata: &SettableMetadata) -> Result<FullMetadata> {
-        FullMetadata::decode(call("updateMetadata", vec![self.object()?, metadata.encode()]).await?)
+        let path = self.object()?;
+        Ok(client()?
+            .update_metadata(path, metadata.into())
+            .await?
+            .into())
     }
 
     pub async fn delete(&self) -> Result<()> {
-        unit(call("delete", vec![self.object()?]).await?)
+        Ok(client()?.delete(self.object()?).await?)
     }
 
     /// Every object and folder directly under this reference.
     pub async fn list_all(&self) -> Result<ListResult> {
-        ListResult::decode(call("list", vec![string(&self.path), Wire::Null, Wire::Null]).await?)
+        Ok(client()?.list_all(&self.path).await?.into())
     }
 
     /// One page of results; pass the returned `next_page_token` to continue.
@@ -246,24 +319,15 @@ impl StorageReference {
                 "max_results must be between 1 and 1000",
             ));
         }
-        ListResult::decode(
-            call(
-                "list",
-                vec![
-                    string(&self.path),
-                    Wire::Int(max_results.into()),
-                    page_token.map_or(Wire::Null, string),
-                ],
-            )
-            .await?,
-        )
+        let max = max_results as i32;
+        let listing = client()?.list(&self.path, max, page_token).await?;
+        Ok(listing.into())
     }
 }
 
-fn path(file: &Path) -> Result<Wire> {
+fn absolute(file: &Path) -> Result<&str> {
     file.to_str()
         .filter(|path| file.is_absolute() && !path.is_empty())
-        .map(string)
         .ok_or_else(|| {
             FirebaseError::invalid_argument(SERVICE, "expected an absolute UTF-8 file path")
         })
@@ -315,32 +379,19 @@ impl SettableMetadata {
         self.custom_metadata.insert(key.into(), value.into());
         self
     }
+}
 
-    fn encode(&self) -> Wire {
-        let mut fields = BTreeMap::new();
-        for (key, value) in [
-            ("content_type", &self.content_type),
-            ("cache_control", &self.cache_control),
-            ("content_disposition", &self.content_disposition),
-            ("content_encoding", &self.content_encoding),
-            ("content_language", &self.content_language),
-        ] {
-            if let Some(value) = value {
-                fields.insert(key.to_owned(), string(value));
-            }
+impl From<&SettableMetadata> for Attributes {
+    fn from(metadata: &SettableMetadata) -> Self {
+        let metadata = metadata.clone();
+        Self {
+            content_type: metadata.content_type,
+            cache_control: metadata.cache_control,
+            content_disposition: metadata.content_disposition,
+            content_encoding: metadata.content_encoding,
+            content_language: metadata.content_language,
+            custom: metadata.custom_metadata,
         }
-        if !self.custom_metadata.is_empty() {
-            fields.insert(
-                "custom_metadata".into(),
-                Wire::Map(
-                    self.custom_metadata
-                        .iter()
-                        .map(|(k, v)| (k.clone(), string(v)))
-                        .collect(),
-                ),
-            );
-        }
-        Wire::Map(fields)
     }
 }
 
@@ -359,48 +410,27 @@ pub struct FullMetadata {
     pub settable: SettableMetadata,
 }
 
-impl FullMetadata {
-    fn decode(wire: Wire) -> Result<Self> {
-        let fields = map(wire)?;
-        let text = |key: &str| match fields.get(key) {
-            Some(Wire::String(value)) => Some(value.clone()),
-            _ => None,
-        };
-        let time = |key: &str| match fields.get(key) {
-            Some(Wire::Int(millis)) => Timestamp::from_millis(*millis).ok(),
-            _ => None,
-        };
-        let custom_metadata = match fields.get("custom_metadata") {
-            Some(Wire::Map(custom)) => custom
-                .iter()
-                .filter_map(|(k, v)| match v {
-                    Wire::String(v) => Some((k.clone(), v.clone())),
-                    _ => None,
-                })
-                .collect(),
-            _ => BTreeMap::new(),
-        };
-        Ok(Self {
-            bucket: text("bucket").unwrap_or_default(),
-            full_path: text("full_path").unwrap_or_default(),
-            name: text("name").unwrap_or_default(),
-            size: match fields.get("size") {
-                Some(Wire::Int(size)) if *size >= 0 => *size as u64,
-                _ => 0,
-            },
-            generation: text("generation"),
-            md5_hash: text("md5_hash"),
-            time_created: time("time_created"),
-            updated: time("updated"),
+impl From<ObjectInfo> for FullMetadata {
+    fn from(info: ObjectInfo) -> Self {
+        let time = |millis: Option<i64>| Timestamp::from_millis(millis?).ok();
+        Self {
+            bucket: info.bucket.unwrap_or_default(),
+            full_path: info.full_path.unwrap_or_default(),
+            name: info.name.unwrap_or_default(),
+            size: info.size.try_into().unwrap_or(0),
+            generation: info.generation,
+            md5_hash: info.md5_hash,
+            time_created: time(info.created_millis),
+            updated: time(info.updated_millis),
             settable: SettableMetadata {
-                content_type: text("content_type"),
-                cache_control: text("cache_control"),
-                content_disposition: text("content_disposition"),
-                content_encoding: text("content_encoding"),
-                content_language: text("content_language"),
-                custom_metadata,
+                content_type: info.attributes.content_type,
+                cache_control: info.attributes.cache_control,
+                content_disposition: info.attributes.content_disposition,
+                content_encoding: info.attributes.content_encoding,
+                content_language: info.attributes.content_language,
+                custom_metadata: info.attributes.custom,
             },
-        })
+        }
     }
 }
 
@@ -413,40 +443,136 @@ pub struct ListResult {
     pub next_page_token: Option<String>,
 }
 
-impl ListResult {
-    fn decode(wire: Wire) -> Result<Self> {
-        let fields = map(wire)?;
-        let refs = |key: &str| match fields.get(key) {
-            Some(Wire::Array(paths)) => paths
-                .iter()
-                .filter_map(|path| match path {
-                    Wire::String(path) => Some(StorageReference::new(path)),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
+impl From<Listing> for ListResult {
+    fn from(listing: Listing) -> Self {
+        let references = |paths: Vec<String>| {
+            let paths = paths.iter();
+            paths.map(|path| StorageReference::new(path)).collect()
         };
-        Ok(Self {
-            items: refs("items"),
-            prefixes: refs("prefixes"),
-            next_page_token: match fields.get("next_page_token") {
-                Some(Wire::String(token)) => Some(token.clone()),
-                _ => None,
-            },
-        })
-    }
-}
-
-fn map(wire: Wire) -> Result<BTreeMap<String, Wire>> {
-    match wire {
-        Wire::Map(fields) => Ok(fields),
-        _ => Err(FirebaseError::invalid_response(SERVICE, "expected a map")),
+        Self {
+            items: references(listing.items),
+            prefixes: references(listing.prefixes),
+            next_page_token: listing.next_page_token,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FakeStorage;
+
+    impl StorageClientSpec for FakeStorage {
+        fn new(_: whisker::ModuleContext<StorageClient>) -> Result<Self, NativeError> {
+            Ok(Self)
+        }
+        fn use_emulator(&self, _: &str, _: i32) -> Result<(), NativeError> {
+            Ok(())
+        }
+        async fn put_bytes(
+            &self,
+            path: &str,
+            data: &[u8],
+            attributes: Attributes,
+        ) -> Result<ObjectInfo, NativeError> {
+            Ok(ObjectInfo {
+                bucket: Some("demo".into()),
+                full_path: Some(path.into()),
+                name: None,
+                size: data.len() as i64,
+                generation: None,
+                md5_hash: None,
+                created_millis: Some(1500),
+                updated_millis: None,
+                attributes,
+            })
+        }
+        async fn put_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: Attributes,
+        ) -> Result<ObjectInfo, NativeError> {
+            unreachable!()
+        }
+        async fn get_bytes(&self, _: &str, max_size: i64) -> Result<Vec<u8>, NativeError> {
+            assert_eq!(max_size, i64::MAX);
+            Err(NativeError {
+                code: "-13010".into(),
+                message: "gone".into(),
+            })
+        }
+        async fn write_to_file(&self, _: &str, _: &str) -> Result<(), NativeError> {
+            unreachable!()
+        }
+        async fn download_url(&self, _: &str) -> Result<String, NativeError> {
+            unreachable!()
+        }
+        async fn get_metadata(&self, _: &str) -> Result<ObjectInfo, NativeError> {
+            unreachable!()
+        }
+        async fn update_metadata(&self, _: &str, _: Attributes) -> Result<ObjectInfo, NativeError> {
+            unreachable!()
+        }
+        async fn delete(&self, _: &str) -> Result<(), NativeError> {
+            unreachable!()
+        }
+        async fn list_all(&self, path: &str) -> Result<Listing, NativeError> {
+            assert_eq!(path, "");
+            Ok(Listing {
+                items: vec!["a.txt".into()],
+                prefixes: vec!["b/".into()],
+                next_page_token: None,
+            })
+        }
+        async fn list(&self, _: &str, _: i32, _: Option<&str>) -> Result<Listing, NativeError> {
+            unreachable!()
+        }
+    }
+
+    #[whisker::test]
+    async fn the_host_answers_become_public_types() {
+        whisker::test::set_host::<StorageClient, FakeStorage>();
+        let storage = Storage { _private: () };
+        let object = storage.reference("a.txt");
+        let settable = SettableMetadata::new().custom("k", "v").cache_control("x");
+        let metadata = object.put_bytes_with(&[1, 2], &settable).await.unwrap();
+        assert_eq!((metadata.size, metadata.full_path.as_str()), (2, "a.txt"));
+        assert_eq!(metadata.settable, settable);
+        assert_eq!(metadata.time_created.unwrap().to_millis(), 1500);
+        assert_eq!((metadata.updated, metadata.name), (None, String::new()));
+        let error = object.get_bytes(u64::MAX).await.unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("object-not-found", "gone")
+        );
+        let listing = storage.root().list_all().await.unwrap();
+        assert_eq!(listing.items, [object]);
+        assert_eq!(listing.prefixes, [storage.reference("b")]);
+    }
+
+    #[whisker::test]
+    async fn requests_are_checked_before_the_host_sees_them() {
+        let storage = Storage { _private: () };
+        let object = storage.reference("a.txt");
+        let code = |error: FirebaseError| error.code;
+        let invalid = "invalid-argument";
+        assert_eq!(code(storage.use_emulator("h", 0).unwrap_err()), invalid);
+        assert_eq!(
+            code(storage.root().put_bytes(&[]).await.unwrap_err()),
+            invalid
+        );
+        assert_eq!(
+            code(object.put_file("relative").await.unwrap_err()),
+            invalid
+        );
+        assert_eq!(code(object.list(1001, None).await.unwrap_err()), invalid);
+        assert_eq!(
+            code(object.delete().await.unwrap_err()),
+            "unsupported-platform"
+        );
+    }
 
     #[test]
     fn references_normalize_paths() {

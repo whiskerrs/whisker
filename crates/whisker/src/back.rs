@@ -1,4 +1,4 @@
-//! Runtime-local back-interception registry — Whisker's analogue of
+//! Back-interception registry of each window — Whisker's analogue of
 //! React Native's `BackHandler`.
 //!
 //! [`on_back`] registers a handler for the platform back action
@@ -39,34 +39,34 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
 struct BackState {
     handlers: Vec<Entry>,
     next_id: u64,
-    exit_impl: Option<Rc<dyn Fn()>>,
-    revision: Option<RwSignal<u64>>,
+    revision: RwSignal<u64>,
 }
 
 type SharedBackState = Rc<RefCell<BackState>>;
 
-fn state() -> SharedBackState {
-    whisker_runtime::runtime_local::state::<BackState>()
+whisker_runtime::window_local! {
+    static BACK_HANDLERS: SharedBackState = Rc::new(RefCell::new(BackState {
+        handlers: Vec::new(),
+        next_id: 0,
+        revision: RwSignal::new(0),
+    }));
 }
 
-/// Registry-change signal, minted lazily under a detached root so its
-/// lifetime is the runtime instance, not whichever scope touches it first.
-fn revision_signal(state: &SharedBackState) -> RwSignal<u64> {
-    if let Some(signal) = state.borrow().revision {
-        return signal;
-    }
-    let signal = Owner::detached_root().with(|| RwSignal::new(0_u64));
-    state.borrow_mut().revision = Some(signal);
-    signal
+fn state() -> SharedBackState {
+    BACK_HANDLERS.with(Clone::clone)
 }
 
 fn bump_revision(state: &SharedBackState) {
-    let sig = revision_signal(state);
-    sig.try_update(|revision| *revision += 1);
+    let revision = state.borrow().revision;
+    revision.try_update(|revision| *revision += 1);
+}
+
+fn track_changes(state: &SharedBackState) {
+    let revision = state.borrow().revision;
+    let _ = revision.get();
 }
 
 /// Retains an [`on_back`] handler until this guard drops or its registering Owner is disposed.
@@ -106,8 +106,12 @@ impl Drop for BackGuard {
 /// // Root screen: confirm before leaving the app.
 /// let show_exit_dialog = RwSignal::new(false);
 /// let _guard = back::on_back(move || show_exit_dialog.set(true));
-/// // The dialog's "exit" button then calls `back::exit_app()`.
+/// // The dialog's "exit" button then calls `app::exit()`.
 /// ```
+///
+/// # Panics
+///
+/// Outside a window, for example in a value of `runtime_local!`.
 pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
     let state = state();
     let id = {
@@ -136,34 +140,13 @@ pub fn on_back(handler: impl Fn() + 'static) -> BackGuard {
     }
 }
 
-/// Trigger the platform's default back-out-of-the-app behavior
-/// (Android: finish or move the task to the background, matching what
-/// an unhandled back press would have done). Call from an [`on_back`]
-/// handler once the user confirms leaving. No-op where no platform
-/// exit is wired (iOS, or no router mounted).
-pub fn exit_app() {
-    let f = state().borrow().exit_impl.clone();
-    if let Some(f) = f {
-        f();
-    }
-}
-
-/// Framework wiring: install the platform exit implementation
-/// [`exit_app`] calls. Registered by the platform gesture component.
-pub fn set_exit_impl(f: impl Fn() + 'static) {
-    let f = whisker_runtime::lifetime::Scoped::new(f);
-    state().borrow_mut().exit_impl = Some(Rc::new(move || {
-        f.with(|f| f());
-    }));
-}
-
 /// Framework wiring: whether an active (non-paused) handler exists
 /// right now — the dispatch / preview-suppression predicate. Reads
 /// the registry's revision signal, so calling inside an `effect`
 /// re-runs it on register / unregister.
 pub fn has_active_handler() -> bool {
     let state = state();
-    let _ = revision_signal(&state).get();
+    track_changes(&state);
     state.borrow().handlers.iter().any(Entry::is_active)
 }
 
@@ -177,7 +160,7 @@ pub fn has_active_handler() -> bool {
 /// routes the action to the pop instead of the buried handler.
 pub fn has_any_handler() -> bool {
     let state = state();
-    let _ = revision_signal(&state).get();
+    track_changes(&state);
     !state.borrow().handlers.is_empty()
 }
 
@@ -207,137 +190,89 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-
-    fn reset() {
-        let state = state();
-        let handlers = std::mem::take(&mut state.borrow_mut().handlers);
-        drop(handlers);
-        state.borrow_mut().exit_impl = None;
-    }
+    use crate::test::__in_window;
 
     #[test]
     fn dispatch_runs_the_most_recent_handler_and_reports_consumption() {
-        reset();
-        let hits: Rc<RefCell<Vec<&str>>> = Rc::new(RefCell::new(Vec::new()));
-        let (h1, h2) = (hits.clone(), hits.clone());
-        let _a = on_back(move || h1.borrow_mut().push("a"));
-        let _b = on_back(move || h2.borrow_mut().push("b"));
-        assert!(dispatch());
-        assert_eq!(*hits.borrow(), vec!["b"]);
+        __in_window(|| {
+            let hits: Rc<RefCell<Vec<&str>>> = Rc::new(RefCell::new(Vec::new()));
+            let (h1, h2) = (hits.clone(), hits.clone());
+            let _a = on_back(move || h1.borrow_mut().push("a"));
+            let _b = on_back(move || h2.borrow_mut().push("b"));
+            assert!(dispatch());
+            assert_eq!(*hits.borrow(), vec!["b"]);
+        });
     }
 
     #[test]
     fn dropping_the_guard_unregisters() {
-        reset();
-        let hits = Rc::new(Cell::new(0));
-        let h = hits.clone();
-        let guard = on_back(move || h.set(h.get() + 1));
-        assert!(has_active_handler());
-        drop(guard);
-        assert!(!has_active_handler());
-        assert!(!dispatch());
-        assert_eq!(hits.get(), 0);
+        __in_window(|| {
+            let hits = Rc::new(Cell::new(0));
+            let h = hits.clone();
+            let guard = on_back(move || h.set(h.get() + 1));
+            assert!(has_active_handler());
+            drop(guard);
+            assert!(!has_active_handler());
+            assert!(!dispatch());
+            assert_eq!(hits.get(), 0);
+        });
     }
 
     #[test]
     fn paused_owner_deactivates_its_handler() {
-        reset();
-        let owner = Owner::new(None);
-        let hits = Rc::new(Cell::new(0));
-        let h = hits.clone();
-        let _guard = owner.with(|| on_back(move || h.set(h.get() + 1)));
-        assert!(has_active_handler());
-        owner.pause();
-        assert!(!has_active_handler());
-        assert!(!dispatch());
-        owner.resume();
-        assert!(dispatch());
-        assert_eq!(hits.get(), 1);
+        __in_window(|| {
+            let owner = Owner::new(None);
+            let hits = Rc::new(Cell::new(0));
+            let h = hits.clone();
+            let _guard = owner.with(|| on_back(move || h.set(h.get() + 1)));
+            assert!(has_active_handler());
+            owner.pause();
+            assert!(!has_active_handler());
+            assert!(!dispatch());
+            owner.resume();
+            assert!(dispatch());
+            assert_eq!(hits.get(), 1);
+        });
     }
 
     #[test]
     fn paused_owner_still_counts_for_the_enabled_predicate() {
-        reset();
-        let owner = Owner::new(None);
-        let _guard = owner.with(|| on_back(|| {}));
-        owner.pause();
-        assert!(!has_active_handler());
-        assert!(has_any_handler());
+        __in_window(|| {
+            let owner = Owner::new(None);
+            let _guard = owner.with(|| on_back(|| {}));
+            owner.pause();
+            assert!(!has_active_handler());
+            assert!(has_any_handler());
+        });
     }
 
     #[test]
     fn paused_top_falls_through_to_the_next_active_handler() {
-        reset();
-        let hits: Rc<RefCell<Vec<&str>>> = Rc::new(RefCell::new(Vec::new()));
-        let (h1, h2) = (hits.clone(), hits.clone());
-        let _under = on_back(move || h1.borrow_mut().push("under"));
-        let top_owner = Owner::new(None);
-        let _top = top_owner.with(|| on_back(move || h2.borrow_mut().push("top")));
-        top_owner.pause();
-        assert!(dispatch());
-        assert_eq!(*hits.borrow(), vec!["under"]);
-    }
-
-    #[test]
-    fn exit_app_routes_through_the_installed_impl() {
-        reset();
-        let hits = Rc::new(Cell::new(0));
-        let h = hits.clone();
-        exit_app();
-        set_exit_impl(move || h.set(h.get() + 1));
-        exit_app();
-        assert_eq!(hits.get(), 1);
-    }
-
-    #[test]
-    fn handlers_and_exit_callbacks_are_isolated_between_runtime_contexts() {
-        use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
-
-        reset();
-        let first = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let second = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let hits = Rc::new(RefCell::new(Vec::new()));
-        let first_hits = Rc::clone(&hits);
-        let second_hits = Rc::clone(&hits);
-        let first_guard = first.enter(|| {
-            set_exit_impl({
-                let hits = Rc::clone(&hits);
-                move || hits.borrow_mut().push("first-exit")
-            });
-            on_back(move || first_hits.borrow_mut().push("first"))
-        });
-        let second_guard = second.enter(|| {
-            set_exit_impl({
-                let hits = Rc::clone(&hits);
-                move || hits.borrow_mut().push("second-exit")
-            });
-            on_back(move || second_hits.borrow_mut().push("second"))
-        });
-
-        first.enter(|| {
+        __in_window(|| {
+            let hits: Rc<RefCell<Vec<&str>>> = Rc::new(RefCell::new(Vec::new()));
+            let (h1, h2) = (hits.clone(), hits.clone());
+            let _under = on_back(move || h1.borrow_mut().push("under"));
+            let top_owner = Owner::new(None);
+            let _top = top_owner.with(|| on_back(move || h2.borrow_mut().push("top")));
+            top_owner.pause();
             assert!(dispatch());
-            exit_app();
+            assert_eq!(*hits.borrow(), vec!["under"]);
         });
-        second.enter(|| {
-            assert!(dispatch());
-            exit_app();
-        });
-        assert_eq!(
-            *hits.borrow(),
-            vec!["first", "first-exit", "second", "second-exit"]
-        );
-
-        first.enter(|| drop(first_guard));
-        second.enter(|| drop(second_guard));
     }
 
     #[test]
-    fn guard_can_outlive_runtime_shutdown() {
-        use whisker_runtime::{RuntimeContext, RuntimeWakeHandle};
+    fn a_disposed_owner_unregisters_its_handler() {
+        __in_window(|| {
+            let owner = Owner::new(None);
+            let guard = owner.with(|| on_back(|| panic!("its owner is gone")));
+            owner.dispose();
+            assert!(!dispatch());
+            drop(guard);
+        });
+    }
 
-        let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
-        let guard = runtime.enter(|| on_back(|| {}));
-        runtime.shutdown();
-        drop(guard);
+    #[test]
+    fn guard_can_outlive_its_window() {
+        drop(__in_window(|| on_back(|| {})));
     }
 }

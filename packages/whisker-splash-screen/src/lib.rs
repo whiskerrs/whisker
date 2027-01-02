@@ -8,11 +8,11 @@
 //!
 //! * **Android**: an Android 12 `SplashScreen` theme
 //!   (`windowSplashScreenBackground` + `windowSplashScreenAnimatedIcon`),
-//!   pointed at by the app's `<application android:theme>`, with
-//!   `installSplashScreen()` injected into `MainActivity` and the
-//!   `androidx.core:core-splashscreen` backport added.
-//! * **iOS**: a `LaunchScreen.storyboard` (image centered on the
-//!   background color) wired via `UILaunchStoryboardName`.
+//!   pointed at by the app's `<application android:theme>`. The Android
+//!   half of this crate calls `installSplashScreen()` from the
+//!   `androidx.core:core-splashscreen` backport.
+//! * **iOS**: a `UILaunchScreen` Info.plist entry (image centered on the
+//!   background color) that replaces the app's launch storyboard.
 //!
 //! It's a **static** splash: shown by the OS at launch and auto-hidden
 //! when the first frame paints (Expo's default, minus `preventAutoHide`).

@@ -65,9 +65,10 @@ laying out the application tree is a Runtime responsibility.
 
 On Android, queued module events are delivered before each frame is laid out,
 so initial safe-area notifications are applied before presentation. The
-safe-area module also reads the current window insets synchronously on its
-first Rust access; screens mounted during a frame do not have to wait for an
-event-loop turn to reserve space for system bars and display cutouts.
+safe-area object also sends the current window insets from its constructor, which
+are applied before Rust receives the object; screens mounted during a frame do not
+have to wait for an event-loop turn to reserve space for system bars and display
+cutouts.
 
 ### What crosses the boundary
 
@@ -87,12 +88,22 @@ what the Runtime needs; the platform implementation performs the actual work.
 During `drive_frame`, the Runtime can call the Host's measurement and
 presentation interfaces before returning to the Host event loop. These are
 cooperating parts of one application, not separate processes or dedicated
-threads. The Host owns the mounted Runtime's lifetime and initiates lifecycle
+threads. The Host owns each window's lifetime and initiates lifecycle
 transitions; the Runtime implements what those transitions do to UI state.
 
 Android, iOS, and macOS carry these interactions through the mobile FFI Driver.
 Web and Linux use Rust calls directly. The Driver adapts the boundary; it
 does not take over layout, scheduling policy, or platform drawing.
+
+While its view is hidden or the app is inactive, the Android and iOS Host
+keeps processing native events and task wakes without measuring or presenting
+the scene. Keeping the process alive in the background still needs the
+platform's own mechanism, such as an iOS background mode or an Android
+foreground service.
+
+All windows of a process share one Runtime. Detaching a view pauses only the
+components of its window. While no window is on screen, the platform's event loop
+drives the Runtime, so its tasks go on.
 
 ### Shared UI terms
 
@@ -200,15 +211,15 @@ The implementation separates three responsibilities inside the runtime:
 
 UI code runs on a Host-owned UI thread. Local async tasks are polled there;
 waking a task from another thread requests a UI callback rather than polling
-UI code on the worker. Blocking work runs separately and returns its result to
-the UI task. A `RuntimeDispatcher` provides an instance-specific way to post
-work back to that thread.
+UI code on the worker. Blocking work runs on a worker thread pool and returns
+its result to the UI task. A `RuntimeDispatcher` provides an instance-specific
+way to post work back to that thread.
 
 Thread placement alone is not enough to call a native module. Module dispatch
 also needs the active runtime's module Host binding. Worker code must not
 assume it can use signals or native module APIs just because it has copied a
 handle. The relevant boundaries are in
-[`tasks.rs`](../crates/whisker-runtime/src/tasks.rs),
+[`task.rs`](../crates/whisker-runtime/src/task.rs),
 [`dispatch.rs`](../crates/whisker-runtime/src/dispatch.rs), and
 [`module`](../crates/whisker-runtime/src/module.rs).
 
@@ -237,6 +248,8 @@ launch shells are written in Kotlin, Swift, and C++:
 
 Web and Linux do not pass through this mobile ABI. They instantiate the
 runtime directly and supply Rust implementations of the same Host boundaries.
+Linux takes the runtime that its windows share, and its event loop, from
+`whisker-driver`.
 
 ### Scrolling, lists, and platform modules
 
@@ -264,10 +277,10 @@ See [list-design.md](list-design.md) for virtualization and scroll reconciliatio
 
 The crates under [`packages/`](../packages/) provide routing, animation,
 widgets, and platform services on top of the public framework API. A module
-can expose native functions, events, or an element such as an image or media
-view. Its platform implementation supplies the native behavior while the shared
+can offer an object, or a View such as an image or media view. Its platform implementation supplies the native behavior while the shared
 scene controls its place in the UI. Start with
-[module-api-design.md](module-api-design.md) when adding a module.
+[module-api-design.md](module-api-design.md) and the
+[module contract](module-contract.md) when adding a module.
 
 ## How an application is built and reloaded
 
@@ -304,6 +317,13 @@ Legacy `configure(&mut Config)` files receive an entry point that calls
 `whisker_cng::run`.
 There is no configuration-only execution mode or configuration-output cache.
 
+Whisker first declares the standard project of each platform, and each plugin then
+edits it: plugins that `whisker.rs` does not name run in name order, those it names
+run after them in the order it is written, and a later plugin wins. A plugin that
+reads the result of another one names it in `after`, which takes precedence over
+that order. Generation prints each value of one plugin that a later one changed.
+`app.project` in `whisker.rs` edits the project in the same way, without a crate.
+
 Each execution performs generation and its fingerprint checks. After all requested
 projects succeed, CNG atomically publishes `target/.whisker/generation.json`
 containing application identity, configuration, and generated project paths. CLI
@@ -312,6 +332,32 @@ cannot be mistaken for a successful earlier invocation. The CLI consumes this
 report instead of generating a second time. `whisker doctor` can inspect the last
 completed report without executing user code. Generated packages, reports, and
 build caches under `target/.whisker/` are disposable and are not committed.
+
+Compiled output — the application's own artifacts, the generator and CNG
+plugin builds, and the Web and desktop build trees — goes to Cargo's target
+directory as `cargo metadata` reports it, so `CARGO_TARGET_DIR` or
+`build.target-dir` lets several applications share one. Per-application state
+(hot reload captures and patches, Xcode DerivedData, generation reports) stays
+under the workspace's own `target/.whisker/`, so applications sharing a target
+directory never overwrite each other's.
+
+Cargo never deletes a unit once its hash changes, so after each successful
+Android, iOS or macOS build whisker records the units the build used (from
+cargo's JSON messages) in a manifest under `<target>/.whisker-gc/` and deletes
+the units of that `<target>/<triple>/<profile>` directory no live manifest
+references, holding cargo's `.cargo-lock` while it does. Manifests of other
+workspaces protect their units; they expire after 14 days or when their
+workspace is gone, and anything written in the last ten minutes is kept for
+concurrent builds. `target/<profile>`, which also serves `cargo test` and
+`clippy`, is never swept. `whisker clean` runs the sweep on demand (`--all`
+also drops the workspace's `target/.whisker/`), and `WHISKER_NO_GC=1` turns the
+automatic sweep off.
+
+This sweep is interim: it stands in for Cargo's own build-dir garbage
+collection ([rust-lang/cargo#17889](https://github.com/rust-lang/cargo/issues/17889))
+and should be removed once that is stable. It only understands the classic
+flat layout and skips a directory in Cargo's new build-dir layout. On Windows,
+where the `.cargo-lock` cannot be taken, the sweep is always deferred.
 
 The tooling has a different lifetime from the shipped UI runtime:
 
@@ -376,7 +422,7 @@ The generated main manifest denies cleartext traffic by default. A debug-only
 manifest overlay enables development connections; release variants do not include
 that overlay. Applications that require production HTTP must set
 `android:usesCleartextTraffic` or `android:networkSecurityConfig` on the main
-manifest's `application` element themselves, for example from a project plugin;
+manifest's `application` element themselves, for example with `app.project`;
 `whisker.rs` has no setting for it. Verify the final merged manifest when using
 plugins that supply network security configuration or application-attribute
 overrides.

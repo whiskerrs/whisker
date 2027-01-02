@@ -12,21 +12,12 @@ use serde::{Deserialize, Serialize};
 /// Top-level shape of `[package.metadata.whisker]`.
 ///
 /// `module` is the module-system opt-in. `plugins` belongs to CNG and does not
-/// make a crate a module by itself. The legacy fields remain readable only so
-/// packages can migrate independently; new manifests must use `module`.
+/// make a crate a module by itself.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ManifestRaw {
     #[serde(default)]
     pub module: Option<ModuleSectionRaw>,
-    // Legacy module metadata. Remove after all published packages have moved
-    // to `module.platforms`.
-    #[serde(default)]
-    pub ios: Option<IosSectionRaw>,
-    #[serde(default)]
-    pub android: Option<AndroidSectionRaw>,
-    #[serde(default)]
-    pub web: Option<RustHostSectionRaw>,
     /// Parsed separately by CNG plugin discovery.
     #[serde(default, rename = "plugins")]
     pub _plugins: Option<serde_json::Value>,
@@ -49,35 +40,19 @@ pub(super) struct PlatformDeclarationsRaw {
     pub linux: Option<PlatformDeclarationRaw>,
 }
 
-/// One platform declaration. Exactly one of `kind`, `manifest` and `sources` is required.
+/// One platform declaration. Exactly one of `kind`, `manifest`, `module` and `sources` is required.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlatformDeclarationRaw {
     pub kind: Option<String>,
     pub manifest: Option<String>,
+    /// Kotlin package of the classes behind a module contract. Android only.
+    pub package: Option<String>,
+    /// Path inside the crate of the Rust module with the classes behind a module contract.
+    pub module: Option<String>,
+    /// Cargo feature that only the generated application turns on. Linux only.
+    pub feature: Option<String>,
     pub sources: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RustHostSectionRaw {
-    pub package: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct IosSectionRaw {
-    #[serde(default)]
-    pub swift_sources: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AndroidSectionRaw {
-    #[serde(default)]
-    pub kotlin_sources: Vec<String>,
-    #[serde(default)]
-    pub jni_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -97,8 +72,14 @@ pub enum ResolvedPlatformImplementation {
     Common,
     /// A native build-system manifest (Gradle or SwiftPM).
     NativeManifest(ResolvedNativeManifest),
-    /// A Rust Host adapter linked by Cargo.
-    RustHost(ResolvedRustModuleContribution),
+    /// A Rust module inside the crate, which `#[whisker::methods]` links by itself.
+    RustModule {
+        module: String,
+        /// A Cargo feature that only the generated application turns on.
+        feature: Option<String>,
+    },
+    /// A folder of TypeScript sources beside their `package.json`.
+    TypeScript(PathBuf),
     /// A directory of C++ sources compiled into the generated Windows application.
     CppSources(PathBuf),
 }
@@ -107,6 +88,8 @@ pub enum ResolvedPlatformImplementation {
 pub struct ResolvedNativeManifest {
     pub path: PathBuf,
     pub kind: NativeManifestKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kotlin_package: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -138,23 +121,8 @@ impl ModulePlatform {
     }
 }
 
-/// One existence-checked Rust Host library shipped beside a module package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ResolvedRustModuleContribution {
-    pub package: String,
-    pub source: ResolvedRustHostSource,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub enum ResolvedRustHostSource {
-    Path(PathBuf),
-    Registry { version: String },
-}
-
 pub(super) fn resolve_platforms(
     package: &str,
-    package_version: &str,
-    registry_source: bool,
     manifest_dir: &Path,
     raw: &PlatformDeclarationsRaw,
 ) -> Result<ResolvedModulePlatforms> {
@@ -173,48 +141,26 @@ pub(super) fn resolve_platforms(
     Ok(ResolvedModulePlatforms {
         android: resolve_platform(
             package,
-            package_version,
-            registry_source,
             manifest_dir,
             ModulePlatform::Android,
             raw.android.as_ref(),
         )?,
-        ios: resolve_platform(
-            package,
-            package_version,
-            registry_source,
-            manifest_dir,
-            ModulePlatform::Ios,
-            raw.ios.as_ref(),
-        )?,
-        web: resolve_platform(
-            package,
-            package_version,
-            registry_source,
-            manifest_dir,
-            ModulePlatform::Web,
-            raw.web.as_ref(),
-        )?,
+        ios: resolve_platform(package, manifest_dir, ModulePlatform::Ios, raw.ios.as_ref())?,
+        web: resolve_platform(package, manifest_dir, ModulePlatform::Web, raw.web.as_ref())?,
         macos: resolve_platform(
             package,
-            package_version,
-            registry_source,
             manifest_dir,
             ModulePlatform::Macos,
             raw.macos.as_ref(),
         )?,
         windows: resolve_platform(
             package,
-            package_version,
-            registry_source,
             manifest_dir,
             ModulePlatform::Windows,
             raw.windows.as_ref(),
         )?,
         linux: resolve_platform(
             package,
-            package_version,
-            registry_source,
             manifest_dir,
             ModulePlatform::Linux,
             raw.linux.as_ref(),
@@ -224,8 +170,6 @@ pub(super) fn resolve_platforms(
 
 fn resolve_platform(
     package: &str,
-    package_version: &str,
-    registry_source: bool,
     manifest_dir: &Path,
     platform: ModulePlatform,
     raw: Option<&PlatformDeclarationRaw>,
@@ -233,12 +177,34 @@ fn resolve_platform(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    if let Some(sources) = raw.sources.as_deref() {
+    anyhow::ensure!(
+        raw.package.is_none() || (platform == ModulePlatform::Android && raw.manifest.is_some()),
+        "module `{package}` metadata.whisker.module.platforms.{}.package is only supported beside `manifest` for `android`",
+        platform.name(),
+    );
+    anyhow::ensure!(
+        raw.feature.is_none() || (raw.module.is_some() && platform == ModulePlatform::Linux),
+        "module `{package}` metadata.whisker.module.platforms.{}.feature is only supported beside `module` for `linux`",
+        platform.name(),
+    );
+    let declared = [&raw.kind, &raw.manifest, &raw.module, &raw.sources];
+    anyhow::ensure!(
+        declared.iter().filter(|value| value.is_some()).count() == 1,
+        "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind`, `manifest`, `module` and `sources`",
+        platform.name(),
+    );
+    if let Some(module) = &raw.module {
         anyhow::ensure!(
-            raw.kind.is_none() && raw.manifest.is_none(),
-            "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind`, `manifest` and `sources`",
+            syn::parse_str::<syn::Path>(module).is_ok(),
+            "module `{package}` metadata.whisker.module.platforms.{}.module must be the path of a Rust module inside the crate, got {module:?}",
             platform.name(),
         );
+        return Ok(Some(ResolvedPlatformImplementation::RustModule {
+            module: module.clone(),
+            feature: raw.feature.clone(),
+        }));
+    }
+    if let Some(sources) = raw.sources.as_deref() {
         return resolve_cpp_sources(package, manifest_dir, platform, sources).map(Some);
     }
     match (raw.kind.as_deref(), raw.manifest.as_deref()) {
@@ -249,21 +215,13 @@ fn resolve_platform(
         )),
         (None, Some(path)) => resolve_platform_manifest(
             package,
-            package_version,
-            registry_source,
             manifest_dir,
             platform,
             path,
+            raw.package.as_deref(),
         )
         .map(Some),
-        (Some(_), Some(_)) => Err(anyhow!(
-            "module `{package}` metadata.whisker.module.platforms.{} must declare exactly one of `kind` and `manifest`",
-            platform.name(),
-        )),
-        (None, None) => Err(anyhow!(
-            "module `{package}` metadata.whisker.module.platforms.{} must declare `kind = \"common\"` or `manifest = \"...\"`",
-            platform.name(),
-        )),
+        _ => unreachable!("exactly one value is declared"),
     }
 }
 
@@ -294,11 +252,10 @@ fn resolve_cpp_sources(
 
 fn resolve_platform_manifest(
     package: &str,
-    package_version: &str,
-    registry_source: bool,
     manifest_dir: &Path,
     platform: ModulePlatform,
     raw_path: &str,
+    kotlin_package: Option<&str>,
 ) -> Result<ResolvedPlatformImplementation> {
     if raw_path.trim().is_empty() {
         return Err(anyhow!(
@@ -315,38 +272,76 @@ fn resolve_platform_manifest(
     }
     let path = manifest_dir.join(relative);
     match platform {
-        ModulePlatform::Android => resolve_native_manifest(
-            package,
-            platform,
-            &path,
-            "build.gradle.kts",
-            NativeManifestKind::Gradle,
-        ),
-        ModulePlatform::Ios => resolve_native_manifest(
+        ModulePlatform::Android => {
+            let kotlin_package = kotlin_package.with_context(|| {
+                format!(
+                    "module `{package}` needs the Kotlin package of its classes: metadata.whisker.module.platforms.android.package"
+                )
+            })?;
+            resolve_native_manifest(
+                package,
+                platform,
+                &path,
+                "build.gradle.kts",
+                NativeManifestKind::Gradle,
+                Some(kotlin_package),
+            )
+        }
+        ModulePlatform::Ios | ModulePlatform::Macos => resolve_native_manifest(
             package,
             platform,
             &path,
             "Package.swift",
             NativeManifestKind::SwiftPm,
+            None,
         ),
-        ModulePlatform::Macos
-            if path.file_name().and_then(|name| name.to_str()) == Some("Package.swift") =>
-        {
-            resolve_native_manifest(
-                package,
-                platform,
-                &path,
-                "Package.swift",
-                NativeManifestKind::SwiftPm,
-            )
+        ModulePlatform::Web => {
+            anyhow::ensure!(
+                path.file_name().and_then(|name| name.to_str()) == Some("package.json"),
+                "module `{package}` web manifest must point to `package.json`, got {}",
+                path.display(),
+            );
+            resolve_typescript(package, &path)
         }
-        ModulePlatform::Web
-        | ModulePlatform::Macos
-        | ModulePlatform::Windows
-        | ModulePlatform::Linux => {
-            resolve_rust_manifest(package, package_version, registry_source, platform, &path)
-        }
+        ModulePlatform::Windows | ModulePlatform::Linux => Err(anyhow!(
+            "module `{package}` metadata.whisker.module.platforms.{}.manifest is not supported; name a Rust module of the crate with `module`{}",
+            platform.name(),
+            if platform == ModulePlatform::Windows {
+                " or a folder of C++ sources with `sources`"
+            } else {
+                ""
+            },
+        )),
     }
+}
+
+fn resolve_typescript(package: &str, manifest: &Path) -> Result<ResolvedPlatformImplementation> {
+    let source = std::fs::read_to_string(manifest)
+        .with_context(|| format!("read {} of module `{package}`", manifest.display()))?;
+    let parsed: serde_json::Value = serde_json::from_str(&source)
+        .with_context(|| format!("parse {} of module `{package}`", manifest.display()))?;
+    anyhow::ensure!(
+        parsed.get("type").and_then(serde_json::Value::as_str) == Some("module"),
+        "module `{package}` needs `\"type\": \"module\"` in {}",
+        manifest.display(),
+    );
+    let has_dependencies = parsed
+        .get("dependencies")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|dependencies| !dependencies.is_empty());
+    anyhow::ensure!(
+        !has_dependencies,
+        "module `{package}` lists npm dependencies in {}, which are not supported yet",
+        manifest.display(),
+    );
+    let folder = manifest
+        .parent()
+        .context("package.json without a directory")?
+        .canonicalize()
+        .with_context(|| format!("canonicalize the folder of {}", manifest.display()))?;
+    Ok(ResolvedPlatformImplementation::TypeScript(
+        crate::without_verbatim_prefix(&folder),
+    ))
 }
 
 fn resolve_native_manifest(
@@ -355,6 +350,7 @@ fn resolve_native_manifest(
     path: &Path,
     expected_file_name: &str,
     kind: NativeManifestKind,
+    kotlin_package: Option<&str>,
 ) -> Result<ResolvedPlatformImplementation> {
     if path.file_name().and_then(|name| name.to_str()) != Some(expected_file_name) {
         return Err(anyhow!(
@@ -371,187 +367,12 @@ fn resolve_native_manifest(
         )
     })?;
     Ok(ResolvedPlatformImplementation::NativeManifest(
-        ResolvedNativeManifest { path, kind },
-    ))
-}
-
-fn resolve_rust_manifest(
-    package: &str,
-    package_version: &str,
-    registry_source: bool,
-    platform: ModulePlatform,
-    cargo_toml: &Path,
-) -> Result<ResolvedPlatformImplementation> {
-    if cargo_toml.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml") {
-        return Err(anyhow!(
-            "module `{package}` {} manifest must point to a Cargo.toml, got {}",
-            platform.name(),
-            cargo_toml.display(),
-        ));
-    }
-    // Desktop Hosts may share one crate, so the suffix comes from its directory.
-    let suffix = cargo_toml
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or(platform.name());
-    let expected_package = format!("{package}-{suffix}");
-    if !cargo_toml.is_file() {
-        if registry_source {
-            return Ok(ResolvedPlatformImplementation::RustHost(
-                ResolvedRustModuleContribution {
-                    package: expected_package,
-                    source: ResolvedRustHostSource::Registry {
-                        version: package_version.to_string(),
-                    },
-                },
-            ));
-        }
-        return Err(anyhow!(
-            "module `{package}` declares {} manifest {}, but it does not exist",
-            platform.name(),
-            cargo_toml.display(),
-        ));
-    }
-    let source = std::fs::read_to_string(cargo_toml).with_context(|| {
-        format!(
-            "read {} Host manifest {}",
-            platform.name(),
-            cargo_toml.display()
-        )
-    })?;
-    let manifest: toml::Value = toml::from_str(&source).with_context(|| {
-        format!(
-            "parse {} Host manifest {}",
-            platform.name(),
-            cargo_toml.display()
-        )
-    })?;
-    let actual_package = manifest
-        .get("package")
-        .and_then(|value| value.get("name"))
-        .and_then(toml::Value::as_str)
-        .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| {
-            anyhow!(
-                "{} must declare a non-empty [package].name",
-                cargo_toml.display()
-            )
-        })?;
-    if actual_package != expected_package {
-        return Err(anyhow!(
-            "module `{package}` {} Host package must be named `{expected_package}`, but {} declares `{actual_package}`",
-            platform.name(),
-            cargo_toml.display(),
-        ));
-    }
-    let root = cargo_toml
-        .parent()
-        .expect("Cargo.toml has a parent")
-        .canonicalize()
-        .with_context(|| format!("canonicalize {} Host crate", cargo_toml.display()))?;
-    Ok(ResolvedPlatformImplementation::RustHost(
-        ResolvedRustModuleContribution {
-            package: actual_package.to_string(),
-            source: ResolvedRustHostSource::Path(root),
+        ResolvedNativeManifest {
+            path: crate::without_verbatim_prefix(&path),
+            kind,
+            kotlin_package: kotlin_package.map(Into::into),
         },
     ))
-}
-
-pub(super) fn resolve_legacy_platforms(
-    package: &str,
-    package_version: &str,
-    manifest_dir: &Path,
-    manifest: &ManifestRaw,
-) -> Result<ResolvedModulePlatforms> {
-    let android_path = manifest_dir.join("build.gradle.kts");
-    let ios_path = manifest_dir.join("Package.swift");
-    Ok(ResolvedModulePlatforms {
-        android: android_path
-            .is_file()
-            .then_some(ResolvedPlatformImplementation::NativeManifest(
-                ResolvedNativeManifest {
-                    path: android_path,
-                    kind: NativeManifestKind::Gradle,
-                },
-            )),
-        ios: ios_path
-            .is_file()
-            .then_some(ResolvedPlatformImplementation::NativeManifest(
-                ResolvedNativeManifest {
-                    path: ios_path,
-                    kind: NativeManifestKind::SwiftPm,
-                },
-            )),
-        web: resolve_legacy_rust_host(
-            package,
-            package_version,
-            "web",
-            manifest_dir,
-            manifest.web.as_ref(),
-        )?
-        .map(ResolvedPlatformImplementation::RustHost),
-        macos: None,
-        windows: None,
-        linux: None,
-    })
-}
-
-fn resolve_legacy_rust_host(
-    package: &str,
-    package_version: &str,
-    target: &str,
-    manifest_dir: &Path,
-    published: Option<&RustHostSectionRaw>,
-) -> Result<Option<ResolvedRustModuleContribution>> {
-    if let Some(published) = published
-        && published.package.trim().is_empty()
-    {
-        return Err(anyhow!(
-            "module `{package}` metadata.whisker.{target}.package must not be empty"
-        ));
-    }
-    let cargo_toml = manifest_dir.join(target).join("Cargo.toml");
-    if !cargo_toml.is_file() {
-        return Ok(published.map(|published| ResolvedRustModuleContribution {
-            package: published.package.clone(),
-            source: ResolvedRustHostSource::Registry {
-                version: package_version.to_string(),
-            },
-        }));
-    }
-    let source = std::fs::read_to_string(&cargo_toml)
-        .with_context(|| format!("read {target} Host manifest {}", cargo_toml.display()))?;
-    let manifest: toml::Value = toml::from_str(&source)
-        .with_context(|| format!("parse {target} Host manifest {}", cargo_toml.display()))?;
-    let host_package = manifest
-        .get("package")
-        .and_then(|value| value.get("name"))
-        .and_then(toml::Value::as_str)
-        .filter(|name| !name.trim().is_empty())
-        .ok_or_else(|| {
-            anyhow!(
-                "module `{package}` {target}/Cargo.toml must declare a non-empty [package].name"
-            )
-        })?;
-    if let Some(published) = published
-        && published.package != host_package
-    {
-        return Err(anyhow!(
-            "module `{package}` metadata.whisker.{target}.package is {:?}, but {target}/Cargo.toml declares package {:?}",
-            published.package,
-            host_package,
-        ));
-    }
-    let host_root = cargo_toml
-        .parent()
-        .expect("Cargo.toml has a parent")
-        .canonicalize()
-        .with_context(|| format!("canonicalize {target} Host crate {}", cargo_toml.display()))?;
-    Ok(Some(ResolvedRustModuleContribution {
-        package: host_package.to_string(),
-        source: ResolvedRustHostSource::Path(host_root),
-    }))
 }
 
 #[cfg(test)]
@@ -573,34 +394,21 @@ mod tests {
     #[test]
     fn resolves_explicit_platform_contract_without_directory_guessing() {
         let root = tempdir();
-        std::fs::create_dir_all(root.join("web")).unwrap();
-        std::fs::write(
-            root.join("web/Cargo.toml"),
-            "[package]\nname = \"whisker-map-web\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
         let raw: ManifestRaw = serde_json::from_value(serde_json::json!({
             "module": { "platforms": {
                 "ios": { "kind": "common" },
-                "web": { "manifest": "web/Cargo.toml" }
+                "linux": { "module": "linux" }
             }}
         }))
         .unwrap();
-        let platforms = resolve_platforms(
-            "whisker-map",
-            "1.2.3",
-            false,
-            &root,
-            &raw.module.unwrap().platforms,
-        )
-        .unwrap();
+        let platforms =
+            resolve_platforms("whisker-map", &root, &raw.module.unwrap().platforms).unwrap();
         assert_eq!(platforms.ios, Some(ResolvedPlatformImplementation::Common));
-        let web = match platforms.web.unwrap() {
-            ResolvedPlatformImplementation::RustHost(host) => host,
-            other => panic!("expected Rust Host, got {other:?}"),
-        };
-        assert_eq!(web.package, "whisker-map-web");
-        assert!(matches!(web.source, ResolvedRustHostSource::Path(_)));
+        assert!(matches!(
+            platforms.linux,
+            Some(ResolvedPlatformImplementation::RustModule { .. })
+        ));
+        assert!(platforms.web.is_none());
         assert!(platforms.android.is_none());
         std::fs::remove_dir_all(root).ok();
     }
@@ -610,33 +418,22 @@ mod tests {
         let root = std::env::temp_dir().join(format!("whisker-cpp-sources-{}", std::process::id()));
         std::fs::create_dir_all(root.join("windows")).unwrap();
         let raw = PlatformDeclarationRaw {
+            package: None,
             kind: None,
             manifest: None,
+            module: None,
+            feature: None,
             sources: Some("windows".into()),
         };
-        let resolved = resolve_platform(
-            "whisker-map",
-            "1.2.3",
-            false,
-            &root,
-            ModulePlatform::Windows,
-            Some(&raw),
-        )
-        .unwrap();
+        let resolved =
+            resolve_platform("whisker-map", &root, ModulePlatform::Windows, Some(&raw)).unwrap();
         assert_eq!(
             resolved,
             Some(ResolvedPlatformImplementation::CppSources(
                 root.join("windows")
             ))
         );
-        let linux = resolve_platform(
-            "whisker-map",
-            "1.2.3",
-            false,
-            &root,
-            ModulePlatform::Linux,
-            Some(&raw),
-        );
+        let linux = resolve_platform("whisker-map", &root, ModulePlatform::Linux, Some(&raw));
         assert!(
             linux
                 .unwrap_err()
@@ -649,14 +446,15 @@ mod tests {
     #[test]
     fn rejects_ambiguous_platform_declarations() {
         let raw = PlatformDeclarationRaw {
+            package: None,
             kind: Some("common".into()),
-            manifest: Some("web/Cargo.toml".into()),
+            manifest: Some("web/package.json".into()),
+            module: None,
+            feature: None,
             sources: None,
         };
         let error = resolve_platform(
             "whisker-map",
-            "1.2.3",
-            false,
             Path::new("/module"),
             ModulePlatform::Web,
             Some(&raw),
@@ -666,65 +464,79 @@ mod tests {
     }
 
     #[test]
-    fn registry_rust_hosts_use_the_conventional_package_name() {
-        let resolved = resolve_platform_manifest(
-            "whisker-map",
-            "1.2.3",
-            true,
-            Path::new("/cargo/registry/whisker-map-1.2.3"),
-            ModulePlatform::Web,
-            "web/Cargo.toml",
-        )
-        .unwrap();
-        assert_eq!(
-            resolved,
-            ResolvedPlatformImplementation::RustHost(ResolvedRustModuleContribution {
-                package: "whisker-map-web".into(),
-                source: ResolvedRustHostSource::Registry {
-                    version: "1.2.3".into()
-                },
-            })
-        );
-    }
-
-    #[test]
-    fn desktop_hosts_share_the_crate_named_by_its_directory() {
-        for platform in [ModulePlatform::Windows, ModulePlatform::Linux] {
-            let resolved = resolve_platform_manifest(
-                "whisker-map",
-                "1.2.3",
-                true,
-                Path::new("/cargo/registry/whisker-map-1.2.3"),
-                platform,
-                "desktop/Cargo.toml",
-            )
-            .unwrap();
-            assert!(matches!(
-                resolved,
-                ResolvedPlatformImplementation::RustHost(host) if host.package == "whisker-map-desktop"
-            ));
+    fn a_manifest_belongs_to_the_build_system_of_its_platform() {
+        let resolve = |platform, manifest| {
+            resolve_platform_manifest("a", Path::new("/"), platform, manifest, None)
+                .unwrap_err()
+                .to_string()
+        };
+        for (platform, manifest, message) in [
+            (
+                ModulePlatform::Android,
+                "build.gradle.kts",
+                "Kotlin package",
+            ),
+            (ModulePlatform::Web, "web/Cargo.toml", "package.json"),
+            (ModulePlatform::Macos, "macos/Cargo.toml", "Package.swift"),
+            (ModulePlatform::Linux, "linux/Cargo.toml", "`module`"),
+            (ModulePlatform::Windows, "windows/Cargo.toml", "`sources`"),
+        ] {
+            let error = resolve(platform, manifest);
+            assert!(error.contains(message), "{error}");
         }
     }
 
+    fn web_with(package_json: &str) -> Result<Option<ResolvedPlatformImplementation>> {
+        let root = tempdir();
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/package.json"), package_json).unwrap();
+        let raw = serde_json::from_value(serde_json::json!({ "manifest": "web/package.json" }));
+        let raw: PlatformDeclarationRaw = raw.unwrap();
+        resolve_platform("a", &root, ModulePlatform::Web, Some(&raw))
+    }
+
     #[test]
-    fn published_legacy_host_falls_back_to_the_outer_package_version() {
-        let contribution = resolve_legacy_rust_host(
-            "whisker-example",
-            "1.2.3",
-            "web",
-            Path::new("/definitely/not/a/module/package"),
-            Some(&RustHostSectionRaw {
-                package: "whisker-example-web-host".into(),
-            }),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(contribution.package, "whisker-example-web-host");
+    fn a_package_json_marks_the_folder_of_the_typescript_sources() {
+        let Some(ResolvedPlatformImplementation::TypeScript(folder)) =
+            web_with(r#"{ "type": "module", "dependencies": {} }"#).unwrap()
+        else {
+            panic!("expected TypeScript sources");
+        };
+        assert!(folder.ends_with("web"));
+        let error =
+            web_with(r#"{ "type": "module", "dependencies": { "hls.js": "1" } }"#).unwrap_err();
+        assert!(error.to_string().contains("not supported yet"), "{error}");
+    }
+
+    #[test]
+    fn a_platform_has_one_implementation() {
+        let resolve_on = |platform, value| {
+            let raw: PlatformDeclarationRaw = serde_json::from_value(value).unwrap();
+            resolve_platform("a", Path::new("/"), platform, Some(&raw))
+        };
+        let resolve = |value| resolve_on(ModulePlatform::Android, value);
         assert_eq!(
-            contribution.source,
-            ResolvedRustHostSource::Registry {
-                version: "1.2.3".into()
-            }
+            resolve(serde_json::json!({ "module": "hosts::android" })).unwrap(),
+            Some(ResolvedPlatformImplementation::RustModule {
+                module: "hosts::android".into(),
+                feature: None,
+            })
         );
+        let with_feature = serde_json::json!({ "module": "linux", "feature": "gtk" });
+        assert_eq!(
+            resolve_on(ModulePlatform::Linux, with_feature.clone()).unwrap(),
+            Some(ResolvedPlatformImplementation::RustModule {
+                module: "linux".into(),
+                feature: Some("gtk".into()),
+            })
+        );
+        assert!(resolve(with_feature).is_err());
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "module": "android", "manifest": "build.gradle.kts" }),
+            serde_json::json!({ "module": "src/android.rs" }),
+        ] {
+            assert!(resolve(value.clone()).is_err(), "{value}");
+        }
     }
 }

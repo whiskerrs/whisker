@@ -44,7 +44,7 @@ jobs:
         run: cargo xtask release native-pins ios "$VERSION"
       - name: Build the public Swift package
         if: steps.check.outputs.published != 'true'
-        run: xcodebuild -scheme WhiskerRuntime -destination 'generic/platform=iOS Simulator' -skipPackagePluginValidation build
+        run: xcodebuild -scheme WhiskerRuntime -destination 'generic/platform=iOS Simulator' build
       - name: Tag verified Swift package
         if: inputs.publish
         run: cargo xtask release native-tag ios "$VERSION"

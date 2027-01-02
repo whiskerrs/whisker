@@ -161,6 +161,8 @@ bench = false
 
 [features]
 whisker-config = ["whisker-cng/generate"]
+# Locks the dev-runtime crates `whisker run` enables, so each run skips a registry index update.
+hot-reload = ["whisker/hot-reload"]
 
 [dependencies]
 whisker = "{whisker_version}"
@@ -338,9 +340,7 @@ fn whisker_rs(v: &Vars) -> String {
             .build_number(1);
 
         app.android(|a| {{
-            a.package("{bundle_id}")
-                .application_id("{bundle_id}")
-                .launcher_activity(".MainActivity")
+            a.application_id("{bundle_id}")
                 .min_sdk(24)
                 .target_sdk(34);
         }});
@@ -348,7 +348,7 @@ fn whisker_rs(v: &Vars) -> String {
         app.ios(|i| {{
             i.bundle_id("{bundle_id}")
                 .scheme("{display}")
-                .deployment_target("13.0");
+                .deployment_target("15.0");
         }});
     }});
 }}
@@ -632,6 +632,10 @@ mod tests {
             Some("whisker-cng/generate")
         );
         assert_eq!(
+            manifest["features"]["hot-reload"][0].as_str(),
+            Some("whisker/hot-reload")
+        );
+        assert_eq!(
             manifest["dependencies"]["whisker-cng"]["version"].as_str(),
             Some(env!("CARGO_PKG_VERSION"))
         );
@@ -647,6 +651,7 @@ mod tests {
         assert!(whisker_rs.contains(".background(\"#FFFFFF\")"));
         assert!(whisker_rs.contains("fn main()"));
         assert!(whisker_rs.contains("whisker_cng::run(|app|"));
+        assert!(whisker_rs.contains(".deployment_target(\"15.0\")"));
 
         let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
         // Sanity-check the load-bearing entries — losing either of

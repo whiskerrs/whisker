@@ -475,7 +475,7 @@ impl App {
         }
         if let Some((id, center)) = self.huddle_at(tap.x, tap.y) {
             let (app, map) = (self, self.map_ref());
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 let Some(map) = map else { return };
                 let camera = app.camera.get_untracked();
                 let zoom = map

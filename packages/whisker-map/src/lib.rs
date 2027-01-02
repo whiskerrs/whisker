@@ -45,6 +45,7 @@ pub use events::{EventCallback, MapSourceData, SourceDataCallback};
 pub use geo::LatLng;
 pub use handle::MapRef;
 pub use query::{MapFeature, MapTap, RenderedQuery, ScreenArea, SourceQuery, TapCallback};
+pub use serde_json;
 pub use style::{MapProjection, MapStyle};
 pub use terrain::TerrainSnapshot;
 pub use whisker_surface::AndroidView;

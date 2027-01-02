@@ -2,9 +2,9 @@
 fn main() -> anyhow::Result<()> {
     let request: serde_json::Value = serde_json::from_reader(std::io::stdin())?;
     assert_eq!(request["payload"]["request"], "describe");
-    assert!(request["payload"].get("context").is_none());
+    assert!(request["payload"].get("project").is_none());
     println!(
-        r#"{{"protocol":{{"version":1,"ir_schema":999}},"payload":{{"response":"describe","descriptor":{{"name":"incompatible","after":[],"before":[]}}}}}}"#
+        r#"{{"protocol":{{"version":2,"ir_schema":999}},"payload":{{"response":"describe","descriptor":{{"name":"incompatible","after":[],"before":[]}}}}}}"#
     );
     Ok(())
 }

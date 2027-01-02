@@ -6,19 +6,18 @@ import WhiskerModule
 public final class WhiskerView: NSView, WhiskerFrameHost {
     private var displayLink: CADisplayLink?
     private var viewFrames: [WhiskerFrameClient] = []
+    // Keeps its memory between the frames.
+    private var spareViewFrames: [WhiskerFrameClient] = []
     private var runningViewFrames = false
     private var hostToken: UnsafeMutableRawPointer?
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
     private var isWindowVisible = true
-    private var moduleEventSinkEpoch: UInt64 = 0
-    private let pendingModuleEvents = PendingModuleEvents()
     private var mouseMonitor: Any?
     private var wheelMonitor: Any?
     private var mouseTrackingArea: NSTrackingArea?
     private var mouseCaptured = false
     private var dirtyScrollOffsets: [UInt64: CGPoint] = [:]
-    private let modules = HostModuleDispatcher()
     let preparedParagraphs = PreparedParagraphs()
     let textMeasurementCache = TextMeasurementCache()
     private let resources = HostResourceStore()
@@ -112,11 +111,12 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSWindow.didChangeOcclusionStateNotification,
-            object: nil
-        )
+        let notifications = [
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+        ]
+        for name in notifications {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
         if let window {
             NotificationCenter.default.addObserver(
                 self,
@@ -124,12 +124,17 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
                 name: NSWindow.didChangeOcclusionStateNotification,
                 object: window
             )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowBecameKey),
+                name: NSWindow.didBecomeKeyNotification,
+                object: window
+            )
             isWindowVisible = window.occlusionState.contains(.visible) || !window.isVisible
             installMouseMonitor()
             WhiskerInsetsDispatcher.attach(self)
             mountWhenSized()
             resumeRuntime()
-            flushModuleEventsOnMain()
         } else {
             removeMouseMonitor()
             pauseRuntime()
@@ -169,23 +174,12 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     private func mountWhenSized() {
         let viewport = logicalBounds
-        guard runtimeHandle == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
-        let token = Unmanaged.passRetained(self).toOpaque()
+        guard hostToken == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
+        let token = Unmanaged.passRetained(ModuleWindow(self)).toOpaque()
         hostToken = token
-        moduleEventSinkEpoch &+= 1
-        let sinkEpoch = moduleEventSinkEpoch
-        WhiskerModuleEventCenter.installEventSink(owner: self) { [weak self] module, event, payload in
-            guard let self else { return }
-            let shouldSchedule = self.pendingModuleEvents.offer(PendingModuleEvent(
-                epoch: sinkEpoch,
-                module: module,
-                event: event,
-                payload: payload
-            ))
-            if shouldSchedule {
-                DispatchQueue.main.async { [weak self] in self?.flushModuleEventsOnMain() }
-            }
-        }
+        // Its initializer captures `weak self`, which `unmount` cannot do inside `deinit`.
+        _ = scene
+        WhiskerRust.connect()
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(backingScale),
             IOSHostCapabilities.current.rawValue,
@@ -196,14 +190,12 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             whiskerIOSResourceCommand, token,
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
-        if runtimeHandle != nil {
+        if let runtimeHandle {
+            whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
             runtimePaused = false
-            driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
-            requestFrame()
+            drawNow()
         } else {
-            moduleEventSinkEpoch &+= 1
-            WhiskerModuleEventCenter.installEventSink(owner: self, nil)
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }
@@ -367,9 +359,7 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         return result
     }
 
-    private func unmount() {
-        moduleEventSinkEpoch &+= 1
-        WhiskerModuleEventCenter.installEventSink(owner: self, nil)
+    func unmount() {
         let handle = runtimeHandle
         let ownedRuntime = handle != nil || hostToken != nil
         runtimeHandle = nil
@@ -377,14 +367,11 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         displayLink?.invalidate()
         displayLink = nil
         if let handle { whiskerViewDestroy(handle) }
-        // Avoid initializing the lazy scene from `deinit` for a View that was
-        // never mounted; its initializer captures `weak self`.
         if ownedRuntime { scene.clear() }
         viewFrames.removeAll()
-        pendingModuleEvents.clear()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }
@@ -399,6 +386,12 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             displayLink = link
         }
         displayLink?.isPaused = false
+    }
+
+    /// Draws a frame before the window is on screen.
+    func drawNow() {
+        driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
+        requestFrame()
     }
 
     @objc private func driveFrame(_ link: CADisplayLink) {
@@ -418,11 +411,14 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
 
     private func runViewFrames(_ timestamp: CFTimeInterval) {
         guard !viewFrames.isEmpty else { return }
-        let due = viewFrames
-        viewFrames = []
+        var due = spareViewFrames
+        spareViewFrames = []
+        swap(&due, &viewFrames)
         runningViewFrames = true
         defer { runningViewFrames = false }
         for view in due { view.runWhiskerFrame(timestamp) }
+        due.removeAll(keepingCapacity: true)
+        spareViewFrames = due
     }
 
     @discardableResult
@@ -436,6 +432,9 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
             Float(logicalBounds.width), Float(logicalBounds.height), Float(backingScale)
         )
     }
+
+    /// Makes this the frontmost window for the modules that belong to none.
+    @objc private func windowBecameKey() { WhiskerInsetsDispatcher.attach(self) }
 
     /// A covered or minimized window stops rendering; losing key focus does not.
     @objc private func windowOcclusionChanged() {
@@ -467,12 +466,9 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
         HostElementBootstrap.bind(raw)
     }
 
-    func applyFrame(
-        _ frame: WhiskerMobileFrame,
-        response: inout WhiskerMobileApplyResponse
-    ) -> Bool {
+    func applyFrame(_ bytes: UnsafeRawBufferPointer) {
         textMeasurementCache.removeAll()
-        return scene.applyFrame(frame, response: &response)
+        scene.applyFrame(bytes)
     }
 
     private func dispatchElementEvent(node: UInt64, name: String, detail: WhiskerValue) {
@@ -491,59 +487,6 @@ public final class WhiskerView: NSView, WhiskerFrameHost {
                     &raw
                 )
             }
-        }
-    }
-
-    func invokeModule(
-        module name: String,
-        method: String,
-        rawArgs: UnsafePointer<WhiskerValueRaw>?,
-        argumentCount: Int,
-        isAsync: Bool,
-        result: @escaping WhiskerModuleResult,
-        resultData: UnsafeMutableRawPointer?
-    ) -> Bool {
-        modules.invoke(
-            module: name,
-            method: method,
-            rawArgs: rawArgs,
-            argumentCount: argumentCount,
-            isAsync: isAsync,
-            result: result,
-            resultData: resultData
-        )
-    }
-
-    func observeModule(module: String, event: String, observing: Bool) {
-        modules.observe(owner: self, module: module, event: event, observing: observing)
-    }
-
-    private func flushModuleEventsOnMain() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let pending = pendingModuleEvents.drain(epoch: moduleEventSinkEpoch)
-        guard !pending.isEmpty else { return }
-        scene.dispatchOrDefer { [weak self] in
-            guard let self, let handle = runtimeHandle else { return }
-            var dispatched = false
-            for moduleEvent in pending {
-                var raw = moduleEvent.payload.toRaw()
-                defer { WhiskerValue.releaseRaw(&raw) }
-                let moduleBytes = Array(moduleEvent.module.utf8)
-                let eventBytes = Array(moduleEvent.event.utf8)
-                moduleBytes.withUnsafeBytes { moduleBuffer in
-                    eventBytes.withUnsafeBytes { eventBuffer in
-                        dispatched = whiskerViewDispatchModuleEvent(
-                            handle,
-                            moduleBuffer.bindMemory(to: UInt8.self).baseAddress,
-                            moduleBytes.count,
-                            eventBuffer.bindMemory(to: UInt8.self).baseAddress,
-                            eventBytes.count,
-                            &raw
-                        ) || dispatched
-                    }
-                }
-            }
-            if dispatched { requestFrame() }
         }
     }
 }

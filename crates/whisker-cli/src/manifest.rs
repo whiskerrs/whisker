@@ -19,12 +19,13 @@
 //! config source. Missing `whisker.rs` is an error: the dev-server
 //! needs bundle id, application id, etc. that the file supplies.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
 
 use std::collections::BTreeMap;
-use whisker_cng::{GenerationReport, GenerationTarget, PlatformSync};
+use whisker_cng::project::AppleBuildSetting;
+use whisker_cng::{GenerationReport, GenerationTarget, PlatformSync, Project};
 
 /// Cargo feature selection shared by run and release commands.
 #[derive(clap::Args, Debug, Default)]
@@ -134,7 +135,9 @@ pub fn read_generated(cargo_toml_override: Option<&Path>) -> Result<ResolvedMani
         .join("target/.whisker/generation.json");
     let report: GenerationReport = serde_json::from_slice(&std::fs::read(report)?)?;
     anyhow::ensure!(
-        report.schema_version == 1 && report.crate_dir == cargo_toml.parent().unwrap(),
+        report.schema_version == 2
+            && report.crate_dir.canonicalize().ok()
+                == cargo_toml.parent().unwrap().canonicalize().ok(),
         "invalid generation report"
     );
     Ok(from_report(report))
@@ -159,6 +162,37 @@ impl ResolvedManifest {
             .ok_or_else(|| anyhow!("generator did not produce the requested project"))
     }
 
+    /// `applicationId` of the generated Android project.
+    pub fn application_id(&self) -> Result<&str> {
+        match self.projects.get(&GenerationTarget::Android) {
+            Some(PlatformSync {
+                project: Project::Android(android),
+                ..
+            }) => Ok(&android.app.application_id),
+            _ => bail!("the Android project was not generated"),
+        }
+    }
+
+    /// Bundle ID of the generated iOS project in a release build.
+    pub fn bundle_id(&self) -> Result<&str> {
+        const SETTING: &str = "PRODUCT_BUNDLE_IDENTIFIER";
+        let Some(PlatformSync {
+            project: Project::Ios(ios),
+            ..
+        }) = self.projects.get(&GenerationTarget::Ios)
+        else {
+            bail!("the iOS project was not generated");
+        };
+        let release = ios.app.configurations.get("Release");
+        let setting = release
+            .and_then(|release| release.settings.get(SETTING))
+            .or_else(|| ios.app.build_settings.get(SETTING));
+        match setting {
+            Some(AppleBuildSetting::String(id)) if !id.contains('$') => Ok(id),
+            _ => bail!("{SETTING} of the iOS app must be a string without other build settings"),
+        }
+    }
+
     /// Open the `Setup` section every `run` and `build` workflow starts with:
     /// the generated project, then the identity being built.
     pub fn announce(&self, platform: GenerationTarget, identity: &str, label: &str, flavor: &str) {
@@ -181,6 +215,11 @@ impl ResolvedManifest {
                     self.display_path(&project.gen_dir)
                 ),
             ));
+            if project.regenerated {
+                for overwrite in &project.overwrites {
+                    ui::info(ui::labeled("plugin", overwrite.to_string()));
+                }
+            }
         }
         let version = self.config.version.as_deref().unwrap_or("0.1.0");
         let build_number = self.config.build_number.unwrap_or(1);
@@ -199,7 +238,7 @@ impl ResolvedManifest {
     }
 }
 
-fn application_manifest(cargo_toml_override: Option<&Path>) -> Result<PathBuf> {
+pub(crate) fn application_manifest(cargo_toml_override: Option<&Path>) -> Result<PathBuf> {
     let cargo_toml = match cargo_toml_override {
         Some(p) => p.to_path_buf(),
         None => {
@@ -219,6 +258,7 @@ fn application_manifest(cargo_toml_override: Option<&Path>) -> Result<PathBuf> {
     // surfaces as posix-spawn ENOENT.
     let cargo_toml = std::fs::canonicalize(&cargo_toml)
         .with_context(|| format!("canonicalize {}", cargo_toml.display()))?;
+    let cargo_toml = whisker_cng::without_verbatim_prefix(&cargo_toml);
     parse_package_name(&cargo_toml)?;
     Ok(cargo_toml)
 }
@@ -242,19 +282,6 @@ fn find_package_cargo_toml(start: &Path) -> Option<PathBuf> {
             return None;
         }
     }
-}
-
-/// The applicationId an Android build of this config uses — the
-/// explicit `android.application_id`, else the shared `bundle_id`.
-/// Single source of truth for `whisker run android`,
-/// `whisker credential android`, and `whisker build appbundle|apk`,
-/// so the credential lookup key always matches what gradle builds.
-pub fn android_application_id(config: &Config) -> Option<String> {
-    config
-        .android
-        .application_id
-        .clone()
-        .or_else(|| config.bundle_id.clone())
 }
 
 /// Cheap test for `[package]` without pulling in a full TOML parser

@@ -1,12 +1,7 @@
 #![cfg(feature = "generate")]
-use std::path::PathBuf;
-use whisker_cng::plugins::{
-    android_application_attributes::AndroidApplicationAttributes,
-    android_gradle_dependencies::GradleDependencies, android_gradle_plugins::GradlePlugins,
-    android_permissions::AndroidPermissions,
-};
+use std::path::{Path, PathBuf};
 use whisker_cng::{Config, ProjectEngine, android::*};
-use whisker_plugin::{FileEntry, project::*};
+use whisker_plugin::{FileEntry, Plugin, project::*};
 
 fn application_inputs() -> AndroidInputs {
     let mut config = Config::default();
@@ -14,8 +9,7 @@ fn application_inputs() -> AndroidInputs {
     inputs_for(&config)
 }
 fn inputs_for(config: &Config) -> AndroidInputs {
-    inputs_from_with_engine(
-        &whisker_cng::Engine::new(),
+    inputs_from(
         config,
         "ir_app".into(),
         PathBuf::from("../.."),
@@ -29,14 +23,12 @@ fn inputs_for(config: &Config) -> AndroidInputs {
 fn base() -> AndroidProjectInputs {
     AndroidProjectInputs {
         project: {
-            let result = ProjectEngine::with_android_application(application_inputs())
-                .compose(&Config::default(), &ProjectIr::Android(Box::default()))
-                .unwrap();
-            let ProjectIr::Android(project) = result.project else {
+            let Project::Android(project) = application_inputs().project().unwrap() else {
                 panic!()
             };
             *project
         },
+        packages: Default::default(),
         app_crate_dir: None,
         cargo_selection: Default::default(),
         template_version: 40,
@@ -56,10 +48,7 @@ fn temp() -> PathBuf {
     p
 }
 fn manifest_for(config: &Config) -> String {
-    let result = ProjectEngine::with_android_application(inputs_for(config))
-        .compose(&Config::default(), &ProjectIr::Android(Box::default()))
-        .unwrap();
-    let ProjectIr::Android(project) = result.project else {
+    let Project::Android(project) = inputs_for(config).project().unwrap() else {
         panic!()
     };
     let mut input = base();
@@ -82,55 +71,77 @@ fn main_activity_survives_rotation_and_honours_orientations() {
     assert!(manifest.contains("android:screenOrientation=\"portrait\""));
 }
 #[test]
-fn builtins_compose_against_the_new_manifest_and_gradle_scopes() {
+fn published_sdk_coordinates_follow_the_app_sdk_version_in_every_module() {
+    let root = text(&render_project(&base()).unwrap(), "build.gradle.kts");
+    assert!(root.contains(
+        r#"requested.name == "whisker-module-android") {
+                    useVersion("0.1.25")"#
+    ));
+    assert!(!root.contains("{{"));
+}
+#[test]
+fn edits_of_the_app_reach_the_manifest_the_build_script_and_the_files() {
     let mut input = base();
-    let mut config = Config::default();
-    config.plugin::<AndroidPermissions>(|p| {
-        p.add("android.permission.CAMERA");
-        p.add("android.permission.CAMERA");
+    let app = &mut input.project.app;
+    let camera = [("android:name", "android.permission.CAMERA")];
+    app.manifest.element("uses-permission", &camera);
+    app.manifest.element("uses-permission", &camera);
+    let application = app.manifest.element("application", &[]);
+    application
+        .attributes
+        .insert("android:theme".into(), "@style/MyTheme".into());
+    let key = [("android:name", "maps.key"), ("android:value", "a\"b")];
+    application.element("meta-data", &key);
+    app.build.plugins.push(GradlePlugin {
+        id: "example.plugin".into(),
+        version: None,
+        alias: None,
+        apply: true,
     });
-    config.plugin::<AndroidApplicationAttributes>(|p| {
-        p.set("android:theme", "@style/MyTheme");
+    let raw = "alias(libs.plugins.native)";
+    app.build.plugin_statements.push(raw.into());
+    app.dependencies.push(GradleDependency {
+        configuration: "kapt".into(),
+        source: GradleDependencySource::Maven("example:processor:1".into()),
     });
-    config.plugin::<GradlePlugins>(|p| {
-        p.add("example.plugin");
-        p.add_raw("alias(libs.plugins.native)");
-    });
-    config.plugin::<GradleDependencies>(|p| {
-        p.add("implementation(platform(\"example:bom:1\"))");
-    });
-    let result = ProjectEngine::with_android_application(application_inputs())
-        .compose(&config, &ProjectIr::Android(Box::default()))
-        .unwrap();
-    assert_eq!(
-        result.steps[0],
-        whisker_cng::ProjectStep::Merge {
-            plugin: application::ApplicationPlugin::NAME.into(),
-        }
-    );
-    let ProjectIr::Android(project) = result.project else {
-        panic!()
-    };
-    input.project = *project;
-    let files = render_project(&input).unwrap();
-    let manifest = text(&files, "app/src/main/AndroidManifest.xml");
+    let mut script = FileEntry::binary(&[0, 1, 0xfe, 0xff]);
+    script.mode = Some(0o755);
+    let path = ProjectPath::new("app/src/main/assets/tool").unwrap();
+    input
+        .project
+        .files
+        .insert(path, ProjectFile::Generated { entry: script });
+
+    let out = temp();
+    sync_project(&out, &input).unwrap();
+    let read = |path: &str| std::fs::read_to_string(out.join(path)).unwrap();
+    let manifest = read("app/src/main/AndroidManifest.xml");
     assert_eq!(manifest.matches("android.permission.CAMERA").count(), 1);
     assert_eq!(manifest.matches("android:theme=").count(), 1);
     assert!(manifest.contains("@style/MyTheme") && manifest.contains("IR &amp; App"));
-    let gradle = text(&files, "app/build.gradle.kts");
-    assert!(
-        gradle.contains("id(\"example.plugin\")") && gradle.contains("alias(libs.plugins.native)")
-    );
-    assert!(gradle.contains("implementation(platform(\"example:bom:1\"))"));
+    assert!(manifest.contains("a&quot;b"), "{manifest}");
+    let gradle = read("app/build.gradle.kts");
+    for line in [
+        "id(\"example.plugin\")",
+        raw,
+        "add(\"kapt\", \"example:processor:1\")",
+    ] {
+        assert!(gradle.contains(line), "{line}:\n{gradle}");
+    }
+    let file = out.join("app/src/main/assets/tool");
+    assert_eq!(std::fs::read(&file).unwrap(), [0, 1, 0xfe, 0xff]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+    std::fs::remove_dir_all(out).unwrap();
 }
 #[test]
 fn extra_modules_variants_and_scoped_files_are_rendered() {
     let mut input = base();
-    let mut library = input.project.modules[":app"].clone();
-    let AndroidModuleKind::Application(app) = library.kind else {
-        panic!()
-    };
-    let mut build = app.android;
+    let mut build = input.project.app.android.clone();
     build.namespace = "test.ir.library".into();
     build.statements.clear();
     build.default_config_statements.clear();
@@ -173,29 +184,25 @@ fn extra_modules_variants_and_scoped_files_are_rendered() {
             ..Default::default()
         },
     );
-    library.kind = AndroidModuleKind::Library(build);
-    library.directory = ProjectPath::new("native/library").unwrap();
-    library.dependencies.clear();
-    library.build = GradleBuildScript {
-        plugins: vec![GradlePlugin {
-            id: "com.android.library".into(),
-            version: None,
-            alias: None,
-            apply: true,
-        }],
-        ..Default::default()
+    let library = AndroidModule {
+        directory: ProjectPath::new("native/library").unwrap(),
+        kind: AndroidModuleKind::Library(build),
+        build: GradleBuildScript {
+            plugins: vec![GradlePlugin {
+                id: "com.android.library".into(),
+                version: None,
+                alias: None,
+                apply: true,
+            }],
+            ..Default::default()
+        },
+        dependencies: vec![],
     };
     input.project.modules.insert(":library".into(), library);
-    input
-        .project
-        .modules
-        .get_mut(":app")
-        .unwrap()
-        .dependencies
-        .push(GradleDependency {
-            configuration: "implementation".into(),
-            source: GradleDependencySource::Project(":library".into()),
-        });
+    input.project.app.dependencies.push(GradleDependency {
+        configuration: "implementation".into(),
+        source: GradleDependencySource::Project(":library".into()),
+    });
     input.project.modules.insert(
         ":tool".into(),
         AndroidModule {
@@ -235,6 +242,37 @@ fn extra_modules_variants_and_scoped_files_are_rendered() {
             &ProjectPath::new("native/library/src/main/AndroidManifest.xml").unwrap()
         )
     );
+}
+#[test]
+fn a_module_of_a_package_is_included_from_the_folder_of_the_package() {
+    let dir = temp();
+    let folder = dir.join("android");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut input = base();
+    input.packages = [("a-notes".to_owned(), dir.clone())].into_iter().collect();
+    input.project.package_modules.insert(
+        ":a-notes".into(),
+        PackagePath {
+            package: "a-notes".into(),
+            path: ProjectPath::new("android").unwrap(),
+        },
+    );
+    input.project.app.dependencies.push(GradleDependency {
+        configuration: "implementation".into(),
+        source: GradleDependencySource::Project(":a-notes".into()),
+    });
+    let error = render_project(&input).unwrap_err().to_string();
+    assert!(error.contains("has no build script"), "{error}");
+
+    std::fs::write(folder.join("build.gradle.kts"), "").unwrap();
+    let files = render_project(&input).unwrap();
+    let included = format!(
+        "includePackageModule(\":a-notes\", file({:?}))\n",
+        folder.display().to_string()
+    );
+    assert!(text(&files, "settings.gradle.kts").contains(&included));
+    assert!(text(&files, "app/build.gradle.kts").contains("project(\":a-notes\")"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn staged_directory_content_changes_invalidate_fingerprint_and_failures_preserve_output() {
@@ -280,30 +318,17 @@ fn staged_directory_content_changes_invalidate_fingerprint_and_failures_preserve
 #[test]
 fn unresolved_xml_prefix_and_unsupported_backend_fields_fail_explicitly() {
     let mut input = base();
-    let AndroidModuleKind::Application(app) =
-        &mut input.project.modules.get_mut(":app").unwrap().kind
-    else {
-        panic!()
-    };
-    app.android.sdk.compile = Some(AndroidCompileSdk::Release {
+    input.project.app.android.sdk.compile = Some(AndroidCompileSdk::Release {
         api: 36,
         minor: Some(1),
         extension: None,
     });
     assert!(format!("{:#}", render_project(&input).unwrap_err()).contains("minor compile"));
     let mut input = base();
-    let AndroidModuleKind::Application(app) =
-        &mut input.project.modules.get_mut(":app").unwrap().kind
-    else {
-        panic!()
-    };
-    app.android
-        .source_sets
-        .get_mut("main")
-        .unwrap()
+    input
+        .project
+        .app
         .manifest
-        .as_mut()
-        .unwrap()
         .attributes
         .insert("tools:node".into(), "merge".into());
     assert!(
@@ -314,91 +339,48 @@ fn unresolved_xml_prefix_and_unsupported_backend_fields_fail_explicitly() {
     );
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct EditApplicationConfig;
-impl whisker_plugin::PluginConfig for EditApplicationConfig {
-    // Alphabetically before the application plugin; the initializer edge must
-    // determine the execution order, not registration or name order.
+struct EditApplication;
+impl Plugin for EditApplication {
     const NAME: &'static str = "a-edit-application";
-}
-struct EditApplication {
-    remove: bool,
-}
-impl ProjectPlugin for EditApplication {
-    type Config = EditApplicationConfig;
-    fn contribute(
-        &self,
-        context: &ProjectContext,
-        _: &Self::Config,
-    ) -> anyhow::Result<ProjectUpdate> {
-        let ProjectIr::Android(original) = &context.project else {
+    type Config = ();
+    fn apply(&self, project: &mut Project, _: &Path, _: &()) -> anyhow::Result<()> {
+        let Project::Android(project) = project else {
             unreachable!()
         };
-        let mut project = original.clone();
-        let module = project
-            .modules
-            .get_mut(":app")
-            .expect("application plugin must run first");
-        let AndroidModuleKind::Application(app) = &mut module.kind else {
-            panic!()
-        };
-        app.application_id = Some("test.changed.id".into());
-        app.android.sdk.min = Some(AndroidApiLevel::Release(28));
+        project.app.application_id = "test.changed.id".into();
+        project.app.android.sdk.min = Some(AndroidApiLevel::Release(28));
         // The ABI filter is a plain statement, so a project can drop it.
-        app.android
+        project
+            .app
+            .android
             .default_config_statements
             .retain(|statement| !statement.contains("abiFilters"));
         project
             .files
             .remove(&ProjectPath::new("app/src/main/res/values/colors.xml")?);
-        if self.remove {
-            project.modules.remove(":app");
-        }
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(ProjectIr::Android(project)),
-            reason: "customize the application's native declarations".into(),
-        })
+        Ok(())
     }
 }
 
 #[test]
-fn application_declarations_can_be_edited_and_final_validation_requires_a_main_product() {
-    let empty = ProjectIr::Android(Box::default());
-    for remove in [false, true] {
-        let mut engine = ProjectEngine::with_android_application(application_inputs());
-        engine.register(EditApplication { remove });
-        let result = engine.compose(&Config::default(), &empty);
-        if remove {
-            let error = format!("{:#}", result.unwrap_err());
-            assert!(
-                error.contains("validate composed project structure"),
-                "{error}"
-            );
-        } else {
-            let result = result.unwrap();
-            assert!(
-                matches!(&result.steps[1], whisker_cng::ProjectStep::Replace { plugin, .. } if plugin == "a-edit-application")
-            );
-            let ProjectIr::Android(project) = result.project else {
-                panic!()
-            };
-            let files = render_project(&AndroidProjectInputs {
-                project: *project,
-                app_crate_dir: None,
-                cargo_selection: Default::default(),
-                template_version: 40,
-            })
-            .unwrap();
-            let script = text(&files, "app/build.gradle.kts");
-            assert!(script.contains("applicationId = \"test.changed.id\""));
-            assert!(script.contains("minSdk = 28"));
-            assert!(script.contains("versionCode = "));
-            assert!(!script.contains("abiFilters"));
-            assert!(
-                !files
-                    .contains_key(&ProjectPath::new("app/src/main/res/values/colors.xml").unwrap())
-            );
-        }
-    }
-    assert_eq!(empty, ProjectIr::Android(Box::default()));
+fn a_plugin_can_change_and_remove_standard_declarations() {
+    let mut engine = ProjectEngine::new(".");
+    engine.register(EditApplication);
+    let result = engine
+        .compose(&Config::default(), application_inputs().project().unwrap())
+        .unwrap();
+    let Project::Android(project) = result.project else {
+        panic!()
+    };
+    let files = render_project(&AndroidProjectInputs {
+        project: *project,
+        ..base()
+    })
+    .unwrap();
+    let script = text(&files, "app/build.gradle.kts");
+    assert!(script.contains("applicationId = \"test.changed.id\""));
+    assert!(script.contains("minSdk = 28"));
+    assert!(script.contains("versionCode = "));
+    assert!(!script.contains("abiFilters"));
+    assert!(!files.contains_key(&ProjectPath::new("app/src/main/res/values/colors.xml").unwrap()));
 }

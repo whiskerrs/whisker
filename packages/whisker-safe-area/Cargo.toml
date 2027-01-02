@@ -1,6 +1,6 @@
 [package]
 name = "whisker-safe-area"
-version = "0.14.9"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,18 +9,14 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Whisker module exposing the host view's safe-area insets as a reactive ReadSignal<SafeAreaInsets>. iOS reads UIView.safeAreaInsets; Android reads WindowInsetsCompat (systemBars + displayCutout). Android edge-to-edge off → all-zero insets (graceful degrade)."
+description = "Whisker module for the safe-area insets of the screen, as a signal: UIView.safeAreaInsets on iOS, and the system bars and display cutout on Android."
 readme = "../../README.md"
 
-# Explicit `include` list — mirrors `whisker-image` / `whisker-video`.
-# `cargo publish` ships the Kotlin + Swift platform sources alongside
-# `src/lib.rs`, but never the local Gradle / Xcode build artifacts.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
-    "src/lib.rs",
-    "android/**/*.kt",
+    "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
     "README.md",
 ]
@@ -28,15 +24,16 @@ include = [
 [lib]
 crate-type = ["rlib"]
 
-# Safe area is native on mobile. Web and desktop intentionally use the
-# parent Rust crate's all-zero fallback and need no Host adapter.
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.safe_area" }
+ios = { manifest = "ios/Package.swift" }
 web = { kind = "common" }
 macos = { kind = "common" }
 windows = { kind = "common" }
 linux = { kind = "common" }
 
 [dependencies]
-whisker = { path = "../../crates/whisker", version = "0.19.3" }
+whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

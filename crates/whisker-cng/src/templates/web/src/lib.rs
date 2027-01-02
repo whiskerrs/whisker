@@ -15,7 +15,7 @@ pub fn start() -> Result<(), JsValue> {
             web_sys::window().and_then(|window| window.document())
                 .map(|document| document.title())
                 .unwrap_or_else(|| {{app_title_rust}}.into())
-        ){{element_module_config}},
+        ),
         whisker_app::__whisker_application,
         whisker_app::__whisker_application_hash,
     )

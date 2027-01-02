@@ -1,4 +1,4 @@
-//! Image fetching, decoding and fitting shared by the Hosts that draw images themselves.
+//! Fetches, decodes and fits images for Linux, which has no image view that does it.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -11,20 +11,9 @@ use image::imageops::{self, FilterType};
 
 use crate::ImageMode;
 
-/// Parses a `mode` wire string; unknown modes yield `None`.
-pub fn parse_mode(value: &str) -> Option<ImageMode> {
-    match value {
-        "aspectFill" => Some(ImageMode::AspectFill),
-        "aspectFit" => Some(ImageMode::AspectFit),
-        "scaleToFill" => Some(ImageMode::ScaleToFill),
-        "center" => Some(ImageMode::Center),
-        _ => None,
-    }
-}
-
 /// Loads `src` (http(s), `file://`, base64 `data:image/` or a path) through a shared decode cache.
-pub fn load_image(src: &str, headers: &str) -> Result<Arc<RgbaImage>, String> {
-    let cache_key = format!("{src}\n{headers}");
+pub fn load_image(src: &str, headers: &BTreeMap<String, String>) -> Result<Arc<RgbaImage>, String> {
+    let cache_key = (src.to_owned(), headers.clone());
     if let Some(image) = image_cache()
         .lock()
         .expect("Image cache lock poisoned")
@@ -34,15 +23,9 @@ pub fn load_image(src: &str, headers: &str) -> Result<Arc<RgbaImage>, String> {
         return Ok(image);
     }
     let bytes = if src.starts_with("http://") || src.starts_with("https://") {
-        let parsed: BTreeMap<String, String> = if headers.trim().is_empty() {
-            BTreeMap::new()
-        } else {
-            serde_json::from_str(headers)
-                .map_err(|error| format!("invalid image request headers: {error}"))?
-        };
         let mut request = ureq::get(src);
-        for (name, value) in parsed {
-            request = request.set(&name, &value);
+        for (name, value) in headers {
+            request = request.set(name, value);
         }
         let response = request.call().map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
@@ -70,8 +53,10 @@ pub fn load_image(src: &str, headers: &str) -> Result<Arc<RgbaImage>, String> {
     Ok(image)
 }
 
-fn image_cache() -> &'static Mutex<lru::LruCache<String, Arc<RgbaImage>>> {
-    static CACHE: OnceLock<Mutex<lru::LruCache<String, Arc<RgbaImage>>>> = OnceLock::new();
+type Cache = lru::LruCache<(String, BTreeMap<String, String>), Arc<RgbaImage>>;
+
+fn image_cache() -> &'static Mutex<Cache> {
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     CACHE.get_or_init(|| {
         Mutex::new(lru::LruCache::new(
             NonZeroUsize::new(64).expect("cache capacity is non-zero"),
@@ -151,8 +136,8 @@ mod tests {
             .save(&path)
             .unwrap();
         let source = path.to_string_lossy();
-        let first = load_image(&source, "").unwrap();
-        let second = load_image(&source, "").unwrap();
+        let first = load_image(&source, &BTreeMap::new()).unwrap();
+        let second = load_image(&source, &BTreeMap::new()).unwrap();
         assert_eq!(first.dimensions(), (2, 3));
         assert!(Arc::ptr_eq(&first, &second));
         std::fs::remove_file(path).ok();

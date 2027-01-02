@@ -31,7 +31,15 @@ include = [
 
 [features]
 default = ["generate"]
-generate = ["dep:cargo_metadata", "dep:sha2", "dep:toml", "dep:image", "dep:plist"]
+generate = [
+    "dep:cargo_metadata",
+    "dep:toml",
+    "dep:image",
+    "dep:plist",
+    "dep:syn",
+    "dep:proc-macro2",
+    "dep:whisker-macro-syntax",
+]
 
 [dependencies]
 plist = { version = "1.8", default-features = false, optional = true }
@@ -42,32 +50,16 @@ whisker-config = { workspace = true }
 # Resolves runtime modules and generation-time plugins together from one
 # activated Cargo dependency graph.
 cargo_metadata = { version = "0.18", optional = true }
-sha2 = { version = "0.10", optional = true }
 toml = { version = "0.8", optional = true }
-# `Plugin` / `PluginConfig` trait + IR types the engine drives the
-# plugin pipeline against. The compose module turns each user-side
-# `Config.plugins[name]` JSON entry back into the plugin's typed
-# Config via this crate's helpers.
+syn = { version = "2", features = ["full"], optional = true }
+# Error positions in the module sources that generation reads.
+proc-macro2 = { version = "1", features = ["span-locations"], optional = true }
+whisker-macro-syntax = { workspace = true, optional = true }
 whisker-plugin = { workspace = true }
-# PNG decode/encode + Lanczos resize for the `whisker-app-icon`
-# built-in (Android mipmap densities, iOS 1024 normalization).
-# `png` codec only — the other format decoders would triple the
-# build cost for nothing. Runs in the CLI process, never in the
-# config probe, so probe builds stay cheap.
+# Only the PNG codec, for the images of `AppIcon`.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
-# Tiny stdin/stdout echo-style plugin binary the subprocess
-# integration test in `tests/subprocess.rs` spawns. Declared here
-# so it gets a `CARGO_BIN_EXE_whisker-cng-fixture-echo-plugin` env
-# var available inside the integration test. Not intended for end
-# users; safe to ignore in any `cargo install` flow (pre-alpha).
-[[bin]]
-name = "whisker-cng-fixture-echo-plugin"
-path = "tests/fixtures/echo_plugin.rs"
-test = false
-bench = false
-doc = false
-
+# Plugin binaries for the tests, which find them through `CARGO_BIN_EXE_<name>`.
 [[bin]]
 name = "whisker-cng-fixture-project-plugin"
 path = "tests/fixtures/project_plugin.rs"

@@ -4,93 +4,81 @@ import UIKit
 import AppKit
 #endif
 
-/**
- Process-wide safe-area source shared by `WhiskerView` and native modules.
-
- A module subscribes without importing the concrete application-owned
- `WhiskerView` type. Multiple views are supported: the most recently
- attached live view is the active source, matching `WhiskerAppContext` on
- Android.
- */
+/// Tells modules the safe area of their window.
 public enum WhiskerInsetsDispatcher {
+    /// What `removeListener` takes.
     public final class Registration {
-        fileprivate let id = UUID()
+        fileprivate let context: ModuleContext
         fileprivate let callback: (WhiskerPlatformEdgeInsets) -> Void
 
-        fileprivate init(_ callback: @escaping (WhiskerPlatformEdgeInsets) -> Void) {
+        fileprivate init(
+            _ context: ModuleContext, _ callback: @escaping (WhiskerPlatformEdgeInsets) -> Void
+        ) {
+            self.context = context
             self.callback = callback
         }
     }
 
-    private final class WeakView {
-        weak var value: WhiskerPlatformView?
-        init(_ value: WhiskerPlatformView) { self.value = value }
+    private struct AttachedView {
+        weak var view: WhiskerPlatformView?
     }
 
     private static let lock = NSLock()
-    private static var views: [WeakView] = []
-    private static var listeners: [UUID: Registration] = [:]
+    private static var views: [AttachedView] = []
+    private static var listeners: [Registration] = []
 
-    /** Register a view as the current inset source. Called by `WhiskerView`. */
+    /// The `WhiskerView` that was attached to a window last. On macOS that of the key window, or of
+    /// the last one that was.
+    static var current: WhiskerPlatformView? {
+        lock.lock()
+        defer { lock.unlock() }
+        return views.last { $0.view != nil }?.view
+    }
+
+    /// Used by the runtime. Not an API for module authors.
     public static func attach(_ view: WhiskerPlatformView) {
-        let callbacks: [Registration]
         lock.lock()
-        views.removeAll { $0.value == nil || $0.value === view }
-        views.append(WeakView(view))
-        callbacks = Array(listeners.values)
+        views.removeAll { $0.view == nil || $0.view === view }
+        views.append(AttachedView(view: view))
         lock.unlock()
-        notify(callbacks, insets: view.safeAreaInsets)
+        update(view)
     }
 
-    /** Remove a view from the source stack. Called when `WhiskerView` detaches. */
+    /// Used by the runtime. Not an API for module authors.
     public static func detach(_ view: WhiskerPlatformView) {
-        let current: WhiskerPlatformView?
-        let callbacks: [Registration]
         lock.lock()
-        views.removeAll { $0.value == nil || $0.value === view }
-        current = views.last?.value
-        callbacks = Array(listeners.values)
+        views.removeAll { $0.view == nil || $0.view === view }
         lock.unlock()
-        if let current { notify(callbacks, insets: current.safeAreaInsets) }
+        if let current { update(current) }
     }
 
-    /** Publish a changed inset value from an attached view. */
+    /// Used by the runtime. Not an API for module authors.
     public static func update(_ view: WhiskerPlatformView) {
-        let callbacks: [Registration]
         lock.lock()
-        views.removeAll { $0.value == nil }
-        guard views.last?.value === view else {
-            lock.unlock()
-            return
-        }
-        callbacks = Array(listeners.values)
+        let listeners = listeners
         lock.unlock()
-        notify(callbacks, insets: view.safeAreaInsets)
+        for listener in listeners where listener.context.whiskerView === view {
+            listener.callback(view.safeAreaInsets)
+        }
     }
 
-    /** Subscribe and immediately receive the current value when available. */
+    /// Calls `callback` with the safe area of the window of `context`, now if it has one and after
+    /// each change. When `context` belongs to no window, it follows the frontmost one.
     @discardableResult
     public static func addListener(
-        _ callback: @escaping (WhiskerPlatformEdgeInsets) -> Void
+        _ context: ModuleContext, _ callback: @escaping (WhiskerPlatformEdgeInsets) -> Void
     ) -> Registration {
-        let registration = Registration(callback)
-        let current: WhiskerPlatformView?
+        let registration = Registration(context, callback)
         lock.lock()
-        views.removeAll { $0.value == nil }
-        listeners[registration.id] = registration
-        current = views.last?.value
+        listeners.append(registration)
         lock.unlock()
-        if let current { callback(current.safeAreaInsets) }
+        if let view = context.whiskerView { callback(view.safeAreaInsets) }
         return registration
     }
 
     public static func removeListener(_ registration: Registration) {
         lock.lock()
-        listeners.removeValue(forKey: registration.id)
+        listeners.removeAll { $0 === registration }
         lock.unlock()
-    }
-
-    private static func notify(_ registrations: [Registration], insets: WhiskerPlatformEdgeInsets) {
-        for registration in registrations { registration.callback(insets) }
     }
 }

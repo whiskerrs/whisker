@@ -1,6 +1,6 @@
 [package]
 name = "whisker-video"
-version = "0.14.9"
+version = "0.14.11"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,35 +9,32 @@ authors.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Whisker video element for Android, iOS, and Web, with imperative playback controls."
+description = "Whisker View that plays a video on Android, iOS, and the Web."
 readme = "../../README.md"
 
-# Phase K — explicit `include` list so a `cargo publish` of this crate
-# ships the Kotlin + Swift platform sources alongside `src/lib.rs`.
-# By default cargo includes everything under the package dir, but
-# being explicit prevents accidentally publishing local Gradle / Xcode
-# build artifacts if a stale build dir lingers next to the manifest.
 include = [
     "Cargo.toml",
-    "Package.swift",
-    "build.gradle.kts",
-    "src/lib.rs",
-    "android/**/*.kt",
+    "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "ios/**/*.swift",
+    "web/package.json",
+    "web/**/*.ts",
 ]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
-web = { manifest = "web/Cargo.toml" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.video" }
+ios = { manifest = "ios/Package.swift" }
+web = { manifest = "web/package.json" }
+macos = { kind = "common" }
+windows = { kind = "common" }
+linux = { kind = "common" }
 
 [dependencies]
-# The umbrella `whisker` crate. Module crates and app crates depend
-# on the same crate — the proc macros' emit paths (`::whisker::ElementRef`,
-# `::whisker::runtime::view::Element`, `::whisker::platform_module::WhiskerValue`,
-# …) resolve under the `whisker` name. A published module would write
-# `whisker = "0.1"`.
-whisker = { path = "../../crates/whisker", version = "0.19.3" }
+whisker = { path = "../../crates/whisker", version = "0.19.6" }
+
+[dev-dependencies]
+whisker = { path = "../../crates/whisker", features = ["test-util"] }

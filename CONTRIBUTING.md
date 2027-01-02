@@ -37,6 +37,11 @@ cargo clippy --workspace --all-targets -- -D warnings   # warnings are errors
 `cargo fmt --all` (no `--check`) applies formatting. Coverage is wired up:
 `cargo coverage` (HTML) / `cargo coverage-text` (see [`.cargo/config.toml`](.cargo/config.toml)).
 
+Host conformance tests run on a pull request only for the platforms it is
+labelled with: `apple`, `android`, `web`, `linux`, `windows`. The `apple` label
+also builds the generated iOS and macOS apps. All of them run on `main` after
+the merge.
+
 ## Running an example on a device
 
 The dev loop is the `whisker` CLI's `run` subcommand. **Always run it through
@@ -78,7 +83,7 @@ Examples live in [`examples/`](examples) (and one under each `packages/<mod>/exa
 - **iOS**: the generated `.xcodeproj` runs `whisker build-ios` from a build
   phase (cargo → `WhiskerDriver.framework`).
 - **Android**: the generated project applies the **Gradle plugin**
-  (`platforms/android/gradle-plugin`, published to a Maven repo), whose
+  (`platforms/android/gradle-plugin`), whose
   `WhiskerBuildTask` runs `whisker build-android` (cargo → staged `.so`).
 
 Two things follow from this that trip people up:
@@ -91,17 +96,9 @@ Two things follow from this that trip people up:
   your edit is present; `whisker run` warns if the running CLI is older than
   `crates/whisker-cng/src`.
 
-- **Editing the Gradle plugin?** It's resolved from Maven, so a source edit
-  isn't picked up by an example build until republished. To test locally,
-  override it with a composite build — add to the generated
-  `examples/<app>/gen/android/settings.gradle.kts` (regenerated, so this is
-  temporary):
-  ```kotlin
-  pluginManagement {
-      includeBuild("/abs/path/to/whisker/platforms/android/gradle-plugin")
-      // …existing repositories { } …
-  }
-  ```
+- **Editing the Gradle plugin?** The project of an example includes
+  `platforms/android/gradle-plugin` as a composite build, so the next Gradle build
+  uses your edit.
 
 ## Troubleshooting: "my change had no effect"
 
@@ -122,8 +119,47 @@ rm -rf examples/<app>/gen/android/app/build && touch examples/<app>/src/lib.rs
 
 Background and the underlying fixes live in issue #260.
 
+## What Whisker accepts
+
+These need no prior issue:
+
+- **Bug fixes**, on any platform.
+- **Performance**: rendering, layout, scrolling, start-up and memory. Include
+  before/after numbers and the device.
+- **Platform parity**: bringing a behavior that one Host has to the others.
+- **Tests, docs and tooling** for what already exists.
+
+A **new feature, public API or `whisker-*` module** needs an issue first, and
+a maintainer has to agree to it before you write the code. A pull request that
+adds one without that agreement may be closed without a code review. A
+proposal is judged on these points:
+
+- **Apps can't already do it**, with existing API or in the app's own Rust or
+  native code.
+- **It works on every platform Whisker supports**, or the issue says how each
+  other platform behaves and why.
+- **It exposes raw values**, not helpers derived from them. For example,
+  expose the viewport size and let the app compute `width > height`; don't
+  add `is_landscape()`.
+- **Nothing implicit.** Laziness, deferral and caching that change when work
+  happens are opt-in and visible in the API.
+- **It costs no more than it gives**: dependencies, binary size, build time
+  and start-up.
+- **Types of other crates stay out of the public API**, unless using that crate
+  is the point, as with `wgpu`. Then re-export the crate, so that callers do not
+  depend on a matching version themselves.
+
+New module surfaces follow
+[`docs/module-api-design.md`](docs/module-api-design.md).
+
 ## Submitting changes
 
+- **One PR does one thing.** Keep the diff as small as the fix allows, with no
+  unrelated refactors or formatting. Small PRs are reviewed and merged
+  fastest.
+- **Fill in the PR template.** List every public API change with its
+  signature and why it is needed, so a reviewer can judge the API without
+  reading the diff.
 - **Branch** off `main`; open a PR against `main`.
 - **Commit messages** follow Conventional Commits with a crate scope, e.g.
   `feat(whisker-router): …`, `fix(gradle-plugin): …`, `docs(router): …`.
@@ -134,6 +170,18 @@ Background and the underlying fixes live in issue #260.
   first. Clippy warnings are denied.
 - Touching a new `whisker-*` module's public surface? Read
   [`docs/module-api-design.md`](docs/module-api-design.md) first.
+
+## Review and merge
+
+Reviews follow [`docs/reviewing.md`](docs/reviewing.md). Scope comes first:
+does the change belong in Whisker? Then the approach, then the code.
+Maintainers may push small fixes to a PR themselves rather than ask for
+another round.
+
+`main` merges through GitHub's merge queue. Once a PR is approved and its
+required checks pass, it joins the queue. The queue tests it combined with
+`main` and squash-merges it, so you don't need to keep your branch up to date
+with `main`.
 
 By contributing, you agree your work is licensed under the project's MIT OR
 Apache-2.0 terms.

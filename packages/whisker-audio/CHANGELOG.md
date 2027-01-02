@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The plugin keeps the background modes that another plugin added.
+
 ## [0.13.1](https://github.com/whiskerrs/whisker/compare/whisker-audio-v0.13.0...whisker-audio-v0.13.1) - 2026-09-04
 
 ### Fixed

@@ -335,7 +335,7 @@ impl MapInner {
         if self.seen_terrain.replace(seen) != seen
             && let Some(signal) = self.terrain_revision.get()
         {
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 signal.set(signal.get_untracked().wrapping_add(1));
             });
         }
@@ -564,7 +564,7 @@ impl MapInner {
         }
         self.idle.set(quiet);
         if !calls.is_empty() {
-            whisker::spawn_local(async move {
+            whisker::task::spawn_local(async move {
                 for call in calls {
                     call();
                 }
@@ -581,7 +581,7 @@ impl MapInner {
         let generation = self.style_generation.get() + 1;
         self.style_generation.set(generation);
         let weak = Rc::downgrade(self);
-        whisker::spawn_local(async move {
+        whisker::task::spawn_local(async move {
             let (text, base) = match style {
                 MapStyle::Json(text) => (text, None),
                 MapStyle::Url(url) => match crate::net::fetch(url.clone(), None).await {
@@ -801,7 +801,7 @@ impl StyleEdit {
 /// Builds a GeoJSON source's tiles from `data`, a GeoJSON object or the URL of one.
 fn load_geojson(source: &Rc<TileSource>, data: serde_json::Value, options: GeoJsonOptions) {
     let weak = Rc::downgrade(source);
-    whisker::spawn_local(async move {
+    whisker::task::spawn_local(async move {
         let text = match data.as_str() {
             Some(url) => match crate::net::fetch(url.to_string(), None).await {
                 Ok(Some(bytes)) => bytes,
@@ -833,7 +833,7 @@ const PMTILES: &str = "pmtiles://";
 
 fn open_pmtiles(source: &Rc<TileSource>, url: String) {
     let weak = Rc::downgrade(source);
-    whisker::spawn_local(async move {
+    whisker::task::spawn_local(async move {
         let archive = match Archive::open(url).await {
             Ok(archive) => Rc::new(archive),
             Err(error) => {
@@ -853,7 +853,7 @@ fn fetch_tilejson(source: &Rc<TileSource>, on_change: Rc<dyn Fn()>) {
         return;
     };
     let weak = Rc::downgrade(source);
-    whisker::spawn_local(async move {
+    whisker::task::spawn_local(async move {
         let json = match crate::net::fetch(url.clone(), None).await {
             Ok(Some(bytes)) => serde_json::from_slice::<serde_json::Value>(&bytes),
             Ok(None) => {

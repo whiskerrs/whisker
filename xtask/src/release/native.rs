@@ -128,7 +128,6 @@ pub(super) fn check_selection(root: &Path, stream: &str, selected: Option<&str>)
             "sdk" => vec![
                 "platforms/android/runtime",
                 "platforms/android/module",
-                "platforms/android/ksp",
                 "platforms/android/build.gradle.kts",
                 "platforms/android/settings.gradle.kts",
             ],
@@ -219,12 +218,8 @@ pub(super) fn stamp(root: &Path, stream: &str, value: &str) -> Result<()> {
         "sdk" => vec![
             "platforms/android/module/build.gradle.kts",
             "platforms/android/runtime/build.gradle.kts",
-            "platforms/android/ksp/ksp/build.gradle.kts",
         ],
-        "gradle" => vec![
-            "platforms/android/gradle-plugin/whisker-settings-plugin/build.gradle.kts",
-            "platforms/android/gradle-plugin/whisker-gradle-plugin/build.gradle.kts",
-        ],
+        "gradle" => vec!["platforms/android/gradle-plugin/whisker-gradle-plugin/build.gradle.kts"],
         _ => bail!("only Maven builds need version stamping"),
     };
     for path in paths {
@@ -275,12 +270,9 @@ pub(super) fn artifact_urls(stream: &str, value: &str) -> Result<Vec<String>> {
         "sdk" => vec![
             ("rs/whisker", "whisker-module-android", "aar"),
             ("rs/whisker", "whisker-runtime-android", "aar"),
-            ("rs/whisker", "ksp", "jar"),
         ],
         "gradle" => vec![
-            ("rs/whisker", "whisker-settings-plugin", "jar"),
             ("rs/whisker", "whisker-gradle-plugin", "jar"),
-            ("rs/whisker", "rs.whisker.gradle.plugin", "pom"),
             (
                 "rs/whisker/gradle",
                 "rs.whisker.gradle.gradle.plugin",

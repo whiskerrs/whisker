@@ -6,9 +6,7 @@ fn main() {
             .build_number(1);
 
         app.android(|a| {
-            a.package("rs.whisker.sceneexample")
-                .application_id("rs.whisker.sceneexample")
-                .launcher_activity(".MainActivity")
+            a.application_id("rs.whisker.sceneexample")
                 .min_sdk(24)
                 .target_sdk(34);
         });

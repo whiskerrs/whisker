@@ -121,21 +121,17 @@ public data class WhiskerTextShadow(
 
 /** One native View mounted for a retained Whisker node. */
 public class WhiskerMountedElement internal constructor(
-    public val registration: WhiskerElementRegistration,
-    public val view: View,
-    private val textUpdater: ((View, WhiskerTextContent) -> Unit)?,
-    private val textStyleUpdater: ((View, WhiskerTextStyle) -> Unit)?,
-    private val childrenHost: ((View) -> android.view.ViewGroup)?,
-    private val properties: Map<Int, WhiskerPropComponent>,
-    private val commands: Map<Int, WhiskerCommandComponent>,
-    private val eventsByName: Map<String, WhiskerEventBinding>,
-    eventSink: WhiskerElementEventSink,
-    private val isolatesFailures: Boolean = false,
-    initiallyFailed: Boolean = false,
+    context: Context,
+    element: WhiskerBoundElement,
+    private var eventSink: WhiskerElementEventSink,
 ) {
+    public val registration: WhiskerElementRegistration = element.registration
+    public val view: View = element.factory.makeView(context)
+    private val factory = element.factory
+    private val properties = element.properties
+    private val commands = element.commands
+    private val eventsByName = element.registration.events.associateBy { it.name }
     private var eventMask: Long = 0
-    private var eventSink: WhiskerElementEventSink = eventSink
-    private var failed: Boolean = initiallyFailed
 
     init {
         installEventSink()
@@ -150,46 +146,37 @@ public class WhiskerMountedElement internal constructor(
     }
 
     public fun setProperty(id: Int, value: WhiskerValue) {
-        runElementOperation("set property", id) { properties[id]?.setter?.invoke(view, value) }
+        properties[id]?.set?.invoke(view, value)
     }
 
     /** Clear is a protocol operation and is intentionally not `WhiskerValue.Null`. */
     public fun clearProperty(id: Int) {
-        runElementOperation("clear property", id) { properties[id]?.clearer?.invoke(view) }
+        properties[id]?.clear?.invoke(view)
     }
 
     public fun invokeCommand(id: Int, parameters: WhiskerValue) {
-        runElementOperation("invoke command", id) { commands[id]?.handler?.invoke(view, parameters) }
+        commands[id]?.invoke(view, parameters)
     }
 
     public fun setEventMask(mask: Long) { eventMask = mask }
 
     public fun setText(content: WhiskerTextContent): Boolean {
-        val update = textUpdater ?: return false
-        runElementOperation("set text") { update(view, content) }
+        val update = factory.textUpdater ?: return false
+        update(view, content)
         return true
     }
 
     public fun setTextStyle(style: WhiskerTextStyle): Boolean {
-        val update = textStyleUpdater ?: return false
-        runElementOperation("set text style") { update(view, style) }
+        val update = factory.textStyleUpdater ?: return false
+        update(view, style)
         return true
     }
 
-    public fun childrenHost(): android.view.ViewGroup? {
-        if (failed) return null
-        if (!isolatesFailures) return childrenHost?.invoke(view)
-        return try {
-            childrenHost?.invoke(view)
-        } catch (error: Exception) {
-            fail("resolve children host", null, error)
-            null
-        }
-    }
+    public fun childrenHost(): android.view.ViewGroup? = factory.childrenHost?.invoke(view)
 
     /** Resets protocol-owned state before a built-in presentation is reused. */
     public fun prepareForReuse(eventSink: WhiskerElementEventSink) {
-        properties.values.forEach { it.clearer(view) }
+        properties.values.forEach { it.clear(view) }
         view.visibility = View.VISIBLE
         eventMask = 0
         this.eventSink = eventSink
@@ -197,34 +184,6 @@ public class WhiskerMountedElement internal constructor(
     }
 
     public fun dispose() { (view as? WhiskerEventSource)?.installWhiskerEventSink(null) }
-
-    private inline fun runElementOperation(
-        label: String,
-        member: Int? = null,
-        operation: () -> Unit,
-    ) {
-        if (failed) return
-        if (!isolatesFailures) {
-            operation()
-            return
-        }
-        try {
-            operation()
-        } catch (error: Exception) {
-            fail(label, member, error)
-        }
-    }
-
-    private fun fail(label: String, member: Int?, error: Exception) {
-        if (failed) return
-        failed = true
-        val operation = if (member == null) label else "$label $member"
-        Log.e(
-            "WhiskerElement",
-            "Disabled `${registration.name}` after it failed to $operation; common presentation remains active",
-            error,
-        )
-    }
 }
 
 /** Host-owned declaration. It contains names and behavior, never Rust IDs. */
@@ -242,42 +201,27 @@ public class WhiskerElementFactory(
         }
     }
 
-
-    internal fun withTextStyleUpdater(
-        updater: ((View, WhiskerTextStyle) -> Unit)?,
-    ): WhiskerElementFactory = WhiskerElementFactory(
-        name = name,
-        textUpdater = textUpdater,
-        textStyleUpdater = updater ?: textStyleUpdater,
-        childrenHost = childrenHost,
-        measurer = measurer,
-        makeView = makeView,
-    )
-
-    internal fun withMeasurer(
-        provider: ((WhiskerMeasureRequest) -> WhiskerMeasuredSize?)?,
-    ): WhiskerElementFactory = WhiskerElementFactory(
-        name = name,
-        textUpdater = textUpdater,
-        textStyleUpdater = textStyleUpdater,
-        childrenHost = childrenHost,
-        measurer = provider ?: measurer,
-        makeView = makeView,
-    )
 }
+
+internal class WhiskerElementProperty(
+    val clear: (View) -> Unit,
+    val set: (View, WhiskerValue) -> Unit,
+)
+
+internal typealias WhiskerElementCommand = (View, WhiskerValue) -> Unit
 
 private data class WhiskerDeclaredElement(
     val factory: WhiskerElementFactory,
-    val properties: Map<String, WhiskerPropComponent>,
+    val properties: Map<String, WhiskerElementProperty>,
     val events: Set<String>,
-    val commands: Map<String, WhiskerCommandComponent>,
+    val commands: Map<String, WhiskerElementCommand>,
 )
 
 internal data class WhiskerBoundElement(
     val registration: WhiskerElementRegistration,
     val factory: WhiskerElementFactory,
-    val properties: Map<Int, WhiskerPropComponent>,
-    val commands: Map<Int, WhiskerCommandComponent>,
+    val properties: Map<Int, WhiskerElementProperty>,
+    val commands: Map<Int, WhiskerElementCommand>,
 )
 
 /** One surface's immutable-after-bootstrap mapping from Rust IDs to Host declarations. */
@@ -294,37 +238,7 @@ public class WhiskerElementBindings private constructor() {
         eventSink: WhiskerElementEventSink,
     ): WhiskerMountedElement? {
         val element = boundByType[elementType] ?: return null
-        val isolatesFailures = when (element.registration.name) {
-            "whisker.ui/View", "whisker.ui/Text", "whisker.ui/ScrollView" -> false
-            else -> true
-        }
-        val (view, factoryFailed) = if (isolatesFailures) {
-            try {
-                element.factory.makeView(context) to false
-            } catch (error: Exception) {
-                Log.e(
-                    "WhiskerElement",
-                    "Disabled `${element.registration.name}` after its View factory failed; common presentation remains active",
-                    error,
-                )
-                View(context) to true
-            }
-        } else {
-            element.factory.makeView(context) to false
-        }
-        return WhiskerMountedElement(
-            element.registration,
-            view,
-            element.factory.textUpdater,
-            element.factory.textStyleUpdater,
-            element.factory.childrenHost,
-            element.properties,
-            element.commands,
-            element.registration.events.associateBy { it.name },
-            eventSink,
-            isolatesFailures,
-            factoryFailed,
-        )
+        return WhiskerMountedElement(context, element, eventSink)
     }
 
     public fun measure(elementType: Int, request: WhiskerMeasureRequest): WhiskerMeasuredSize? =
@@ -359,51 +273,11 @@ public object WhiskerElementRegistry {
         register(factory, emptyMap(), emptySet(), emptyMap())
     }
 
-    internal fun register(view: WhiskerViewComponent, fallbackName: String) {
-        val name = view.elementName ?: fallbackName
-        view.factory?.let { factory ->
-            val properties = view.components.filterIsInstance<WhiskerPropComponent>().associateBy { it.name }
-            val events = view.components.filterIsInstance<WhiskerEventsComponent>().flatMap { it.names }.toSet()
-            val commands = view.components.filterIsInstance<WhiskerCommandComponent>().associateBy { it.name }
-            val textStyle = view.components.filterIsInstance<WhiskerTextStyleComponent>().singleOrNull()
-            val measurement = view.components.filterIsInstance<WhiskerMeasurementComponent>().singleOrNull()
-            register(
-                factory.withTextStyleUpdater(textStyle?.handler).withMeasurer(measurement?.handler),
-                properties,
-                events,
-                commands,
-            )
-            return
-        }
-        val declaredClass = requireNotNull(view.viewClass) { "$name View declaration needs a class or factory" }
-        require(View::class.java.isAssignableFrom(declaredClass)) {
-            "$name View class must extend android.view.View"
-        }
-        @Suppress("UNCHECKED_CAST")
-        val viewClass = declaredClass as Class<out View>
-        val properties = view.components.filterIsInstance<WhiskerPropComponent>().associateBy { it.name }
-        val events = view.components.filterIsInstance<WhiskerEventsComponent>().flatMap { it.names }.toSet()
-        val commands = view.components.filterIsInstance<WhiskerCommandComponent>().associateBy { it.name }
-        val textStyle = view.components.filterIsInstance<WhiskerTextStyleComponent>().singleOrNull()
-        val measurement = view.components.filterIsInstance<WhiskerMeasurementComponent>().singleOrNull()
-        register(
-            WhiskerElementFactory(
-                name = name,
-                textStyleUpdater = textStyle?.handler,
-                measurer = measurement?.handler,
-                makeView = { context -> viewClass.getConstructor(Context::class.java).newInstance(context) },
-            ),
-            properties,
-            events,
-            commands,
-        )
-    }
-
-    private fun register(
+    internal fun register(
         factory: WhiskerElementFactory,
-        properties: Map<String, WhiskerPropComponent>,
+        properties: Map<String, WhiskerElementProperty>,
         events: Set<String>,
-        commands: Map<String, WhiskerCommandComponent>,
+        commands: Map<String, WhiskerElementCommand>,
     ) {
         require(declarations.putIfAbsent(factory.name, WhiskerDeclaredElement(factory, properties, events, commands)) == null) {
             "element factory already registered for ${factory.name}"
@@ -465,42 +339,5 @@ public object WhiskerElementRegistry {
         }
         target.publish(byType)
         return true
-    }
-}
-
-/** Single bootstrap boundary for independently compiled Host modules. */
-public object WhiskerModuleKernel {
-    private val installedNames = ConcurrentHashMap.newKeySet<String>()
-
-    /** Validates and installs one complete service + element declaration. */
-    @JvmStatic
-    public fun install(module: Module, crateName: String? = null) {
-        val def = module.definitionLazy
-        def.validateElementDeclaration()
-        val name = requireNotNull(def.name) { "ModuleDefinition requires Name" }
-        val qualifiedName = module.qualifiedName
-            ?: if (crateName.isNullOrEmpty() || '/' in name) name else "$crateName:$name"
-        require(installedNames.add(qualifiedName)) { "module already installed: $qualifiedName" }
-        module.qualifiedName = qualifiedName
-        WhiskerModuleEventCenter.register(module)
-
-        def.views.forEach { WhiskerElementRegistry.register(it, qualifiedName) }
-
-        val functions = def.functions.associateBy { it.name }
-        if (functions.isNotEmpty()) {
-            WhiskerModuleRegistry.registerDispatch(qualifiedName) { method, args ->
-                val function = functions[method]
-                    ?: return@registerDispatch WhiskerValue.Err("unknown method `$method` on module `$name`")
-                function.handler(args.asList())
-            }
-        }
-        val asyncFunctions = def.asyncFunctions.associateBy { it.name }
-        if (asyncFunctions.isNotEmpty()) {
-            WhiskerModuleRegistry.registerDispatchAsync(qualifiedName) { method, args, promise ->
-                val function = asyncFunctions[method] ?: return@registerDispatchAsync false
-                function.handler(args.asList(), promise)
-                true
-            }
-        }
     }
 }

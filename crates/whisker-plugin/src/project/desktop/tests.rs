@@ -1,10 +1,10 @@
 use super::*;
 use serde_json::{Value, json};
-fn windows() -> WindowsProjectIr {
+fn windows() -> WindowsProject {
     let v: Value = serde_json::from_str(include_str!("../fixtures/windows.json")).unwrap();
     serde_json::from_value(v["project"].clone()).unwrap()
 }
-fn linux() -> LinuxProjectIr {
+fn linux() -> LinuxProject {
     let v: Value = serde_json::from_str(include_str!("../fixtures/linux.json")).unwrap();
     serde_json::from_value(v["project"].clone()).unwrap()
 }
@@ -44,13 +44,7 @@ fn independent_msix_packages_and_fixed_version_fields_round_trip() {
     let mut auxiliary = w.packages["main"].clone();
     auxiliary.executables.clear();
     w.packages.insert("resources".into(), auxiliary);
-    let v = w
-        .executables
-        .get_mut("app")
-        .unwrap()
-        .version_info
-        .as_mut()
-        .unwrap();
+    let v = w.app.version_info.as_mut().unwrap();
     v.flags_mask = Some(0x3f);
     v.flags = Some(1);
     v.file_os = Some(0x40004);
@@ -76,9 +70,7 @@ fn independent_msix_packages_and_fixed_version_fields_round_trip() {
             .contains("application executable")
     );
     let mut bad = w;
-    bad.executables
-        .get_mut("app")
-        .unwrap()
+    bad.app
         .version_info
         .as_mut()
         .unwrap()
@@ -90,44 +82,6 @@ fn independent_msix_packages_and_fixed_version_fields_round_trip() {
             .to_string()
             .contains("translation")
     );
-}
-#[test]
-fn windows_localized_values_compose_and_late_conflict_rolls_back() {
-    let mut a = windows();
-    let mut b = a.clone();
-    b.executables
-        .get_mut("app")
-        .unwrap()
-        .version_info
-        .as_mut()
-        .unwrap()
-        .strings
-        .insert(
-            "041104b0".into(),
-            BTreeMap::from([("ProductName".into(), "サンプル".into())]),
-        );
-    a.merge_from(&b).unwrap();
-    a.merge_from(&b).unwrap();
-    assert_eq!(
-        a.executables["app"]
-            .version_info
-            .as_ref()
-            .unwrap()
-            .strings
-            .len(),
-        2
-    );
-    let before = a.clone();
-    let mut bad = a.clone();
-    bad.resources.push(resource("extra"));
-    bad.packages
-        .get_mut("main")
-        .unwrap()
-        .manifest
-        .attributes
-        .insert("changed".into(), "true".into());
-    assert!(a.merge_from(&bad).is_err());
-    assert_eq!(a, before);
 }
 #[test]
 fn flatpak_native_properties_commands_and_fragment_modules_round_trip() {
@@ -164,7 +118,7 @@ fn flatpak_native_properties_commands_and_fragment_modules_round_trip() {
     );
 }
 #[test]
-fn desktop_lists_actions_and_keyed_merges_are_explicit() {
+fn desktop_lists_and_actions_are_checked() {
     let mut p = linux();
     let entry = p.desktop_entries.values_mut().next().unwrap();
     entry
@@ -192,44 +146,21 @@ fn desktop_lists_actions_and_keyed_merges_are_explicit() {
             .to_string()
             .contains("desktop action")
     );
-    let mut b = p.clone();
-    b.desktop_entries
-        .values_mut()
-        .next()
-        .unwrap()
-        .entries
-        .insert(
-            "Name[fr]".into(),
-            DesktopEntryValue::String("Exemple".into()),
-        );
-    p.merge_from(&b).unwrap();
-    p.merge_from(&b).unwrap();
-    let before = p.clone();
-    let mut bad = p.clone();
-    bad.desktop_entries
-        .values_mut()
-        .next()
-        .unwrap()
-        .entries
-        .insert("Name".into(), DesktopEntryValue::String("Conflict".into()));
-    assert!(p.merge_from(&bad).is_err());
-    assert_eq!(p, before);
 }
 #[test]
-fn linux_xml_roots_and_flatpak_module_identity_are_checked() {
+fn linux_xml_roots_are_checked() {
     let mut bad = linux();
     bad.mime_packages.values_mut().next().unwrap().name = "wrong".into();
     assert!(validate_linux(&bad).is_err());
-    let mut p = linux();
-    let mut b = p.clone();
-    let LinuxPackage::Flatpak { manifest } = b.packages.get_mut("flatpak").unwrap() else {
-        panic!()
-    };
-    let FlatpakModule::Inline(module) = &mut manifest.modules[0] else {
-        panic!()
-    };
-    module.insert("buildsystem".into(), json!("meson"));
-    let before = p.clone();
-    assert!(p.merge_from(&b).is_err());
-    assert_eq!(p, before);
+}
+#[test]
+fn no_other_executable_can_take_the_id_of_the_app() {
+    let mut w = windows();
+    w.executables.insert("app".into(), w.app.clone());
+    let error = validate_windows(&w).unwrap_err().to_string();
+    assert!(error.contains("belongs to the app itself"), "{error}");
+    let mut l = linux();
+    l.executables.insert("app".into(), l.app.clone());
+    let error = validate_linux(&l).unwrap_err().to_string();
+    assert!(error.contains("belongs to the app itself"), "{error}");
 }

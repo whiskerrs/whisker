@@ -13,6 +13,8 @@ Whisker itself**.
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — the practical "how do I build
   from source, run an example on a device, and submit a change" guide.
   **Read this first if you're new.**
+- [`reviewing.md`](reviewing.md) — how pull requests are reviewed and
+  merged: scope first, review tiers, the review format, and the merge queue.
 - [`architecture.md`](architecture.md) — how Rust and each platform Host
   share the work, how an input becomes a frame, who owns runtime state,
   and where to find the implementation. **Start here for the overall design.**
@@ -29,6 +31,8 @@ Whisker itself**.
 - [`module-api-design.md`](module-api-design.md) — how to choose the
   user-facing surface shape for a new `whisker-*` module crate. Read
   before writing a new module.
+- [`module-contract.md`](module-contract.md) — how a module connects Rust to
+  each platform: objects, methods, handlers, and Views. Implemented in part.
 - [`router-design.md`](router-design.md) — the router model: the static
   `RouteTree` (`routes!`) and the dynamic `NavState`, URL derivation,
   relative resolution, and the `navigate`/`back`/`replace`/`popTo`/`reset`
@@ -57,6 +61,8 @@ Whisker itself**.
 - These docs describe the **current** design, not historical plans.
   When you change a system, update its doc in the same PR (or delete the
   doc if it no longer applies). Git history keeps the past.
+  [`module-contract.md`](module-contract.md) is the exception until it is
+  implemented, and says so at the top.
 - User-facing material belongs on the website, not here.
 - Public Rust API contracts belong in Rustdoc. Internal docs may explain how
   those contracts compose, but should link to rather than duplicate signatures.

@@ -1,0 +1,9 @@
+import WhiskerModule
+
+final class {{name}}: {{name}}Spec {
+    init(context: ModuleContext) {}
+
+    func greet(_ name: String) -> String { "Hello, \(name)" }
+
+    func close() {}
+}

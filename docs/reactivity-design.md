@@ -25,11 +25,13 @@ effects to the active surface).
 
 ## Primitives
 
-Each mounted `RuntimeInstance` owns an isolated `ReactiveRuntime` inside its
-`RuntimeContext`. Host callbacks temporarily activate that instance in a
-thread-local execution slot, allowing multiple surfaces to share one UI thread
-without sharing signals or owners. Every primitive funnels through the active
-slot. Public surface is re-exported from `whisker::prelude`.
+A `RuntimeContext` holds one `ReactiveRuntime`, and each window of the
+application is a `RuntimeInstance` that works in such a context. Host callbacks
+temporarily activate the context in a thread-local execution slot, and every
+primitive funnels through that slot. Signals belong to the runtime. An Owner
+also remembers its window, which stays the current one while the code of that
+Owner runs, whichever window caused it to run. Public surface is re-exported
+from `whisker::prelude`.
 
 ### Signal
 
@@ -72,8 +74,10 @@ fn update_untracked(self, f: impl FnOnce(&mut T));   // no subscriber notify
 `get` / `with` register the currently-running effect (or computed) as a
 subscriber. The `_untracked` variants read without subscribing — used
 inside an effect when you want to *read* a value but not *react* to it.
-`RwSignal` additionally has `try_set` / `try_update` (no-op + `false`
-when the slot has been disposed).
+Writing a disposed signal does nothing. Writing one outside the Whisker
+runtime, such as on a worker thread, panics; go through
+`RuntimeDispatcher::post` instead. `RwSignal` additionally has `try_set` /
+`try_update`, which return `false` in both cases.
 
 `update` is fully generic over the closure (`FnOnce(&mut T)`) — there is
 no numeric/`Add` constraint.
@@ -141,15 +145,16 @@ signal-shaped handle:
 
 ```rust
 let stories = resource(|| async {
-    run_blocking(|| ureq::get(url).call()?.into_string())
+    let body = task::spawn_blocking(|| ureq::get(url).call()?.into_string())
         .await
-        .and_then(parse)
+        .map_err(|e| e.to_string())??;
+    parse(body)
 });
 ```
 
 `resource(fetcher)` spawns the `async` fetcher on the instance's
 single-threaded local pool (the Host UI thread). Blocking IO inside the
-fetcher should be wrapped in `tasks::run_blocking`, which offloads to a
+fetcher should be wrapped in `task::spawn_blocking`, which offloads to a
 worker thread; the task waker requests that specific instance from the Host.
 
 `Resource<T>` is `Copy` and exposes `state() -> ResourceState<T>`
@@ -160,6 +165,65 @@ Option<T>` (`None` while loading). Read these in an `effect` / `computed`
 non-async variant for a pre-computed value. (A `Suspense` boundary is not
 yet implemented — handle loading state explicitly via `loading()` /
 `get()`.)
+
+### Tasks
+
+`whisker::task` follows `tokio::task` in names and types:
+
+| API | Runs on | Takes |
+|---|---|---|
+| `task::spawn_local` | the UI thread (the instance's local pool) | a `!Send` future |
+| `task::spawn_blocking` | a blocking thread pool | a sync closure |
+
+Both start the task at once and return a `JoinHandle<T>`. Awaiting the
+handle gives `Result<T, JoinError>`; dropping it detaches the task, which
+keeps running.
+
+```rust
+let handle = task::spawn_blocking(move || std::fs::read(path));
+match handle.await {
+    Ok(bytes) => show(bytes),
+    Err(error) => report(error), // the closure panicked
+}
+```
+
+A `spawn_local` task belongs to the Owner it was spawned under and is
+dropped at its current `.await` when that Owner is disposed.
+`JoinHandle::abort` does the same on demand, from any thread. Either way the
+handle gives a `JoinError` with `is_cancelled()` set. A panic in the task
+goes to the nearest error boundary, which cancels the task.
+
+`spawn_blocking` closures run on a process-wide pool. A closure goes to an
+idle worker when there is one; otherwise the pool starts a worker, up to 64,
+and past that closures queue. A worker idle for 10 seconds exits. A panic in
+the closure is caught and reaches the handle as a `JoinError` with
+`is_panic()` set. `abort` cancels a closure only while it is still queued.
+
+`spawn_blocking` does not exist on `wasm32`, which has no threads: on the
+Web, await the browser's async APIs from `spawn_local`.
+
+### Timers
+
+`time::sleep(duration)` returns a future that completes once the duration
+has passed. Dropping it cancels the timer, so a task waiting in
+`task::spawn_local` stops waiting when its Owner is disposed:
+
+```rust
+task::spawn_local(async move {
+    copied.set(true);
+    time::sleep(Duration::from_millis(1600)).await;
+    copied.set(false);
+});
+```
+
+Native Hosts share one timer thread, which wakes the waiting task's runtime
+instance; on the Web the timer is a `setTimeout`. No frame runs while a task
+waits.
+
+`sleep` is the only timer. A deadline, a timeout and a drift-free interval
+are built from it and a monotonic clock. `std::time::Instant::now()` panics
+on `wasm32-unknown-unknown`, so an app that also runs on the Web reads the
+clock through a crate such as `web-time`.
 
 ### `StoredValue<T>`
 
@@ -175,7 +239,7 @@ let history: StoredValue<Vec<String>> = StoredValue::new(Vec::new());
 ### `Signal<T>` — the prop-value type
 
 A 2-variant sum used by built-in tag builders, `#[component]`, and
-`#[whisker::module_element]` to receive prop values that may be either a
+`#[whisker::view]` to receive prop values that may be either a
 static `T` or a reactive `ReadSignal<T>`. One unified type lets all three
 component surfaces share one calling convention.
 
@@ -277,7 +341,7 @@ struct ReactiveNode {
 }
 ```
 
-`Owner` is a `Copy` slotmap key — the public handle. The `Scope` record
+`Owner` is a `Copy` handle. The `Scope` record
 it dereferences to is never named by user code. The owner stack's top is
 the "current" owner: new signals/effects/computeds and lifecycle hooks
 register against it. `#[component]` and `Owner::with` push/pop it.

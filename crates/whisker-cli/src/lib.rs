@@ -38,6 +38,7 @@ use clap::{Parser, Subcommand};
 
 pub mod build;
 pub mod build_dispatch;
+pub mod clean;
 pub mod credential;
 pub mod doctor;
 pub mod fmt;
@@ -48,6 +49,7 @@ pub mod new_module;
 pub mod platforms;
 pub mod run;
 pub mod rustc_shim;
+mod shutdown;
 pub mod store;
 pub mod submit;
 mod trace;
@@ -85,10 +87,8 @@ enum Command {
     /// Build, install, and dev-loop a Whisker app — file watch + rebuild
     /// + subsecond hot patches over WebSocket.
     Run(run::Args),
-    /// Scaffold a new Whisker module crate — Cargo.toml (with the
-    /// `[package.metadata.whisker.module.platforms]` support map), Package.swift,
-    /// build.gradle.kts, and skeleton Rust / Swift / Kotlin sources.
-    /// See `docs/module-api-design.md`.
+    /// Create the crate of a Whisker module: a contract in Rust and a class for
+    /// every platform.
     NewModule(new_module::NewModuleArgs),
     /// Scaffold a new Whisker app — single-crate workspace with
     /// `Cargo.toml`, a `#[whisker::main]` `src/lib.rs`, the
@@ -127,6 +127,12 @@ enum Command {
     /// (`rustfmt.overrideCommand = ["whisker", "fmt", "--stdin"]`).
     Fmt(fmt::FmtArgs),
 
+    /// Remove build artifacts no recent whisker build of any workspace
+    /// sharing the target directory still uses. Builds already do this
+    /// after each success; run it after deleting an app or with `--all`
+    /// to drop this workspace's whisker state too.
+    Clean(clean::CleanArgs),
+
     /// (internal) Cross-compile the user crate into
     /// `WhiskerDriver.framework`. Invoked by the generated Xcode
     /// project's Run Script Phase, not by users.
@@ -137,11 +143,6 @@ enum Command {
     /// by the Whisker Gradle plugin's `cargoBuild*` task, not by users.
     #[command(name = "build-android", hide = true)]
     BuildAndroid(build_dispatch::AndroidArgs),
-
-    /// (internal) Emit a JSON manifest of the app's Whisker modules.
-    /// Invoked by the Gradle Settings plugin at init, not by users.
-    #[command(name = "modules", hide = true)]
-    Modules(build_dispatch::ModulesArgs),
 }
 
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
@@ -152,6 +153,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
         Ok(c) => c,
         Err(e) => e.exit(),
     };
+    shutdown::install()?;
     // `--verbose` and `WHISKER_VERBOSE=1` are the same switch. Setting
     // the env var means any subprocess we spawn (dev-server, shim
     // binaries) sees the same mode without further plumbing.
@@ -169,9 +171,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
         Command::Submit(a) => submit::run(a),
         Command::Store(a) => store::run(a),
         Command::Fmt(a) => fmt::run(a),
+        Command::Clean(a) => clean::run(a),
         Command::BuildIos(a) => build_dispatch::run_ios(a),
         Command::BuildAndroid(a) => build_dispatch::run_android(a),
-        Command::Modules(a) => build_dispatch::run_modules(a),
     }
 }
 
@@ -185,6 +187,15 @@ mod tests {
         S: Into<std::ffi::OsString> + Clone,
     {
         Cli::try_parse_from(args)
+    }
+
+    #[test]
+    fn parses_clean_all() {
+        let cli = parse(["whisker", "clean", "--all"]).unwrap();
+        match cli.command {
+            Command::Clean(a) => assert!(a.all),
+            other => panic!("expected Clean, got {other:?}"),
+        }
     }
 
     #[test]
@@ -413,14 +424,6 @@ mod tests {
         {
             Command::BuildAndroid(_) => {}
             other => panic!("expected BuildAndroid, got {other:?}"),
-        }
-
-        match parse(["whisker", "modules", "--workspace=/ws", "--package=app"])
-            .unwrap()
-            .command
-        {
-            Command::Modules(_) => {}
-            other => panic!("expected Modules, got {other:?}"),
         }
     }
 

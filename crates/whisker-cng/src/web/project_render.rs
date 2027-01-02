@@ -1,6 +1,6 @@
 //! Serialize final Web declarations and describe their distribution to the builder.
 use super::*;
-use crate::project_files::{check_destination, insert, stage_declared};
+use crate::project_files::{check_destination, insert, stage_cargo_manifest, stage_declared};
 use anyhow::ensure;
 use std::collections::BTreeMap;
 use whisker_plugin::{FileEntry, project::*};
@@ -9,7 +9,10 @@ const OUTPUT_ROOT: &str = ".whisker/web-output";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebProjectInputs {
-    pub project: WebProjectIr,
+    pub project: WebProject,
+    /// Where folders of TypeScript are.
+    #[serde(skip)]
+    pub packages: crate::PackageFolders,
     pub app_crate_dir: Option<PathBuf>,
     pub cargo_selection: crate::CargoSelection,
     pub template_version: u32,
@@ -25,11 +28,20 @@ pub struct WebBuildPlan {
     pub base_path: String,
     /// Distribution destination -> staged source; only these files are published.
     pub distribution: BTreeMap<ProjectPath, ProjectPath>,
+    /// By the distribution folder that receives the JavaScript.
+    pub typescript: BTreeMap<ProjectPath, TypeScriptSources>,
+}
+/// A folder of TypeScript.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TypeScriptSources {
+    pub folder: PathBuf,
+    /// Whether to check the types with the `tsconfig.json` in the generated folder.
+    pub checked: bool,
 }
 impl WebBuildPlan {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            self.version == 2,
             "unsupported Web build plan version; regenerate gen/web"
         );
         ensure!(
@@ -139,13 +151,14 @@ pub fn sync_project(out_dir: &Path, inputs: &WebProjectInputs) -> Result<bool> {
 }
 pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath, FileEntry>> {
     let web = &inputs.project;
-    ProjectIr::Web(Box::new(web.clone())).validate_structure()?;
+    Project::Web(Box::new(web.clone())).validate_structure()?;
     ensure!(
         web.response_headers.is_empty(),
         "Web response_headers require a hosting adapter; the current static backend cannot apply them"
     );
     let mut files = BTreeMap::new();
     stage_declared(&mut files, &web.files, inputs.app_crate_dir.as_deref())?;
+    stage_cargo_manifest(&mut files, &web.cargo_manifest)?;
     for path in files.keys() {
         ensure!(
             !matches!(
@@ -157,7 +170,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
         );
     }
     let mut distribution = BTreeMap::new();
-    let doc = web.document.as_ref().unwrap();
+    let doc = &web.document;
     insert(&mut files, doc.clone(), FileEntry::text(document(web)?))?;
     distribution.insert(doc.clone(), doc.clone());
     for resource in &web.resources {
@@ -214,7 +227,7 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
             worker.script.as_str()
         );
     }
-    let wasm = web.wasm.as_ref().unwrap();
+    let wasm = &web.wasm;
     let cargo_file = files
         .get(&wasm.manifest)
         .context("Web Cargo manifest must be staged")?;
@@ -241,13 +254,23 @@ pub fn render_project(inputs: &WebProjectInputs) -> Result<BTreeMap<ProjectPath,
                 .all(|c| c.is_ascii_alphanumeric() || c == '_'),
         "Web Cargo library target does not match wasm declaration"
     );
+    let mut typescript = BTreeMap::new();
+    for (path, source) in &web.typescript {
+        let config = ProjectPath::new(format!("{}/tsconfig.json", path.as_str()))?;
+        let sources = TypeScriptSources {
+            folder: inputs.packages.resolve(source)?,
+            checked: files.contains_key(&config),
+        };
+        typescript.insert(path.clone(), sources);
+    }
     let plan = WebBuildPlan {
-        version: 1,
+        version: 2,
         wasm: wasm.clone(),
         document: doc.clone(),
         generated_artifacts: web.generated_artifacts.clone(),
         base_path: web.base_path.clone(),
         distribution,
+        typescript,
     };
     plan.validate()?;
     insert(
@@ -327,7 +350,7 @@ fn element(e: &HtmlElement) -> Result<String> {
     out.push_str(&format!("</{}>", e.name));
     Ok(out)
 }
-fn document(web: &WebProjectIr) -> Result<String> {
+fn document(web: &WebProject) -> Result<String> {
     ensure!(
         !web.title.contains('\0') && !web.lang.contains('\0'),
         "Web title/lang contains a null character"

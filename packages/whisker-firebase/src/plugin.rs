@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use whisker_firebase_core::__private::{IOS_CONFIG, read_app_file};
-use whisker_plugin::{PluginConfig, project::*};
+use whisker_plugin::{Plugin, project::*};
 
 /// App-relative Firebase configuration files, downloaded from the Firebase console.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,35 +19,22 @@ impl Default for WhiskerFirebaseConfig {
         }
     }
 }
-impl PluginConfig for WhiskerFirebaseConfig {
-    const NAME: &'static str = "whisker-firebase";
-}
-
 /// Installs shared Firebase application configuration in the main mobile target.
 /// Service SDKs belong to optional module crates, not to this plugin.
 pub struct WhiskerFirebase;
-impl ProjectPlugin for WhiskerFirebase {
+impl Plugin for WhiskerFirebase {
+    const NAME: &'static str = "whisker-firebase";
     type Config = WhiskerFirebaseConfig;
 
-    fn contribute(&self, context: &ProjectContext, config: &Self::Config) -> Result<ProjectUpdate> {
-        let mut project = context.project.clone();
-        match &mut project {
-            ProjectIr::Android(android) => {
+    fn apply(&self, project: &mut Project, app_dir: &Path, config: &Self::Config) -> Result<()> {
+        match project {
+            Project::Android(android) => {
                 let source = ProjectPath::new(&config.android_config)?;
-                let bytes = read_app_file(context, &source)?;
+                let bytes = read_app_file(app_dir, &source)?;
                 let json: serde_json::Value = serde_json::from_slice(&bytes)
                     .context("whisker-firebase: invalid google-services.json")?;
-                let module = android
-                    .modules
-                    .get_mut(&android.application)
-                    .context("whisker-firebase: main Android application is missing")?;
-                let AndroidModuleKind::Application(app) = &mut module.kind else {
-                    anyhow::bail!("whisker-firebase requires an Android application module");
-                };
-                let id = app
-                    .application_id
-                    .as_deref()
-                    .context("Firebase requires an application ID")?;
+                let app = &mut android.app;
+                let id = app.application_id.as_str();
                 let client = json["client"]
                     .as_array()
                     .and_then(|clients| {
@@ -76,33 +64,28 @@ impl ProjectPlugin for WhiskerFirebase {
                 ) {
                     app.android.sdk.min = Some(AndroidApiLevel::Release(23));
                 }
-                let destination = ProjectPath::new(format!(
-                    "{}/google-services.json",
-                    module.directory.as_str()
-                ))?;
-                let id = android.application.clone();
-                let mut addition = AndroidProjectIr::default();
-                let mut target = module.clone();
-                target.build.plugins.push(GradlePlugin {
-                    id: "com.google.gms.google-services".into(),
-                    version: None,
-                    alias: None,
-                    apply: true,
-                });
-                addition.modules.insert(id, target);
-                addition
+                let destination = ProjectPath::new("app/google-services.json")?;
+                let google_services = "com.google.gms.google-services";
+                if !app.build.plugins.iter().any(|p| p.id == google_services) {
+                    app.build.plugins.push(GradlePlugin {
+                        id: google_services.into(),
+                        version: None,
+                        alias: None,
+                        apply: true,
+                    });
+                }
+                android
                     .settings
                     .plugin_management
                     .plugins
-                    .insert("com.google.gms.google-services".into(), "4.5.0".into());
-                addition
+                    .insert(google_services.into(), "4.5.0".into());
+                android
                     .files
                     .insert(destination, ProjectFile::AppFile { source });
-                android.merge_from(&addition)?;
             }
-            ProjectIr::Ios(ios) => {
+            Project::Ios(ios) => {
                 let source = ProjectPath::new(&config.ios_config)?;
-                let bytes = read_app_file(context, &source)?;
+                let bytes = read_app_file(app_dir, &source)?;
                 let value = plist::Value::from_reader(std::io::Cursor::new(bytes))
                     .context("whisker-firebase: invalid GoogleService-Info.plist")?;
                 let values = value
@@ -121,11 +104,7 @@ impl ProjectPlugin for WhiskerFirebase {
                     values.get("API_KEY").and_then(plist::Value::as_string),
                     "GoogleService-Info.plist",
                 )?;
-                let target = ios
-                    .apple
-                    .targets
-                    .get(&ios.apple.application)
-                    .context("whisker-firebase: main iOS application is missing")?;
+                let target = &mut ios.app;
                 let id = target.build_settings.get("PRODUCT_BUNDLE_IDENTIFIER");
                 let Some(AppleBuildSetting::String(id)) = id else {
                     anyhow::bail!("Firebase requires a literal PRODUCT_BUNDLE_IDENTIFIER");
@@ -135,8 +114,6 @@ impl ProjectPlugin for WhiskerFirebase {
                     "GoogleService-Info.plist BUNDLE_ID does not match `{id}`"
                 );
                 let destination = ProjectPath::new(IOS_CONFIG)?;
-                let mut addition = IosProjectIr::default();
-                let mut target = target.clone();
                 target.resources.push(AppleResource::Copy {
                     resource: Resource {
                         source: destination.clone(),
@@ -144,22 +121,12 @@ impl ProjectPlugin for WhiskerFirebase {
                         kind: ResourceKind::File,
                     },
                 });
-                addition
-                    .apple
-                    .targets
-                    .insert(ios.apple.application.clone(), target);
-                addition
-                    .apple
-                    .files
+                ios.files
                     .insert(destination, ProjectFile::AppFile { source });
-                ios.merge_from(&addition)?;
             }
-            _ => return Ok(ProjectUpdate::Keep),
+            _ => {}
         }
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(project),
-            reason: "Configure the main Firebase app and enforce the Android SDK minimum".into(),
-        })
+        Ok(())
     }
 }
 

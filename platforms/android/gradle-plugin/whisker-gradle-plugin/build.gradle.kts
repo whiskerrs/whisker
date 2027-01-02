@@ -1,13 +1,3 @@
-// `whisker-gradle-plugin` — Project-scope plugin (id `rs.whisker.gradle`).
-//
-// Lives in its own JAR (NOT bundled with the Settings plugin
-// `rs.whisker`). The split is mandatory: see the comment at the
-// top of `whisker-settings-plugin/build.gradle.kts` for why.
-//
-// Reads its module list + workspace + userPackage from the state
-// file the Settings plugin wrote at `<rootDir>/.whisker/config.properties`
-// + the JSON at `<workspace>/target/whisker/module-info.json`.
-
 plugins {
     `kotlin-dsl`
     `java-gradle-plugin`
@@ -24,6 +14,8 @@ dependencies {
     // brings its own AGP version and we don't want to drag a second
     // copy into the classpath.
     compileOnly("com.android.tools.build:gradle:8.6.1")
+    testImplementation(kotlin("test"))
+    testImplementation("org.ow2.asm:asm:9.6")
 }
 
 gradlePlugin {
@@ -33,7 +25,7 @@ gradlePlugin {
             implementationClass = "rs.whisker.gradle.WhiskerProjectPlugin"
             displayName = "Whisker project plugin"
             description =
-                "Per-AGP-module Whisker integration: aggregator Kotlin generation + cargo cross-compile + jniLibs staging."
+                "Builds the Rust library of a Whisker app and finds the AppEvents objects of its modules."
         }
     }
 }

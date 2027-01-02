@@ -10,17 +10,17 @@ fn poll<T>(future: Pin<&mut impl Future<Output = T>>) -> Poll<T> {
 }
 
 #[test]
-fn selectable_text_handles_query_presented_content_and_cancel_with_the_caller() {
+fn selectable_text_references_query_presented_content_and_cancel_with_the_caller() {
     __reset_for_tests();
     let owner = Owner::new(None);
     let surface = SurfaceRuntime::new(SurfaceId::new(83).unwrap(), StyleEnvironment::default());
     let (handle, inner) = with_installed_renderer(surface.renderer(), || {
         owner.with(|| {
-            let handle = TextHandle::new();
-            let inner = TextHandle::new();
+            let handle = ElementRef::<Text>::new();
+            let inner = ElementRef::<Text>::new();
             let root = render! {
-                Text(element_ref: handle.r(), selectable: true) {
-                    Text(element_ref: inner.r(), value: "link")
+                Text(element_ref: handle, selectable: true) {
+                    Text(element_ref: inner, value: "link")
                 }
             };
             set_root(root);

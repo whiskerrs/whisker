@@ -13,16 +13,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::runtime::{NodeData, NodeId, ReactiveNode, Scope};
+use super::runtime::{NodeData, ReactiveNode};
 use super::scheduler;
 use super::with_runtime;
 
-/// Register `f` as a reactive effect. Returns the node id (so tests
-/// can inspect it; user code generally discards the return value).
+/// Register `f` as a reactive effect.
 ///
 /// Unlike Solid / Leptos, the closure takes no previous value and
 /// returns nothing.
-pub fn effect(f: impl FnMut() + 'static) -> NodeId {
+pub fn effect(f: impl FnMut() + 'static) {
     // `Rc<RefCell<dyn FnMut()>>` so the scheduler can clone a handle
     // out under a short borrow and invoke user code with the runtime
     // released — a re-entrant read would otherwise double-borrow.
@@ -34,7 +33,7 @@ pub fn effect(f: impl FnMut() + 'static) -> NodeId {
     }
     let node_id = with_runtime(|rt| {
         let owner = rt.current_owner().unwrap_or_else(|| {
-            let detached = rt.owners.insert(Scope::new(None));
+            let detached = rt.insert_root();
             rt.owner_stack.push(detached);
             detached
         });
@@ -57,6 +56,4 @@ pub fn effect(f: impl FnMut() + 'static) -> NodeId {
     // effect has executed by the time `effect()` returns.
     scheduler::schedule(node_id);
     scheduler::flush();
-
-    node_id
 }

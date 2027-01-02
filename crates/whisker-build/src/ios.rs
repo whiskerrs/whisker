@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Remote SwiftPM source for the `Whisker` package — provides the native
-/// module authoring API and `WhiskerModuleCodegenPlugin`. The generated aggregator `Package.swift`
+/// module authoring API. The generated aggregator `Package.swift`
 /// and every module manifest reference this single identity (`whisker`,
 /// the lowercased last URL path component) so the SwiftPM build graph has
 /// one `WhiskerRuntime`. This is what lets iOS apps build outside the
@@ -51,7 +51,7 @@ pub use whisker_cng::ios_modules::{WHISKER_IOS_SPM_URL, WHISKER_IOS_SPM_VERSION}
 
 use crate::capture::{CaptureShims, capture_env_vars_for_triple};
 
-const FRAMEWORK_NAME: &str = "WhiskerDriver";
+pub const FRAMEWORK_NAME: &str = "WhiskerDriver";
 
 /// Retained mobile entry points Swift calls across the framework boundary.
 ///
@@ -59,7 +59,9 @@ const FRAMEWORK_NAME: &str = "WhiskerDriver";
 /// `-exported_symbol` flag expects it.
 const BRIDGE_EXPORTS: &[&str] = &[
     "_whisker_view_create",
+    "_whisker_view_present_bytes",
     "_whisker_view_tick",
+    "_whisker_view_drive_background",
     "_whisker_view_pause",
     "_whisker_view_resume",
     "_whisker_view_destroy",
@@ -81,8 +83,8 @@ const BRIDGE_EXPORTS: &[&str] = &[
 /// `--release` is always set regardless of `capture` — iOS dev's
 /// hot reload capture wants the same optimised codegen prod ships. The
 /// only thing that changes when `capture` is `Some` is the env-var
-/// envelope (RUSTC_WORKSPACE_WRAPPER, the linker shim, save-temps,
-/// debug-assertions, export-dynamic) — see [`crate::capture_env_vars`].
+/// envelope (RUSTC_WORKSPACE_WRAPPER, the linker shim, debug-assertions,
+/// export-dynamic) — see [`crate::capture_env_vars`].
 fn cargo_build_ios_dylib(
     workspace_root: &Path,
     package: &str,
@@ -105,6 +107,7 @@ fn cargo_build_ios_dylib(
         triple,
         "--crate-type",
         crate_type,
+        "--message-format=json-render-diagnostics",
     ]);
     cmd.envs(release_profile_env(hot_reload));
     let generation_target = if triple.ends_with("-apple-darwin") {
@@ -128,6 +131,9 @@ fn cargo_build_ios_dylib(
         cmd.arg(format!("-Clink-arg=-Wl,-exported_symbol,{sym}"));
     }
     cmd.args(strip_link_args(hot_reload));
+    if hot_reload {
+        cmd.arg(crate::capture::SAVE_TEMPS);
+    }
     if let Some(c) = capture {
         std::fs::create_dir_all(&c.rustc_cache_dir)
             .with_context(|| format!("create rustc cache dir {}", c.rustc_cache_dir.display()))?;
@@ -141,10 +147,19 @@ fn cargo_build_ios_dylib(
         }
     }
     cmd.current_dir(workspace_root);
-    let status = step.pipe(&mut cmd).context("spawn cargo")?;
+    let (status, messages) = step.pipe_collecting_json(&mut cmd).context("spawn cargo")?;
     if !status.success() {
         return Err(anyhow!("cargo rustc failed for {triple} ({status})"));
     }
+    crate::gc::record_and_sweep(
+        &crate::gc::BuildScope {
+            workspace_root,
+            triple,
+            profile_dir: "release",
+            variant: crate_type,
+        },
+        &messages,
+    );
     Ok(())
 }
 
@@ -156,7 +171,10 @@ fn cargo_build_ios_dylib(
 /// "mis-aligned LINKEDIT string pool"; [`strip_link_args`] strips instead.
 fn release_profile_env(hot_reload: bool) -> Vec<(&'static str, &'static str)> {
     let mut env = vec![("CARGO_PROFILE_RELEASE_STRIP", "none")];
-    if !hot_reload {
+    if hot_reload {
+        // Cargo turns incremental off for `release`, which would recompile the app crate from scratch on every reload.
+        env.push(("CARGO_PROFILE_RELEASE_INCREMENTAL", "true"));
+    } else {
         env.extend([
             ("CARGO_PROFILE_RELEASE_LTO", "fat"),
             ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
@@ -271,6 +289,9 @@ pub struct XcodeRunScriptInputs<'a> {
     /// dylib carries the dev-runtime WebSocket client; direct `xcodebuild` invocations
     /// leaves this empty for prod.
     pub features: &'a [String],
+    /// Hot reload capture envelope; `None` when the caller's environment
+    /// already carries it (xcodebuild's Build Phase) or the build is plain.
+    pub capture: Option<&'a CaptureShims>,
 }
 
 /// Cross-compile + framework-wrap path for the Xcode Run Script
@@ -305,14 +326,12 @@ pub fn build_framework_for_xcode_run_script(
             inputs.package,
             triple,
             inputs.features,
-            None,
+            inputs.capture,
             &s,
         )?;
         s.done("");
         slice_paths.push(
-            inputs
-                .workspace_root
-                .join("target")
+            whisker_cng::cargo_target_dir(inputs.workspace_root)
                 .join(triple)
                 .join("release")
                 .join(&cargo_dylib_name),
@@ -454,7 +473,7 @@ fn min_os_version() -> String {
     std::env::var("IPHONEOS_DEPLOYMENT_TARGET").unwrap_or_else(|_| DEFAULT_MIN_OS.to_string())
 }
 
-const DEFAULT_MIN_OS: &str = "13.0";
+const DEFAULT_MIN_OS: &str = "15.0";
 
 /// Minimal Info.plist that satisfies codesign + dyld for an embedded
 /// iOS framework. CFBundleExecutable must match the binary filename
@@ -532,21 +551,13 @@ pub fn run_xcodebuild_app(args: &XcodebuildArgs<'_>) -> Result<PathBuf> {
         .args(["-destination", &destination])
         .arg("-derivedDataPath")
         .arg(args.derived_data)
-        // The WhiskerModuleCodegenPlugin is a SwiftPM build-tool plugin;
-        // Xcode gates plugins behind an interactive trust prompt that a
-        // headless build can't answer, so skip validation (the plugin
-        // ships from Whisker's own `whisker` SPM package).
+        // The Swift package of a module can bring plugins and macros, and
+        // Xcode asks whether to trust each, which a headless build can't answer.
         .arg("-skipPackagePluginValidation")
-        // `@WhiskerModule` is implemented by a Swift compiler macro.
-        // Xcode has a separate trust gate for compiler macros, so the
-        // package-plugin flag above is not sufficient on a clean host.
         .arg("-skipMacroValidation")
         .args(["-quiet", "build"]);
     if let Some(p) = args.whisker_runtime_path {
         cmd.env("WHISKER_IOS_RUNTIME", p);
-    }
-    if let Some(p) = args.whisker_ios_macros_path {
-        cmd.env("WHISKER_IOS_MACROS", p);
     }
     crate::ui::mark_nested(&mut cmd);
     let status = xc_step

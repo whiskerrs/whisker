@@ -1,0 +1,30 @@
+import WhiskerModule
+
+#if canImport(UIKit)
+import UIKit
+
+final class {{name}}: {{name}}Spec {
+    let view = UIView()
+
+    init(context: ViewContext) {}
+
+    func setHighlighted(_ highlighted: Bool) {
+        view.backgroundColor = highlighted ? .systemOrange : .lightGray
+    }
+}
+#else
+import AppKit
+
+final class {{name}}: {{name}}Spec {
+    let view = NSView()
+
+    init(context: ViewContext) {
+        super.init()
+        view.wantsLayer = true
+    }
+
+    func setHighlighted(_ highlighted: Bool) {
+        view.layer?.backgroundColor = (highlighted ? NSColor.systemOrange : .lightGray).cgColor
+    }
+}
+#endif

@@ -30,9 +30,11 @@ hot-reload = [
     "whisker-dev-runtime/hot-reload",
 ]
 # Hosts a process-lifetime tokio runtime so tokio-based async libraries
-# (reqwest, etc.) work inside `resource()`/`spawn_local()`.
+# (reqwest, etc.) work inside `resource()`/`task::spawn_local()`.
 # Off by default; tokio drops out of release builds when unused.
 tokio = ["dep:tokio"]
+# `#[whisker::test]` and `whisker::test`, for `[dev-dependencies]`.
+test-util = []
 
 [dependencies]
 whisker-runtime = { workspace = true }
@@ -42,7 +44,6 @@ whisker-config = { workspace = true }
 whisker-css = { workspace = true }
 whisker-engine = { workspace = true }
 whisker-value = { workspace = true }
-serde_json = { workspace = true }
 serde = { workspace = true }
 subsecond = { workspace = true, optional = true }
 
@@ -53,5 +54,56 @@ whisker-driver = { workspace = true }
 whisker-dev-runtime = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "time", "net", "io-util"] }
 
+[[bench]]
+name = "element_count"
+harness = false
+
+[[test]]
+name = "host_async"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_new_arguments"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_contract"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_handlers"
+required-features = ["test-util"]
+
+[[test]]
+name = "component_ref"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_view_style"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_view_measure"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_view"
+required-features = ["test-util"]
+
+[[test]]
+name = "module_shared"
+required-features = ["test-util"]
+
+[[test]]
+name = "element_ref"
+required-features = ["test-util"]
+
+[[test]]
+name = "windows"
+required-features = ["test-util"]
+
 [dev-dependencies]
+futures-channel = "0.3"
+whisker-macro-syntax = { workspace = true }
+syn = "2"
 trybuild = "1"

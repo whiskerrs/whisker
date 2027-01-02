@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use crate::{WhiskerBytesRef, WhiskerStringRef, WhiskerValueRaw};
 
 pub const MOBILE_ABI_MAJOR: u16 = 2;
-pub const MOBILE_ABI_MINOR: u16 = 32;
+pub const MOBILE_ABI_MINOR: u16 = 39;
 pub const FRAME_PROTOCOL_MAJOR: u16 = 1;
 pub const FRAME_PROTOCOL_MINOR: u16 = 5;
 
@@ -36,6 +36,24 @@ pub const POINTER_MOUSE: u32 = 0;
 pub const POINTER_TOUCH: u32 = 1;
 pub const POINTER_PEN: u32 = 2;
 pub const POINTER_UNKNOWN: u32 = 3;
+
+pub const MODULE_ARGUMENT_OBJECT: u32 = 0;
+pub const MODULE_ARGUMENT_BOOL: u32 = 1;
+pub const MODULE_ARGUMENT_TEXT: u32 = 2;
+/// The integer has the bits of an `f64`.
+pub const MODULE_ARGUMENT_NUMBER: u32 = 3;
+/// A packed `Vec`, to which `text` points.
+pub const MODULE_ARGUMENT_BYTES: u32 = 4;
+/// A `&[u8]`, to which `text` points during the call.
+pub const MODULE_ARGUMENT_BORROWED: u32 = 5;
+/// The integer is the `module_data` of the window that the call belongs to, or 0.
+pub const MODULE_ARGUMENT_WINDOW: u32 = 6;
+
+pub const MODULE_ANSWER_BYTES: u32 = 0;
+pub const MODULE_ANSWER_UTF8: u32 = 1;
+pub const MODULE_ANSWER_UTF16: u32 = 2;
+/// Only for `whisker_module_finish`: the answer is the integer, or there is none.
+pub const MODULE_ANSWER_NONE: u32 = 3;
 
 pub const APPLY_ACCEPTED: u8 = 0;
 pub const APPLY_NEED_SNAPSHOT: u8 = 1;
@@ -72,6 +90,17 @@ pub const OP_IMAGE_RENDERING: u32 = 25;
 pub const OP_CURSOR: u32 = 26;
 pub const OP_TEXT_STYLE: u32 = 27;
 pub const OP_ACCESSIBILITY: u32 = 28;
+/// Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
+/// each operation of a `#[whisker::view]`, in the order they apply.
+///
+/// A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
+/// the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
+/// a text four for its length plus its UTF-8 bytes. A `&[u8]` is like a text. A `Vec` has four for
+/// its length in bytes and four for the number of its items, which are packed like the fields of
+/// data. Everything is little-endian and packed.
+///
+/// The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
+pub const OP_VIEWS: u32 = 29;
 
 pub const IMAGE_RENDERING_AUTO: i32 = 0;
 pub const IMAGE_RENDERING_PIXELATED: i32 = 1;
@@ -566,9 +595,58 @@ pub struct MobileResourceEvent {
     pub diagnostic: WhiskerStringRef,
 }
 
+/// One argument of a call into generated module glue. `text` is UTF-8.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileModuleArgument {
+    pub kind: u32,
+    pub integer: i64,
+    pub text: WhiskerStringRef,
+}
+
+/// Filled in by generated module glue.
+#[repr(C)]
+pub struct MobileModuleAnswer {
+    /// The bytes are an encoded error: one byte for its case, then UTF-8 text.
+    pub failed: bool,
+    pub integer: i64,
+    pub data: *mut c_void,
+    /// Called at most once with `data`, a `MODULE_ANSWER_*` kind and a number
+    /// of units. Returns memory for exactly that many units.
+    pub reserve: extern "C" fn(*mut c_void, u32, usize) -> *mut c_void,
+}
+
+pub type CallModuleCallback =
+    extern "C" fn(*mut c_void, u32, *const MobileModuleArgument, usize, *mut MobileModuleAnswer);
+
+/// The glue of one module class. Valid for the life of the process.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileModuleClass {
+    pub data: *mut c_void,
+    pub check: u64,
+    // Spelled out because cbindgen does not see through an alias inside `Option`.
+    pub call: Option<
+        extern "C" fn(
+            *mut c_void,
+            u32,
+            *const MobileModuleArgument,
+            usize,
+            *mut MobileModuleAnswer,
+        ),
+    >,
+    /// The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+    pub view: u32,
+}
+
+/// Finds the glue registered under a UTF-8 name.
+pub type ResolveModuleCallback = extern "C" fn(*const u8, usize, *mut MobileModuleClass) -> bool;
+
 pub type BootstrapCallback = extern "C" fn(*mut c_void, *const MobileBootstrap) -> bool;
 pub type PresentFrameCallback =
     extern "C" fn(*mut c_void, *const MobileFrame, *mut MobileApplyResponse) -> bool;
+/// Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
+pub type PresentBytesCallback = extern "C" fn(*mut c_void, *const u8, usize);
 pub type MeasureCallback = extern "C" fn(
     *mut c_void,
     *const MobileMeasureRequest,
@@ -579,6 +657,9 @@ pub type ResourceCommandCallback = extern "C" fn(*mut c_void, *const MobileResou
 
 pub type RequestFrameCallback = extern "C" fn(*mut c_void);
 pub type ModuleResultCallback = extern "C" fn(*mut c_void, *const WhiskerValueRaw);
+/// Gets the number of a call and its packed answer, or null when there will be none. The bytes are
+/// borrowed.
+pub type ModuleReplyCallback = extern "C" fn(i64, *const u8, usize);
 pub type InvokeModuleCallback = extern "C" fn(
     *mut c_void,
     *const u8,
@@ -593,6 +674,30 @@ pub type InvokeModuleCallback = extern "C" fn(
 ) -> bool;
 pub type ObserveModuleCallback =
     extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, bool);
+
+/// How a window that Rust opens looks.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileWindowOptions {
+    pub title: WhiskerStringRef,
+    /// The size of the content in logical pixels, or 0 for the default.
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What the app can ask for outside every element. All run on the UI thread. A `window` is the
+/// `module_data` of a view. A null function is one that the platform does not have.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MobileAppHost {
+    /// Creates a window and its view before it returns, while Rust is running. Returns `false`
+    /// when it could not. `options` is borrowed.
+    pub open_window: Option<extern "C" fn(options: *const MobileWindowOptions) -> bool>,
+    pub focus_window: Option<extern "C" fn(window: *mut c_void)>,
+    pub close_window: Option<extern "C" fn(window: *mut c_void)>,
+    /// `window` is where the app asked for it, or null.
+    pub exit: Option<extern "C" fn(window: *mut c_void)>,
+}
 
 // These symbols are implemented in each user application by `#[whisker::main]`.
 // Declaring them here keeps the native Host header and the generated Rust
@@ -617,6 +722,13 @@ unsafe extern "C" {
         observe_module: ObserveModuleCallback,
         module_data: *mut c_void,
     ) -> *mut c_void;
+    /// Sends every later frame to `present`, in place of the callback for frames. Must run before
+    /// the first `whisker_view_tick`.
+    pub fn whisker_view_present_bytes(
+        handle: *mut c_void,
+        present: PresentBytesCallback,
+        data: *mut c_void,
+    );
     pub fn whisker_view_tick(
         handle: *mut c_void,
         timestamp_ms: f64,
@@ -624,6 +736,7 @@ unsafe extern "C" {
         height: f32,
         scale: f32,
     ) -> bool;
+    pub fn whisker_view_drive_background(handle: *mut c_void);
     pub fn whisker_view_pause(handle: *mut c_void) -> bool;
     pub fn whisker_view_resume(handle: *mut c_void) -> bool;
     pub fn whisker_view_destroy(handle: *mut c_void);
@@ -674,6 +787,103 @@ unsafe extern "C" {
         handle: *mut c_void,
         event: *const MobileResourceEvent,
     ) -> bool;
+    /// Must run before the runtime exists. Later calls do nothing. `host` is copied. Not on iOS.
+    pub fn whisker_app_set_host(host: *const MobileAppHost);
+    /// Starts the app on the UI thread, once. Returns whether the Host has to open the first window
+    /// and end the app with the last one. Only on macOS and Windows.
+    pub fn whisker_app_start() -> bool;
+    /// Ends the runtime, on the UI thread after every view was destroyed. Only on Windows.
+    pub fn whisker_app_end();
+    /// Tells the app that the user started it again. Returns `false` when it does not handle that.
+    /// Runs on the UI thread. Only on macOS and Windows.
+    pub fn whisker_app_reopen() -> bool;
+    /// Must run before the first `whisker_view_create`. Later calls do nothing.
+    pub fn whisker_module_set_resolver(resolve: ResolveModuleCallback);
+    /// Gives an `async` call its result. Runs on the UI thread. `data` holds `count` units of a
+    /// `MODULE_ANSWER_*` kind and is borrowed. A failure is an encoded error, as in an answer.
+    pub fn whisker_module_finish(
+        call: i64,
+        failed: bool,
+        integer: i64,
+        kind: u32,
+        data: *const c_void,
+        count: usize,
+    );
+    /// Calls the handler with this number on an object, later on the UI thread. Works from any
+    /// thread. `arguments` holds `count` packed bytes and is borrowed. The number `UINT32_MAX`
+    /// ends the object instead.
+    pub fn whisker_module_notify(object: i64, handler: u32, arguments: *const u8, count: usize);
+    /// Calls a handler with an answer and returns after it, on the UI thread. The result is the
+    /// packed answer, whose length goes to `answered`, or null when the object is gone. It is
+    /// valid until the next call. `arguments` holds `count` packed bytes and is borrowed.
+    pub fn whisker_module_ask(
+        object: i64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        answered: *mut usize,
+    ) -> *const u8;
+    /// Calls a handler that takes a surface and has no answer, and returns after it, on the UI
+    /// thread. `arguments` holds the others as in `whisker_module_ask`. `surface` is an
+    /// `ANativeWindow` or a `CAMetalLayer` and is borrowed.
+    pub fn whisker_module_ask_with_surface(
+        object: i64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        surface: *mut c_void,
+    );
+    /// Creates the runtime unless it exists, on the UI thread. Must run before the four below.
+    pub fn whisker_module_start_runtime();
+    /// Calls a handler without `&self`, later on the UI thread. Works from any thread. `module`
+    /// holds the `module_len` UTF-8 bytes of `<crate>:<struct>`, `check` is the value of its
+    /// contract, and `arguments` holds `count` packed bytes. All are borrowed.
+    pub fn whisker_module_notify_class(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+    );
+    /// Calls a handler without `&self` and returns after it, on the UI thread. The result is as in
+    /// `whisker_module_ask`, or null when Rust is already running.
+    pub fn whisker_module_ask_class(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        answered: *mut usize,
+    ) -> *const u8;
+    /// Starts an `async` handler, from any thread. The Host chooses `call`, which `reply` gets once
+    /// while Rust is not running, on the UI thread unless the runtime has ended.
+    pub fn whisker_module_request(
+        module: *const u8,
+        module_len: usize,
+        check: u64,
+        handler: u32,
+        arguments: *const u8,
+        count: usize,
+        call: i64,
+        reply: ModuleReplyCallback,
+    );
+    /// Drops the work of `whisker_module_request`, from any thread. `reply` still runs.
+    pub fn whisker_module_cancel_request(call: i64);
+    /// Calls a handler with an answer by its name and returns after it, on the UI thread. Used by
+    /// Windows. `arguments` is one value or an array of them. `surface` is a DirectComposition
+    /// surface handle or null, and is borrowed. Calls `result` with the answer, unless the object
+    /// is gone.
+    pub fn whisker_module_ask_named(
+        object: i64,
+        handler: *const u8,
+        handler_len: usize,
+        arguments: *const WhiskerValueRaw,
+        surface: *mut c_void,
+        result: ModuleResultCallback,
+        result_data: *mut c_void,
+    );
 }
 
 #[cfg(test)]

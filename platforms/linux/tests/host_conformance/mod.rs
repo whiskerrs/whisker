@@ -591,10 +591,9 @@ impl Driver {
             root.clone(),
             surface,
             &standard_element_registrations(),
-            crate::app::host_capabilities(),
+            crate::window::host_capabilities(),
             self.text.prepared(),
             self.text.context().clone(),
-            Vec::new(),
         ));
         self.surface = Some(surface);
         self.root = Some(root);

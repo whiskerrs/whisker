@@ -3,24 +3,21 @@
 //!
 //! Application and feature plugins compose a declarative target graph. The
 //! renderer serializes that graph into PBX objects, schemes, and staged files;
-//! no external project generator is needed. Legacy inputs use the same pipeline.
+//! no external project generator is needed.
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use whisker_config::Config;
-use whisker_plugin::{FileEntry, PbxprojOp, PlistValue};
+use whisker_config::{Config, IosDevice, Orientation};
+use whisker_plugin::FileEntry;
 
-use crate::compose::{EnabledTargets, Engine};
 use crate::fingerprint;
-use crate::modules::ResolvedModule;
 use crate::render::{escape_xml, render};
 
 pub mod application;
-pub(crate) mod builtins;
 mod project_render;
 pub use project_render::{IosProjectInputs, render_project, sync_project};
-pub(crate) use project_render::{render_apple, sync_files};
+pub(crate) use project_render::{links, render_apple, sync_files};
 const XCWORKSPACEDATA: &str =
     include_str!("templates/ios/Project.xcodeproj/project.xcworkspace/contents.xcworkspacedata");
 const APP_DELEGATE_SWIFT: &str = include_str!("templates/ios/Sources/AppDelegate.swift");
@@ -43,9 +40,6 @@ pub struct IosInputs {
     pub scheme: String,
     pub bundle_id: String,
     pub deployment_target: String,
-    /// Legacy input retained for compatibility. The application plugin stages
-    /// and references the package at the canonical `whisker_modules` path.
-    pub whisker_modules_path: PathBuf,
     /// Absolute path to the cargo workspace root holding the user app
     /// crate's `[workspace]` `Cargo.toml`. Embedded into the pbxproj's
     /// Run Script Build Phase as `--workspace=...` so Xcode-driven
@@ -54,57 +48,13 @@ pub struct IosInputs {
     /// Cargo package name (the user app crate) — the Rust side of
     /// `whisker build-ios --package=...`.
     pub user_package: String,
-    /// Cargo-resolved Whisker modules materialized into the SwiftPM
-    /// aggregator as part of this CNG transaction.
-    #[serde(default)]
-    pub modules: Vec<ResolvedModule>,
-    /// Local Swift package root for the Host SDK, named `whisker`. `None`
-    /// resolves the released package unless `workspace_root` is a Whisker
-    /// source checkout.
-    #[serde(default)]
-    pub host_sdk: Option<PathBuf>,
-    /// Legacy plugin plist entries merged into the application declaration.
-    /// Nested dictionaries and mixed arrays are preserved by the plist serializer.
-    #[serde(default)]
-    pub extra_info_plist: BTreeMap<String, PlistValue>,
-    /// Plugin-supplied additional files dropped into `gen/ios/`.
-    /// Keys are relative paths (validated to be relative + free of
-    /// `..` traversal at write time); values are
-    /// [`FileEntry`]s — UTF-8 contents + optional POSIX mode.
-    #[serde(default)]
-    pub extra_files: BTreeMap<PathBuf, FileEntry>,
-    /// Legacy operations translated into the main target's declarations by the
-    /// application plugin. PBX IDs are assigned by the renderer from stable IDs.
-    #[serde(default)]
-    pub pbxproj_ops: Vec<PbxprojOp>,
+    /// Supported orientations; empty means every one.
+    pub orientations: Vec<Orientation>,
+    /// Supported devices; empty means every one.
+    pub devices: Vec<IosDevice>,
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
     pub cargo_selection: crate::CargoSelection,
-}
-
-/// Render the iOS project into `out_dir`. Returns whether files were
-/// rewritten. See [`crate::android::sync`] for the fast-path / drift
-/// rationale — same approach.
-pub fn sync(out_dir: &Path, inputs: &IosInputs) -> Result<bool> {
-    let composition =
-        crate::ProjectEngine::with_initializer(application::ApplicationPlugin::new(inputs.clone()))
-            .compose(
-                &Config::default(),
-                &whisker_plugin::project::ProjectIr::Ios(Default::default()),
-            )?;
-    let whisker_plugin::project::ProjectIr::Ios(project) = composition.project else {
-        unreachable!()
-    };
-    sync_project(
-        out_dir,
-        &IosProjectInputs {
-            project,
-            project_name: inputs.scheme.clone(),
-            app_crate_dir: None,
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
 }
 
 pub(crate) fn template_vars(inputs: &IosInputs) -> HashMap<&'static str, String> {
@@ -122,10 +72,6 @@ pub(crate) fn template_vars(inputs: &IosInputs) -> HashMap<&'static str, String>
     v.insert("ios_bundle_id", inputs.bundle_id.clone());
     v.insert("ios_deployment_target", inputs.deployment_target.clone());
     v.insert(
-        "whisker_modules_ios_path",
-        inputs.whisker_modules_path.display().to_string(),
-    );
-    v.insert(
         "whisker_workspace_root",
         inputs.workspace_root.display().to_string(),
     );
@@ -137,11 +83,10 @@ fn color_component(value: u8) -> String {
     format!("{:.6}", f32::from(value) / 255.0)
 }
 
-/// Pick a `lastKnownFileType` for a file path, by extension. Falls
-/// back to `text` for anything unknown — Xcode tolerates a wrong
-/// guess; it just affects the navigator icon.
-fn last_known_file_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()) {
+/// The `lastKnownFileType` of a file, by extension. It selects the tool that compiles the
+/// file. Without one, Xcode finds the type itself.
+fn last_known_file_type(path: &Path) -> Option<&'static str> {
+    Some(match path.extension().and_then(|e| e.to_str()) {
         Some("swift") => "sourcecode.swift",
         Some("m") => "sourcecode.c.objc",
         Some("mm") => "sourcecode.cpp.objcpp",
@@ -158,8 +103,8 @@ fn last_known_file_type(path: &Path) -> &'static str {
         Some("icon") => "folder.iconcomposer.icon",
         Some("storyboard") => "file.storyboard",
         Some("xib") => "file.xib",
-        _ => "text",
-    }
+        _ => return None,
+    })
 }
 
 /// Deterministic 24-hex-char UUID for a stable string seed, matching
@@ -238,59 +183,22 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Pull the iOS-relevant subset of `Config` into the renderer input
 /// struct. Errors out on required fields. `scheme` defaults to `name`;
 /// `bundle_id` defaults to the top-level `app.bundle_id`.
-///
-/// Thin wrapper over [`inputs_from_with_engine`] using
-/// [`Engine::with_builtins`] — call that form directly to register
-/// additional plugins.
 pub fn inputs_from(
     app_config: &Config,
-    whisker_modules_path: PathBuf,
     workspace_root: PathBuf,
     user_package: String,
 ) -> Result<IosInputs> {
-    inputs_from_with_engine(
-        &Engine::with_builtins(),
-        app_config,
-        whisker_modules_path,
-        workspace_root,
-        user_package,
-    )
-}
-
-/// Like [`inputs_from`] but takes a pre-built [`Engine`] so the
-/// caller can register additional plugins (e.g. subprocess plugins
-/// discovered from `[package.metadata.whisker.plugins]`).
-pub fn inputs_from_with_engine(
-    engine: &Engine,
-    app_config: &Config,
-    whisker_modules_path: PathBuf,
-    workspace_root: PathBuf,
-    user_package: String,
-) -> Result<IosInputs> {
-    // The engine seeds the IR from `Config` and plugins may override
-    // any of it, so everything below is extraction plus ergonomic
-    // defaults for whatever the pipeline left as `None`.
-    let ctx = engine
-        .compose(app_config, EnabledTargets::ios_only())
-        .context("compose Whisker CNG plugin pipeline for iOS")?;
-    let ios_ir = ctx
-        .ios
-        .as_ref()
-        .expect("EnabledTargets::ios_only guarantees Some");
-
-    let crate::plugins::application::IosApplication {
+    let crate::application::IosApplication {
         app_name,
         version,
         build_number,
         scheme,
         bundle_id,
         deployment_target,
-    } = crate::plugins::application::ios(ios_ir)?;
+        orientations,
+        devices,
+    } = crate::application::ios(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
-
-    let extra_info_plist = ios_ir.info_plist.clone();
-    let extra_files = ios_ir.extra_files.clone();
-    let pbxproj_ops = ios_ir.pbxproj_ops.clone();
 
     Ok(IosInputs {
         app_name,
@@ -300,18 +208,14 @@ pub fn inputs_from_with_engine(
         scheme,
         bundle_id,
         deployment_target,
-        whisker_modules_path,
         workspace_root,
         user_package,
-        modules: Vec::new(),
-        host_sdk: None,
-        extra_info_plist,
-        extra_files,
-        pbxproj_ops,
+        orientations,
+        devices,
         // Bump on any template or renderer change: it feeds the sync
         // fingerprint, and without it existing `gen/ios/` trees keep
         // their stale output.
-        template_version: 44,
+        template_version: 47,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -320,6 +224,7 @@ pub fn inputs_from_with_engine(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use whisker_plugin::project::Project;
 
     fn unique_tempdir() -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -339,17 +244,28 @@ mod tests {
             scheme: "HelloWorld".into(),
             bundle_id: "rs.whisker.examples.helloWorld".into(),
             deployment_target: "13.0".into(),
-            whisker_modules_path: PathBuf::from("/abs/gen/ios/whisker_modules"),
             workspace_root: PathBuf::from("/abs/workspace"),
             user_package: "hello-world".into(),
-            modules: Vec::new(),
-            host_sdk: None,
-            extra_info_plist: BTreeMap::new(),
-            extra_files: BTreeMap::new(),
-            pbxproj_ops: Vec::new(),
+            orientations: Vec::new(),
+            devices: Vec::new(),
             template_version: 40,
             cargo_selection: crate::CargoSelection::default(),
         }
+    }
+
+    fn sync(out: &Path, inputs: &IosInputs) -> Result<bool> {
+        let Project::Ios(project) = inputs.project()? else {
+            unreachable!()
+        };
+        let inputs = IosProjectInputs {
+            project: *project,
+            packages: Default::default(),
+            project_name: inputs.scheme.clone(),
+            app_crate_dir: None,
+            cargo_selection: inputs.cargo_selection.clone(),
+            template_version: inputs.template_version,
+        };
+        sync_project(out, &inputs)
     }
 
     #[test]
@@ -437,8 +353,6 @@ mod tests {
         assert!(!pbxproj.contains("XCRemoteSwiftPackageReference"));
         assert!(!pbxproj.contains("WhiskerRuntime"));
         assert!(!pbxproj.contains("Lynx"));
-        assert!(pbxproj.contains("XCLocalSwiftPackageReference \"whisker_modules\""));
-        assert!(pbxproj.contains("WhiskerModules in Frameworks"));
         assert!(pbxproj.contains("WhiskerDriver.framework in Embed Frameworks"));
         assert!(pbxproj.contains("Whisker Build Rust App"));
         assert!(pbxproj.contains("WHISKER_CLI=\\\"${WHISKER_CLI:-whisker}\\\""));
@@ -485,45 +399,12 @@ mod tests {
     }
 
     #[test]
-    fn add_resource_folder_renders_into_pbxproj_resources_phase() {
-        let mut inputs = sample_inputs();
-        inputs.pbxproj_ops = vec![PbxprojOp::AddResourceFolder {
-            path: PathBuf::from("whisker_assets"),
-        }];
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/ios");
-        sync(&out, &inputs).unwrap();
-        let pbxproj =
-            std::fs::read_to_string(out.join("HelloWorld.xcodeproj/project.pbxproj")).unwrap();
-        assert!(pbxproj.contains("lastKnownFileType = folder;"));
-        assert!(pbxproj.contains("whisker_assets in Resources"));
-        assert!(!pbxproj.contains("{{"));
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn extra_files_writes_binary_contents_via_base64() {
-        let mut inputs = sample_inputs();
-        let raw = vec![0x89u8, 0x50, 0x4e, 0x47, 0x00, 0xff];
-        inputs.extra_files.insert(
-            PathBuf::from("whisker_assets/images/logo.png"),
-            FileEntry::binary(&raw),
-        );
-        let tmp = unique_tempdir();
-        let out = tmp.join("gen/ios");
-        sync(&out, &inputs).unwrap();
-        let written = std::fs::read(out.join("whisker_assets/images/logo.png")).unwrap();
-        assert_eq!(written, raw);
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn inputs_from_errors_when_bundle_id_unset() {
         let cfg = Config {
             name: Some("X".into()),
             ..Config::default()
         };
-        let err = inputs_from(&cfg, PathBuf::new(), PathBuf::new(), String::new()).unwrap_err();
+        let err = inputs_from(&cfg, PathBuf::new(), String::new()).unwrap_err();
         assert!(err.to_string().contains("bundle_id"), "got: {err:#}");
     }
 }

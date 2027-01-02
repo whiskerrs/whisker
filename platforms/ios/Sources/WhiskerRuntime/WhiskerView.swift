@@ -6,13 +6,14 @@ import WhiskerModule
 public final class WhiskerView: UIView, WhiskerFrameHost {
     private var displayLink: CADisplayLink?
     private var viewFrames: [WhiskerFrameClient] = []
+    // Keeps its memory between the frames.
+    private var spareViewFrames: [WhiskerFrameClient] = []
     private var runningViewFrames = false
     private var hostToken: UnsafeMutableRawPointer?
     private var runtimeHandle: UnsafeMutableRawPointer?
     private var runtimePaused = false
     private var isApplicationActive = true
-    private var moduleEventSinkEpoch: UInt64 = 0
-    private let pendingModuleEvents = PendingModuleEvents()
+    private var backgroundDriveScheduled = false
     private lazy var pointerInputRecognizer: WhiskerTouchObserverGestureRecognizer = {
         let recognizer = WhiskerTouchObserverGestureRecognizer(target: nil, action: nil)
         recognizer.touchHandler = { [weak self] touches, event in
@@ -28,7 +29,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     private var pendingScrollerRelease: DispatchWorkItem?
     private let wheelRecognizerDelegate = SimultaneousGestureDelegate()
     private var dirtyScrollOffsets: [UInt64: CGPoint] = [:]
-    private let modules = HostModuleDispatcher()
     let preparedParagraphs = PreparedParagraphs()
     let textMeasurementCache = TextMeasurementCache()
     private let resources = HostResourceStore()
@@ -131,7 +131,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             WhiskerInsetsDispatcher.attach(self)
             mountWhenSized()
             resumeRuntime()
-            flushModuleEventsOnMain()
         } else {
             pauseRuntime()
             WhiskerInsetsDispatcher.detach(self)
@@ -152,23 +151,12 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
 
     private func mountWhenSized() {
         let viewport = logicalBounds
-        guard runtimeHandle == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
-        let token = Unmanaged.passRetained(self).toOpaque()
+        guard hostToken == nil, window != nil, viewport.width > 0, viewport.height > 0 else { return }
+        let token = Unmanaged.passRetained(ModuleWindow(self)).toOpaque()
         hostToken = token
-        moduleEventSinkEpoch &+= 1
-        let sinkEpoch = moduleEventSinkEpoch
-        WhiskerModuleEventCenter.installEventSink(owner: self) { [weak self] module, event, payload in
-            guard let self else { return }
-            let shouldSchedule = self.pendingModuleEvents.offer(PendingModuleEvent(
-                epoch: sinkEpoch,
-                module: module,
-                event: event,
-                payload: payload
-            ))
-            if shouldSchedule {
-                DispatchQueue.main.async { [weak self] in self?.flushModuleEventsOnMain() }
-            }
-        }
+        // Its initializer captures `weak self`, which `unmount` cannot do inside `deinit`.
+        _ = scene
+        WhiskerRust.connect()
         runtimeHandle = whiskerViewCreate(
             Float(viewport.width), Float(viewport.height), Float(window?.screen.scale ?? 1),
             IOSHostCapabilities.current.rawValue,
@@ -179,14 +167,13 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             whiskerIOSResourceCommand, token,
             whiskerIOSInvokeModule, whiskerIOSObserveModule, token
         )
-        if runtimeHandle != nil {
+        if let runtimeHandle {
+            whisker_view_present_bytes(runtimeHandle, whiskerIOSPresentBytes, token)
             runtimePaused = false
             driveRuntimeFrame(timestampMs: ProcessInfo.processInfo.systemUptime * 1_000)
             requestFrame()
         } else {
-            moduleEventSinkEpoch &+= 1
-            WhiskerModuleEventCenter.installEventSink(owner: self, nil)
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }
@@ -392,8 +379,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
     }
 
     private func unmount() {
-        moduleEventSinkEpoch &+= 1
-        WhiskerModuleEventCenter.installEventSink(owner: self, nil)
         let handle = runtimeHandle
         let ownedRuntime = handle != nil || hostToken != nil
         runtimeHandle = nil
@@ -401,24 +386,24 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
         displayLink?.invalidate()
         displayLink = nil
         if let handle { whiskerViewDestroy(handle) }
-        // Avoid initializing the lazy scene from `deinit` for a View that was
-        // never mounted. Its initializer captures `weak self`, which UIKit
-        // correctly rejects once object deallocation has begun.
         if ownedRuntime { scene.clear() }
         viewFrames.removeAll()
-        pendingModuleEvents.clear()
         touchIdentities.clear()
         nativeScrollArbiter.clear()
         releaseScrollers()
         dirtyScrollOffsets.removeAll(keepingCapacity: false)
         if let token = hostToken {
-            Unmanaged<WhiskerView>.fromOpaque(token).release()
+            Unmanaged<ModuleWindow>.fromOpaque(token).release()
             hostToken = nil
         }
     }
 
     func requestFrame() {
-        guard runtimeHandle != nil, !runtimePaused, isApplicationActive, window != nil else { return }
+        guard runtimeHandle != nil, !runtimePaused, window != nil else { return }
+        guard isApplicationActive else {
+            scheduleBackgroundDrive()
+            return
+        }
         // The tick that follows the View frames picks up anything they wake.
         guard !runningViewFrames else { return }
         if displayLink == nil {
@@ -426,6 +411,18 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
             displayLink?.add(to: .main, forMode: .common)
         }
         displayLink?.isPaused = false
+    }
+
+    private func scheduleBackgroundDrive() {
+        guard !backgroundDriveScheduled else { return }
+        backgroundDriveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            backgroundDriveScheduled = false
+            guard let handle = runtimeHandle, !runtimePaused,
+                  !isApplicationActive, window != nil else { return }
+            whisker_view_drive_background(handle)
+        }
     }
 
     @objc private func driveFrame(_ link: CADisplayLink) {
@@ -445,11 +442,14 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
 
     private func runViewFrames(_ timestamp: CFTimeInterval) {
         guard !viewFrames.isEmpty else { return }
-        let due = viewFrames
-        viewFrames = []
+        var due = spareViewFrames
+        spareViewFrames = []
+        swap(&due, &viewFrames)
         runningViewFrames = true
         defer { runningViewFrames = false }
         for view in due { view.runWhiskerFrame(timestamp) }
+        due.removeAll(keepingCapacity: true)
+        spareViewFrames = due
     }
 
     @discardableResult
@@ -473,7 +473,13 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
 
     @objc private func applicationWillResignActive() {
         isApplicationActive = false
-        pauseRuntime()
+        if window != nil {
+            displayLink?.invalidate()
+            displayLink = nil
+            requestFrame()
+        } else {
+            pauseRuntime()
+        }
     }
 
     private func pauseRuntime() {
@@ -493,13 +499,11 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
         HostElementBootstrap.bind(raw)
     }
 
-    func applyFrame(
-        _ frame: WhiskerMobileFrame,
-        response: inout WhiskerMobileApplyResponse
-    ) -> Bool {
+    func applyFrame(_ bytes: UnsafeRawBufferPointer) {
         textMeasurementCache.removeAll()
-        return scene.applyFrame(frame, response: &response)
+        scene.applyFrame(bytes)
     }
+
     private func dispatchElementEvent(node: UInt64, name: String, detail: WhiskerValue) {
         scene.dispatchOrDefer { [weak self] in
             guard let self, let handle = runtimeHandle else { return }
@@ -516,59 +520,6 @@ public final class WhiskerView: UIView, WhiskerFrameHost {
                     &raw
                 )
             }
-        }
-    }
-
-    func invokeModule(
-        module name: String,
-        method: String,
-        rawArgs: UnsafePointer<WhiskerValueRaw>?,
-        argumentCount: Int,
-        isAsync: Bool,
-        result: @escaping WhiskerModuleResult,
-        resultData: UnsafeMutableRawPointer?
-    ) -> Bool {
-        modules.invoke(
-            module: name,
-            method: method,
-            rawArgs: rawArgs,
-            argumentCount: argumentCount,
-            isAsync: isAsync,
-            result: result,
-            resultData: resultData
-        )
-    }
-
-    func observeModule(module: String, event: String, observing: Bool) {
-        modules.observe(owner: self, module: module, event: event, observing: observing)
-    }
-
-    private func flushModuleEventsOnMain() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let pending = pendingModuleEvents.drain(epoch: moduleEventSinkEpoch)
-        guard !pending.isEmpty else { return }
-        scene.dispatchOrDefer { [weak self] in
-            guard let self, let handle = runtimeHandle else { return }
-            var dispatched = false
-            for moduleEvent in pending {
-                var raw = moduleEvent.payload.toRaw()
-                defer { WhiskerValue.releaseRaw(&raw) }
-                let moduleBytes = Array(moduleEvent.module.utf8)
-                let eventBytes = Array(moduleEvent.event.utf8)
-                moduleBytes.withUnsafeBytes { moduleBuffer in
-                    eventBytes.withUnsafeBytes { eventBuffer in
-                        dispatched = whiskerViewDispatchModuleEvent(
-                            handle,
-                            moduleBuffer.bindMemory(to: UInt8.self).baseAddress,
-                            moduleBytes.count,
-                            eventBuffer.bindMemory(to: UInt8.self).baseAddress,
-                            eventBytes.count,
-                            &raw
-                        ) || dispatched
-                    }
-                }
-            }
-            if dispatched { requestFrame() }
         }
     }
 }

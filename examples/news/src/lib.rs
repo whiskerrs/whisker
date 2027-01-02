@@ -12,7 +12,7 @@ use whisker::css::{
     TextDecorationStyle,
 };
 use whisker::prelude::*;
-use whisker_image::{Image, ImageEvent, ImageMode};
+use whisker_image::{Image, ImageMode, ImageSize};
 use whisker_router::{Outlet, Router, routes, use_navigator, use_param};
 use whisker_safe_area::safe_area_insets;
 
@@ -278,11 +278,11 @@ fn saved() -> Element {
     }
 }
 
-fn photo_loaded(_event: ImageEvent) {
+fn photo_loaded(_size: ImageSize) {
     #[cfg(feature = "perf")]
     perf::first_image_loaded();
 }
 
-fn photo_error(event: ImageEvent) {
-    eprintln!("NEWS_IMAGE_ERROR {}", event.error());
+fn photo_error(message: String) {
+    eprintln!("NEWS_IMAGE_ERROR {message}");
 }

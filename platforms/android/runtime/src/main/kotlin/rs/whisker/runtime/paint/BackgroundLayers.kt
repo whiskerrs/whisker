@@ -62,19 +62,13 @@ internal data class HostBackgroundLayer(
 /** CSS-ordered layers. The first entry is painted nearest the user. */
 internal data class HostBackgroundLayers(val layers: List<HostBackgroundLayer>)
 
-internal enum class HostImageRendering(val wireValue: Int) {
-    Auto(0),
-    Pixelated(1),
-    CrispEdges(2);
+internal enum class HostImageRendering {
+    Auto,
+    Pixelated,
+    CrispEdges;
 
     val usesNearestSampling: Boolean
         get() = this != Auto
-
-    companion object {
-        fun fromWire(value: Int): HostImageRendering? = entries.firstOrNull {
-            it.wireValue == value
-        }
-    }
 }
 
 internal fun drawBackgroundLayers(

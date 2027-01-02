@@ -4,16 +4,18 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use whisker_config::Config;
 
-use crate::plugins::application::normalize_web_base_path as normalize_base_path;
+use crate::application::normalize_web_base_path as normalize_base_path;
 use crate::render::render;
 
 const CARGO_TOML: &str = include_str!("templates/web/Cargo.toml.template");
 const LIB_RS: &str = include_str!("templates/web/src/lib.rs");
 pub mod application;
+mod module_glue;
 mod project_render;
+pub(crate) use module_glue::link as link_modules;
 pub use project_render::{
-    WebBuildPlan, WebProjectInputs, distribution_files, load_build_plan, render_project,
-    sync_project,
+    TypeScriptSources, WebBuildPlan, WebProjectInputs, distribution_files, load_build_plan,
+    render_project, sync_project,
 };
 
 /// Fully resolved inputs for one generated Web project.
@@ -35,8 +37,6 @@ pub struct WebInputs {
     pub user_crate_path: PathBuf,
     /// Complete Cargo dependency declaration for `whisker-web`.
     pub whisker_web_dependency: String,
-    /// Discovered external element definitions for Web.
-    pub element_modules: Vec<crate::RustElementModuleInput>,
     /// Bumped whenever the generated project shape changes.
     pub template_version: u32,
     /// Application Cargo inputs included in the generation fingerprint.
@@ -50,10 +50,10 @@ pub fn inputs_from(
     user_crate_path: PathBuf,
     whisker_web_dependency: String,
 ) -> Result<WebInputs> {
-    let crate::plugins::application::WebApplication {
+    let crate::application::WebApplication {
         app_name,
         base_path,
-    } = crate::plugins::application::web(app_config)?;
+    } = crate::application::web(app_config)?;
     let background = crate::background::AppBackground::resolve(app_config)?;
     let favicon_data_url = favicon_data_url(app_config, &user_crate_path)?;
     Ok(WebInputs {
@@ -65,8 +65,7 @@ pub fn inputs_from(
         user_package,
         user_crate_path,
         whisker_web_dependency,
-        element_modules: Vec::new(),
-        template_version: 17,
+        template_version: 20,
         cargo_selection: crate::CargoSelection::default(),
     })
 }
@@ -93,28 +92,6 @@ fn favicon_data_url(config: &Config, app_dir: &Path) -> Result<Option<String>> {
         write!(url, "%{byte:02X}").expect("write favicon URL");
     }
     Ok(Some(url))
-}
-
-/// Generates or reuses the complete `gen/web` project.
-pub fn sync(out_dir: &Path, inputs: &WebInputs) -> Result<bool> {
-    let composition =
-        crate::ProjectEngine::with_initializer(application::ApplicationPlugin::new(inputs.clone()))
-            .compose(
-                &Config::default(),
-                &whisker_plugin::project::ProjectIr::Web(Box::default()),
-            )?;
-    let whisker_plugin::project::ProjectIr::Web(project) = composition.project else {
-        unreachable!()
-    };
-    sync_project(
-        out_dir,
-        &WebProjectInputs {
-            project: *project,
-            app_crate_dir: Some(inputs.user_crate_path.clone()),
-            cargo_selection: inputs.cargo_selection.clone(),
-            template_version: inputs.template_version,
-        },
-    )
 }
 
 fn validate(inputs: &WebInputs) -> Result<()> {
@@ -150,14 +127,6 @@ fn template_vars(inputs: &WebInputs) -> std::collections::HashMap<&'static str, 
     vars.insert(
         "whisker_web_dependency",
         inputs.whisker_web_dependency.clone(),
-    );
-    vars.insert(
-        "element_module_dependencies",
-        crate::rust_element_module_dependencies(&inputs.element_modules),
-    );
-    vars.insert(
-        "element_module_config",
-        crate::rust_element_module_config(&inputs.element_modules),
     );
     vars
 }
@@ -227,10 +196,20 @@ mod tests {
             user_package: "hello".into(),
             user_crate_path: PathBuf::from("/tmp/hello"),
             whisker_web_dependency: "{ path = \"/tmp/whisker/platforms/web\" }".into(),
-            element_modules: Vec::new(),
-            template_version: 17,
+            template_version: 20,
             cargo_selection: crate::CargoSelection::default(),
         }
+    }
+
+    fn sync(out: &Path, inputs: &WebInputs) -> Result<bool> {
+        let inputs = WebProjectInputs {
+            project: application::declarations(inputs)?,
+            packages: Default::default(),
+            app_crate_dir: None,
+            cargo_selection: inputs.cargo_selection.clone(),
+            template_version: inputs.template_version,
+        };
+        sync_project(out, &inputs)
     }
 
     #[test]
@@ -380,32 +359,6 @@ mod tests {
         assert!(sync(&out, &inputs()).unwrap());
         std::fs::remove_file(icon).unwrap();
         assert!(inputs_from(&config, "icon".into(), root.clone(), "\"0.12\"".into()).is_err());
-        std::fs::remove_dir_all(root).ok();
-    }
-
-    #[test]
-    fn generated_host_wires_discovered_web_module_definitions() {
-        let root = tempdir();
-        let out = root.join("gen/web");
-        let mut inputs = sample();
-        inputs.element_modules.push(crate::RustElementModuleInput {
-            package: "whisker-example".into(),
-            crate_path: PathBuf::from("/modules/whisker-example"),
-            git: None,
-            registry_version: None,
-            host_package: "whisker-example-web".into(),
-            host_dependency: crate::RustHostDependency::Path(PathBuf::from(
-                "/modules/whisker-example/web",
-            )),
-        });
-        sync(&out, &inputs).unwrap();
-        let manifest = std::fs::read_to_string(out.join("Cargo.toml")).unwrap();
-        assert!(manifest.contains("whisker-example = { package = \"whisker-example\""));
-        let source = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
-        assert!(manifest.contains("whisker-example-web ="));
-        assert!(!source.contains("#[path ="));
-        assert!(source.contains(".with_module("));
-        assert!(source.contains("whisker_example_web::__whisker_module_definition()"));
         std::fs::remove_dir_all(root).ok();
     }
 }

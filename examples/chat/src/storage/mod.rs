@@ -1,9 +1,14 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod browser_key;
+#[cfg(test)]
+mod memory_store;
 
 use crate::state::{Connection, Conversation, Library};
+#[cfg(test)]
+use memory_store as local_store;
 use serde::{Deserialize, Serialize};
-use whisker_local_store::WhiskerLocalStore;
+#[cfg(not(test))]
+use whisker_local_store as local_store;
 
 const SETTINGS: &str = "chat.connection.v1";
 const CONVERSATION: &str = "chat.conversation.v1";
@@ -35,9 +40,7 @@ pub fn save_library(library: &Library) -> Result<(), String> {
 }
 
 fn load<T: serde::de::DeserializeOwned>(key: &str) -> Result<Option<T>, String> {
-    let Some(json) =
-        WhiskerLocalStore::load(key.into()).map_err(|_| "Could not load your saved data.")?
-    else {
+    let Some(json) = local_store::load(key).map_err(|_| "Could not load your saved data.")? else {
         return Ok(None);
     };
     let stored: Stored<T> = serde_json::from_str(&json)
@@ -54,10 +57,8 @@ fn save<T: Serialize>(key: &str, value: &T) -> Result<(), String> {
         data: value,
     })
     .map_err(|_| "Could not prepare your data for saving.")?;
-    match WhiskerLocalStore::save(key.into(), json) {
-        Ok(true) => Ok(()),
-        _ => Err("Changes have not been saved. Check your available storage.".into()),
-    }
+    local_store::save(key, &json)
+        .map_err(|_| "Changes have not been saved. Check your available storage.".into())
 }
 
 pub fn secure_keys_available() -> bool {
@@ -66,11 +67,8 @@ pub fn secure_keys_available() -> bool {
 
 pub fn load_key(connection: &Connection) -> Result<Option<String>, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    return whisker_secure_store::WhiskerSecureStore::load(format!(
-        "chat.api-key.v1:{}",
-        connection.base_url
-    ))
-    .map_err(|_| "Could not restore your API key. Enter it again in Settings.".into());
+    return whisker_secure_store::load(&format!("chat.api-key.v1:{}", connection.base_url))
+        .map_err(|_| "Could not restore your API key. Enter it again in Settings.".into());
     #[cfg(target_arch = "wasm32")]
     return browser_key::load(connection);
     #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
@@ -83,20 +81,14 @@ pub fn load_key(connection: &Connection) -> Result<Option<String>, String> {
 pub fn save_key(connection: &Connection, key: &str, remember: bool) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        use whisker_secure_store::WhiskerSecureStore;
+        let name = format!("chat.api-key.v1:{}", connection.base_url);
         if remember {
-            if WhiskerSecureStore::save(
-                format!("chat.api-key.v1:{}", connection.base_url),
-                key.into(),
-            )
-            .map_err(
-                |_| "Could not store your API key securely. You can use it for this session only.",
-            )? {
-                return Ok(());
-            }
-            return Err("Could not store your API key securely.".into());
+            return whisker_secure_store::save(&name, key).map_err(|_| {
+                "Could not store your API key securely. You can use it for this session only."
+                    .into()
+            });
         }
-        WhiskerSecureStore::remove(format!("chat.api-key.v1:{}", connection.base_url))
+        whisker_secure_store::remove(&name)
             .map_err(|_| "Could not remove the saved API key.".into())
     }
     #[cfg(target_arch = "wasm32")]

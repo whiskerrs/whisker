@@ -1,5 +1,6 @@
 use crate::reactive::error::{ErrorPhase, invariant};
 use crate::reactive::{Owner, try_with_runtime, with_runtime};
+use crate::window::Window;
 use slotmap::DefaultKey;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -88,7 +89,7 @@ impl<T: 'static> Clone for Scoped<T> {
 }
 impl<T: 'static> Scoped<T> {
     pub fn new(value: T) -> Self {
-        let owner = Owner::current().unwrap_or_else(Owner::service);
+        let owner = Owner::current().unwrap_or_else(|| Owner::of_window(&Window::current()));
         let inner = Rc::new(Registered {
             owner,
             runtime: with_runtime(|rt| Rc::downgrade(&rt.identity)),
@@ -172,12 +173,36 @@ impl Execution {
 }
 impl Drop for Execution {
     fn drop(&mut self) {
-        let ready = with_runtime(|rt| {
-            rt.execution_depth -= 1;
-            rt.execution_depth == 0
-        });
-        if ready {
+        if leave_execution() {
             Owner::drain_disposals();
+        }
+    }
+}
+
+/// Returns whether it was the outermost one.
+fn leave_execution() -> bool {
+    with_runtime(|rt| {
+        rt.execution_depth -= 1;
+        rt.execution_depth == 0
+    })
+}
+
+/// An [`Execution`] that can start while the scene is being presented. It leaves the disposals to
+/// the next frame, because they change the scene.
+pub(crate) struct NestedExecution;
+
+impl NestedExecution {
+    pub(crate) fn enter() -> Self {
+        std::mem::forget(Execution::enter());
+        Self
+    }
+}
+
+impl Drop for NestedExecution {
+    fn drop(&mut self) {
+        let has_disposals = leave_execution() && with_runtime(|rt| !rt.disposing.is_empty());
+        if has_disposals && let Some(dispatcher) = crate::runtime_dispatcher() {
+            dispatcher.post(Owner::drain_disposals);
         }
     }
 }
@@ -235,18 +260,24 @@ mod tests {
             let owner = Owner::new(None);
             owner.with(|| {
                 for _ in 0..1000 {
-                    crate::tasks::spawn_local(async {});
+                    crate::task::spawn_local(async {});
                 }
             });
-            crate::tasks::run_until_stalled();
-            assert_eq!(with_runtime(|rt| rt.owners[owner].registrations.len()), 0);
+            crate::task::run_until_stalled();
+            assert_eq!(
+                with_runtime(|rt| rt.owners.get(owner).unwrap().registrations.len()),
+                0
+            );
             owner.with(|| {
                 for _ in 0..1000 {
                     let callback = Scoped::new(|| {});
                     callback.cancel();
                 }
             });
-            assert_eq!(with_runtime(|rt| rt.owners[owner].registrations.len()), 0);
+            assert_eq!(
+                with_runtime(|rt| rt.owners.get(owner).unwrap().registrations.len()),
+                0
+            );
         });
     }
 
@@ -255,10 +286,10 @@ mod tests {
         let runtime = RuntimeContext::new(RuntimeWakeHandle::new(|| {}));
         runtime.enter(|| {
             let owner = Owner::new(None);
-            let task = owner.with(|| crate::tasks::spawn_cancelable(std::future::pending()));
-            crate::tasks::run_until_stalled();
+            let task = owner.with(|| crate::task::spawn_cancelable(std::future::pending()));
+            crate::task::run_until_stalled();
             owner.dispose();
-            crate::tasks::run_until_stalled();
+            crate::task::run_until_stalled();
             assert!(!task.is_live());
         });
     }

@@ -339,6 +339,21 @@ impl MeasurementCoordinator {
             == spec.map(|spec| (element_type, spec))
     }
 
+    pub(crate) fn validate_spec(
+        node: NodeId,
+        spec: &MeasurementSpec,
+    ) -> Result<(), MeasurementError> {
+        spec.payload
+            .validate()
+            .map_err(|error| MeasurementError::InvalidPayload { node, error })?;
+        match spec.pending_policy {
+            PendingMeasurePolicy::Placeholder(size) if !size.is_valid() => {
+                Err(MeasurementError::InvalidPlaceholder { node })
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn set_spec(
         &mut self,
         node: NodeId,
@@ -346,17 +361,7 @@ impl MeasurementCoordinator {
         spec: Option<MeasurementSpec>,
     ) -> Result<bool, MeasurementError> {
         if let Some(spec) = &spec {
-            spec.payload
-                .validate()
-                .map_err(|error| MeasurementError::InvalidPayload { node, error })?;
-        }
-        if let Some(MeasurementSpec {
-            pending_policy: PendingMeasurePolicy::Placeholder(size),
-            ..
-        }) = &spec
-            && !size.is_valid()
-        {
-            return Err(MeasurementError::InvalidPlaceholder { node });
+            Self::validate_spec(node, spec)?;
         }
         if self.matches_spec(node, element_type, spec.as_ref()) {
             return Ok(false);
@@ -402,12 +407,12 @@ impl MeasurementCoordinator {
     pub(crate) fn set_inline_attachments(
         &mut self,
         node: NodeId,
-        attachments: &[crate::InlineAttachmentInput],
+        attachments: Vec<crate::InlineAttachmentInput>,
     ) {
         self.specs
             .get_mut(&node)
             .expect("paragraph measurement spec")
-            .attachments = attachments.to_vec();
+            .attachments = attachments;
     }
 
     pub(crate) fn outstanding_requests(&self) -> Vec<MeasurementRequest> {
@@ -2015,7 +2020,7 @@ mod tests {
                 Some(spec(MeasurementKind::Text, PendingMeasurePolicy::Block)),
             )
             .unwrap();
-        coordinator.set_inline_attachments(node(1), &[attachment]);
+        coordinator.set_inline_attachments(node(1), vec![attachment]);
         let other = MeasuredInlineChild {
             node: node(3),
             size: LayoutSize::new(10.0, 10.0),

@@ -9,26 +9,10 @@
 //! ```toml
 //! [package.metadata.whisker.plugins.my-plugin]
 //! bin = "my-plugin-cng"          # the [[bin]] name in this crate
-//! after = ["whisker-info-plist"] # optional ordering hints
-//! before = []
-//! # protocol = "project" selects the versioned project contract instead;
-//! # for that contract omit after/before here (the binary reports its ordering).
 //! ```
 //!
-//! One crate may declare multiple plugins by adding more entries
-//! under `plugins.<name>`. The Whisker CLI consumes the resulting
-//! [`DiscoveredPlugin`] list, builds each plugin's `[[bin]]` target
-//! through `cargo build`, and registers a
-//! [`crate::SubprocessPlugin`] pointing at the resulting binary.
-//!
-//! Discovery, rather than explicit registration, is what makes "which
-//! plugins run" a function of the app's dep graph alone: a plugin's
-//! `PluginConfig::NAME` matches the table key, so the CLI never needs
-//! an `Engine::register(...)` call site for a 3rd-party plugin.
-//!
-//! This module resolves plugin declarations only, never binaries. The
-//! canonical [`crate::ProjectDependencyGraph`] combines this result with
-//! runtime-module discovery from the same Cargo metadata snapshot.
+//! One crate may declare several plugins. Every plugin in the dependency graph of the
+//! app runs, so an app adds one by depending on its crate.
 
 use anyhow::{Context, Result, anyhow};
 use cargo_metadata::Metadata;
@@ -36,25 +20,12 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Subprocess contract selected explicitly by package metadata.
-/// The project protocol negotiates its exact wire/schema versions at runtime.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginProtocol {
-    /// Existing mobile context protocol; default for published packages.
-    #[default]
-    Legacy,
-    /// Versioned declarative project protocol (Android, iOS, macOS, Windows, Linux, and Web).
-    Project,
-}
-
 /// A plugin declared by a dep of the user app, after the dep's
 /// `[package.metadata.whisker.plugins.<name>]` table has been
 /// resolved against the cargo dep graph.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DiscoveredPlugin {
-    /// The plugin's stable name. Matches `Plugin::name()` /
-    /// `PluginConfig::NAME` and the `Config.plugins` map key.
+    /// `Plugin::NAME`, which is also its key in `Config::plugins`.
     pub name: String,
     /// The cargo package that declared this plugin — anchors
     /// `bin_target_name` to a specific `cargo build --bin <target>
@@ -66,10 +37,6 @@ pub struct DiscoveredPlugin {
     /// compiled, produces the plugin binary the engine spawns.
     /// Resolving it to a file path is the caller's job.
     pub bin_target_name: String,
-    /// Contract used to dispatch this binary.
-    pub protocol: PluginProtocol,
-    pub after: Vec<String>,
-    pub before: Vec<String>,
 }
 
 /// Walk the cargo dep graph rooted at `app_package` (resolved via
@@ -172,21 +139,11 @@ pub(crate) fn discover_plugins_from_metadata(
             })?;
 
         for (name, entry) in plugins_map {
-            anyhow::ensure!(
-                entry.protocol != PluginProtocol::Project
-                    || (entry.after.is_empty() && entry.before.is_empty()),
-                "project plugin `{name}` in {} must declare ordering in its protocol descriptor, not Cargo metadata",
-                pkg.manifest_path
-            );
-
             discovered.push(DiscoveredPlugin {
                 name,
                 source_crate: pkg.name.clone(),
                 source_manifest_dir: manifest_dir.clone(),
                 bin_target_name: entry.bin,
-                protocol: entry.protocol,
-                after: entry.after,
-                before: entry.before,
             });
         }
     }
@@ -202,12 +159,6 @@ pub(crate) fn discover_plugins_from_metadata(
 #[serde(deny_unknown_fields)]
 struct PluginEntryRaw {
     bin: String,
-    #[serde(default)]
-    protocol: PluginProtocol,
-    #[serde(default)]
-    after: Vec<String>,
-    #[serde(default)]
-    before: Vec<String>,
 }
 
 fn check_no_duplicate_names(plugins: &[DiscoveredPlugin]) -> Result<()> {
@@ -232,38 +183,26 @@ fn check_no_duplicate_names(plugins: &[DiscoveredPlugin]) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn p(
-        name: &str,
-        source_crate: &str,
-        bin: &str,
-        after: &[&str],
-        before: &[&str],
-    ) -> DiscoveredPlugin {
+    fn p(name: &str, source_crate: &str, bin: &str) -> DiscoveredPlugin {
         DiscoveredPlugin {
             name: name.into(),
             source_crate: source_crate.into(),
             source_manifest_dir: PathBuf::from("/fake"),
             bin_target_name: bin.into(),
-            protocol: PluginProtocol::Legacy,
-            after: after.iter().map(|s| s.to_string()).collect(),
-            before: before.iter().map(|s| s.to_string()).collect(),
         }
     }
 
     #[test]
     fn duplicate_check_passes_with_distinct_names() {
-        let list = vec![
-            p("a", "crate-a", "bin-a", &[], &[]),
-            p("b", "crate-b", "bin-b", &[], &[]),
-        ];
+        let list = vec![p("a", "crate-a", "bin-a"), p("b", "crate-b", "bin-b")];
         check_no_duplicate_names(&list).unwrap();
     }
 
     #[test]
     fn duplicate_check_fails_with_two_crates_claiming_the_same_name() {
         let list = vec![
-            p("conflict", "crate-a", "bin-a", &[], &[]),
-            p("conflict", "crate-b", "bin-b", &[], &[]),
+            p("conflict", "crate-a", "bin-a"),
+            p("conflict", "crate-b", "bin-b"),
         ];
         let err = check_no_duplicate_names(&list).unwrap_err();
         let msg = format!("{err:#}");
@@ -273,45 +212,12 @@ mod tests {
     }
 
     #[test]
-    fn entry_deserializes_with_only_bin() {
-        let v: PluginEntryRaw =
-            serde_json::from_value(serde_json::json!({"bin": "only-bin"})).unwrap();
-        assert_eq!(v.bin, "only-bin");
-        assert!(v.after.is_empty());
-        assert!(v.before.is_empty());
-    }
-
-    #[test]
-    fn entry_deserializes_with_all_fields() {
-        let v: PluginEntryRaw = serde_json::from_value(serde_json::json!({
-            "bin": "my-bin",
-            "after": ["a", "b"],
-            "before": ["c"],
-        }))
-        .unwrap();
-        assert_eq!(v.bin, "my-bin");
-        assert_eq!(v.after, vec!["a", "b"]);
-        assert_eq!(v.before, vec!["c"]);
-    }
-
-    #[test]
-    fn entry_rejects_unknown_fields() {
-        let err = serde_json::from_value::<PluginEntryRaw>(serde_json::json!({
-            "bin": "x",
-            "aftr": ["typo-of-after"],
-        }))
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("aftr"), "{msg}");
-    }
-
-    #[test]
-    fn entry_rejects_missing_bin() {
-        let err = serde_json::from_value::<PluginEntryRaw>(serde_json::json!({
-            "after": [],
-        }))
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("bin"), "{msg}");
+    fn an_entry_has_only_the_binary() {
+        let entry = |value| serde_json::from_value::<PluginEntryRaw>(value);
+        assert_eq!(entry(serde_json::json!({"bin": "x"})).unwrap().bin, "x");
+        let error = entry(serde_json::json!({"bin": "x", "after": ["y"]})).unwrap_err();
+        assert!(error.to_string().contains("after"), "{error}");
+        let error = entry(serde_json::json!({})).unwrap_err();
+        assert!(error.to_string().contains("bin"), "{error}");
     }
 }

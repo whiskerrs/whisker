@@ -9,6 +9,6 @@ fn main() {
         app.ios(|ios| {
             ios.deployment_target("15.0");
         });
-        app.project_plugin::<whisker_firebase::WhiskerFirebase>(|_| {});
+        app.plugin::<whisker_firebase::WhiskerFirebase>(|_| {});
     });
 }

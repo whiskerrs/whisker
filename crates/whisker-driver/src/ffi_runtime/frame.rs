@@ -77,6 +77,11 @@ pub(super) struct MobileFrameSink {
     pub(super) present: PresentFrameCallback,
     pub(super) data: *mut c_void,
     pub(super) capabilities: whisker_engine::whisker_protocol::RenderCapabilities,
+    pub(super) host: HostConnection,
+    /// Takes frames instead of `present`.
+    pub(super) present_bytes: Option<(PresentBytesCallback, *mut c_void)>,
+    /// Kept between frames, so that a frame usually allocates nothing.
+    pub(super) bytes: Vec<u8>,
 }
 
 impl FrameSink for MobileFrameSink {
@@ -98,9 +103,23 @@ impl FrameSink for MobileFrameSink {
                 frame_id: packet.header.frame_id,
             });
         }
+        if let Some((present, data)) = self.present_bytes {
+            super::frame_bytes::encode(packet, &mut self.bytes)?;
+            if !self.host.is_open() {
+                return Err(MobilePresentError::HostRejected {
+                    frame_id: packet.header.frame_id,
+                    status: APPLY_REJECTED,
+                    revision: packet.header.base_revision,
+                });
+            }
+            present(data, self.bytes.as_ptr(), self.bytes.len());
+            return Ok(ApplyResult::Accepted {
+                revision: packet.header.target_revision,
+            });
+        }
         let owned = MobileFrameOwned::new(packet)?;
         let mut response = MobileApplyResponse::default();
-        if !(self.present)(self.data, &owned.value, &mut response) {
+        if !self.host.is_open() || !(self.present)(self.data, &owned.value, &mut response) {
             return Err(MobilePresentError::HostRejected {
                 frame_id: packet.header.frame_id,
                 status: APPLY_REJECTED,
@@ -153,6 +172,7 @@ pub(super) struct MobileFrameOwned {
     _transforms: Vec<Box<[f32; 16]>>,
     _values: Vec<Box<WhiskerValueRaw>>,
     _strings: Vec<Box<[u8]>>,
+    _views: Vec<u8>,
     pub(super) _operations: Vec<MobileOperation>,
 }
 
@@ -173,7 +193,9 @@ fn empty_mobile_operation() -> MobileOperation {
     }
 }
 
-const fn mobile_cursor_keyword(keyword: whisker_engine::whisker_protocol::CursorKeyword) -> i32 {
+pub(super) const fn mobile_cursor_keyword(
+    keyword: whisker_engine::whisker_protocol::CursorKeyword,
+) -> i32 {
     use whisker_engine::whisker_protocol::CursorKeyword;
     match keyword {
         CursorKeyword::Auto => 0,
@@ -214,6 +236,47 @@ const fn mobile_cursor_keyword(keyword: whisker_engine::whisker_protocol::Cursor
     }
 }
 
+/// Marks a record of [`OP_VIEWS`] as an operation.
+pub(super) const VIEW_OPERATION: u32 = 1 << 31;
+
+pub(super) fn push_view_member(
+    into: &mut Vec<u8>,
+    node: whisker_engine::whisker_protocol::NodeId,
+    member: u32,
+    value: &WhiskerValue,
+) {
+    into.extend(node.get().to_le_bytes());
+    into.extend(member.to_le_bytes());
+    let length = into.len();
+    into.extend([0; 4]);
+    push_view_value(into, value);
+    let count = (into.len() - length - 4) as u32;
+    into[length..length + 4].copy_from_slice(&count.to_le_bytes());
+}
+
+fn push_view_value(into: &mut Vec<u8>, value: &WhiskerValue) {
+    match value {
+        WhiskerValue::Bool(value) => into.push(u8::from(*value)),
+        WhiskerValue::Int(value) => into.extend(value.to_le_bytes()),
+        WhiskerValue::Float(value) => into.extend(value.to_le_bytes()),
+        WhiskerValue::String(value) => {
+            into.extend((value.len() as u32).to_le_bytes());
+            into.extend(value.as_bytes());
+        }
+        WhiskerValue::Bytes(value) => {
+            into.extend((value.len() as u32).to_le_bytes());
+            into.extend(value);
+        }
+        WhiskerValue::Array(values) => {
+            for value in values {
+                push_view_value(into, value);
+            }
+        }
+        // No arguments. A contract has no other types.
+        _ => {}
+    }
+}
+
 impl MobileFrameOwned {
     pub(super) fn new(packet: &FramePacket) -> Result<Self, MobileFrameError> {
         let mut arena = RawValueArena::default();
@@ -240,6 +303,8 @@ impl MobileFrameOwned {
         let mut values = Vec::<Box<WhiskerValueRaw>>::new();
         let mut strings = Vec::new();
         let mut operations = Vec::with_capacity(packet.operations.len() * 2);
+        let mut views = Vec::new();
+        let mut view_operations = Vec::new();
         for operation in &packet.operations {
             let mut raw = empty_mobile_operation();
             match operation {
@@ -713,6 +778,10 @@ impl MobileFrameOwned {
                     property,
                     value,
                 } => {
+                    if let Some(member) = property.as_view_member() {
+                        push_view_member(&mut views, *node, member, value);
+                        continue;
+                    }
                     raw.tag = OP_PROPERTY;
                     raw.node = node.get();
                     raw.member = property.get();
@@ -762,6 +831,11 @@ impl MobileFrameOwned {
                     command,
                     arguments,
                 } => {
+                    if let Some(member) = command.as_view_member() {
+                        let member = member | VIEW_OPERATION;
+                        push_view_member(&mut view_operations, *node, member, arguments);
+                        continue;
+                    }
                     raw.tag = OP_COMMAND;
                     raw.node = node.get();
                     raw.member = command.get();
@@ -771,6 +845,15 @@ impl MobileFrameOwned {
                 }
             }
             operations.push(raw);
+        }
+        views.append(&mut view_operations);
+        if !views.is_empty() {
+            operations.push(MobileOperation {
+                tag: OP_VIEWS,
+                payload: views.as_ptr().cast(),
+                payload_count: views.len(),
+                ..empty_mobile_operation()
+            });
         }
         let value = MobileFrame {
             abi_major: MOBILE_ABI_MAJOR,
@@ -816,6 +899,7 @@ impl MobileFrameOwned {
             _transforms: transforms,
             _values: values,
             _strings: strings,
+            _views: views,
             _operations: operations,
         })
     }
@@ -884,7 +968,7 @@ fn mobile_path_command(value: &PathCommand) -> MobilePathCommand {
     result
 }
 
-fn mobile_background_repeat(value: ImageRepeat) -> u32 {
+pub(super) fn mobile_background_repeat(value: ImageRepeat) -> u32 {
     match value {
         ImageRepeat::Repeat => BACKGROUND_REPEAT_REPEAT,
         ImageRepeat::NoRepeat => BACKGROUND_REPEAT_NO_REPEAT,
@@ -949,6 +1033,17 @@ pub(super) fn mobile_paint(
         ],
     }
 }
+pub(super) fn unsupported_text_paint(paint: &whisker_engine::whisker_protocol::TextPaint) -> bool {
+    let decoration = &paint.decoration;
+    decoration.lines.overline
+        || (decoration.lines.underline && decoration.lines.line_through)
+        || !matches!(
+            decoration.thickness,
+            whisker_engine::whisker_protocol::TextDecorationThickness::Auto
+        )
+        || paint.shadows.len() > 1
+}
+
 // Each operation retains a raw pointer to its text until the Host consumes the
 // complete frame, so every text value needs an address that survives Vec growth.
 #[allow(clippy::vec_box)]
@@ -961,14 +1056,7 @@ fn push_mobile_text(
     texts: &mut Vec<Box<MobileText>>,
     paragraphs: &mut super::paragraph::MobileParagraphs,
 ) -> Result<*const c_void, MobileFrameError> {
-    if content.paint.decoration.lines.overline
-        || (content.paint.decoration.lines.underline && content.paint.decoration.lines.line_through)
-        || !matches!(
-            content.paint.decoration.thickness,
-            whisker_engine::whisker_protocol::TextDecorationThickness::Auto
-        )
-        || content.paint.shadows.len() > 1
-    {
+    if unsupported_text_paint(&content.paint) {
         return Err(MobileFrameError);
     }
     let shadow = content.paint.shadows.first();
@@ -1132,7 +1220,7 @@ pub(super) fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> (u8, u8, 
         ((b + m) * 255.0).round() as u8,
     )
 }
-fn border_style(value: BorderLineStyle) -> u32 {
+pub(super) fn border_style(value: BorderLineStyle) -> u32 {
     match value {
         BorderLineStyle::None => 0,
         BorderLineStyle::Hidden => 1,

@@ -41,13 +41,27 @@ class ScrollCancellationActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         horizontal = intent.getBooleanExtra("horizontal", false)
-        scroll = WhiskerScrollContainerView(this)
+        host(WhiskerScrollContainerView(this))
+    }
+
+    fun host(view: WhiskerScrollContainerView) {
+        scroll = view
         scroll.setScrollOrientation(if (horizontal) "horizontal" else "vertical")
         scroll.contentView.addView(
             View(this),
             ViewGroup.LayoutParams(if (horizontal) 20_000 else 300, if (horizontal) 300 else 20_000),
         )
         setContentView(scroll, ViewGroup.LayoutParams(300, 300))
+    }
+
+    /** Models a busy CI renderer: timers and animation callbacks run, but no frame is drawn. */
+    fun stallDrawing() {
+        val gate = ViewTreeObserver.OnPreDrawListener { false }
+        scroll.viewTreeObserver.addOnPreDrawListener(gate)
+        scroll.postDelayed({
+            scroll.viewTreeObserver.removeOnPreDrawListener(gate)
+            scroll.invalidate()
+        }, 160)
     }
 
     fun startMotion(smooth: Boolean) {
@@ -85,16 +99,7 @@ class ScrollCancellationTest {
             var target = 0
             scenario.onActivity { activity ->
                 if (nativeSnap) activity.scroll.setItemSnap(0.0, 0.0)
-                if (delayFirstDraw) {
-                    // Model a busy CI renderer: timers run before the first
-                    // frame that advances the native scroller.
-                    val gate = ViewTreeObserver.OnPreDrawListener { false }
-                    activity.scroll.viewTreeObserver.addOnPreDrawListener(gate)
-                    activity.scroll.postDelayed({
-                        activity.scroll.viewTreeObserver.removeOnPreDrawListener(gate)
-                        activity.scroll.invalidate()
-                    }, 160)
-                }
+                if (delayFirstDraw) activity.stallDrawing()
                 val interrupt = Runnable {
                     before = activity.offset
                     val requested = requestedOffset ?: if (sameOffset) before else 500
@@ -171,4 +176,8 @@ class ScrollCancellationTest {
     @Test fun verticalFlingStopsAtClampedEnd() = verify(false, false, requestedOffset = 30_000)
     @Test fun horizontalInstantCancelsPendingSnap() = verify(true, false, nativeSnap = true)
     @Test fun verticalInstantCancelsPendingSnap() = verify(false, false, nativeSnap = true)
+    @Test fun horizontalSnappingFlingWaitsForDelayedFirstDraw() =
+        verify(true, true, nativeSnap = true, delayFirstDraw = true)
+    @Test fun verticalSnappingFlingWaitsForDelayedFirstDraw() =
+        verify(false, true, nativeSnap = true, delayFirstDraw = true)
 }

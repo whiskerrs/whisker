@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk::pango;
 use gtk::prelude::*;
 use gtk4 as gtk;
+use whisker::__module::RustViews;
 use whisker::{SCROLL_BY_COMMAND, SCROLL_TO_COMMAND, SCROLL_VIEW_ELEMENT_NAME, TEXT_ELEMENT_NAME};
 use whisker_engine::FrameSink;
 use whisker_protocol::{
@@ -14,10 +15,9 @@ use whisker_protocol::{
 };
 
 use crate::LinuxError;
-use crate::app::request_frame;
-use crate::module::{LinuxViewFactory, NativeView};
 use crate::node::{NodeWidget, PaintedText, ScrollState};
 use crate::text::{self, PreparedLayouts};
+use crate::view::LinuxView;
 
 /// A native element event waiting for the next runtime turn.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,7 +37,6 @@ enum ElementKind {
 struct ElementBinding {
     registration: ElementRegistration,
     kind: ElementKind,
-    view: Option<LinuxViewFactory>,
 }
 
 /// Shared Host state that input handlers mutate between frames.
@@ -60,10 +59,6 @@ impl ScrollFeedback {
     pub(crate) fn take_events(&mut self) -> Vec<ProviderEvent> {
         self.events.drain(..).collect()
     }
-
-    pub(crate) fn push_event(&mut self, event: ProviderEvent) {
-        self.events.push_back(event);
-    }
 }
 
 /// Projects accepted frame packets onto a retained GTK widget tree.
@@ -78,7 +73,7 @@ pub(crate) struct GtkFrameSink {
     parents: HashMap<NodeId, NodeId>,
     texts: HashMap<NodeId, TextContent>,
     event_masks: HashMap<NodeId, u64>,
-    natives: HashMap<NodeId, Box<dyn NativeView>>,
+    views: RustViews,
     prepared: PreparedLayouts,
     context: pango::Context,
     feedback: SharedScrollFeedback,
@@ -92,7 +87,6 @@ impl GtkFrameSink {
         capabilities: RenderCapabilities,
         prepared: PreparedLayouts,
         context: pango::Context,
-        views: Vec<LinuxViewFactory>,
     ) -> Self {
         let elements = registrations
             .iter()
@@ -107,10 +101,6 @@ impl GtkFrameSink {
                     ElementBinding {
                         registration: registration.clone(),
                         kind,
-                        view: views
-                            .iter()
-                            .find(|view| view.name == registration.name)
-                            .cloned(),
                     },
                 )
             })
@@ -126,7 +116,7 @@ impl GtkFrameSink {
             parents: HashMap::new(),
             texts: HashMap::new(),
             event_masks: HashMap::new(),
-            natives: HashMap::new(),
+            views: RustViews::default(),
             prepared,
             context,
             feedback: SharedScrollFeedback::default(),
@@ -244,7 +234,7 @@ impl GtkFrameSink {
         self.parents.clear();
         self.texts.clear();
         self.event_masks.clear();
-        self.natives.clear();
+        self.views = RustViews::default();
         *self.feedback.borrow_mut() = ScrollFeedback::default();
     }
 
@@ -279,7 +269,6 @@ impl GtkFrameSink {
         self.node_order.retain(|candidate| *candidate != node);
         self.texts.remove(&node);
         self.event_masks.remove(&node);
-        self.natives.remove(&node);
         self.feedback.borrow_mut().offsets.remove(&node);
     }
 
@@ -359,12 +348,6 @@ impl GtkFrameSink {
         value: Option<&WhiskerValue>,
     ) -> Result<(), LinuxError> {
         let binding = self.binding(node)?;
-        if let Some(native) = self.natives.get(&node) {
-            if let Some(schema) = binding.registration.property(property) {
-                native.set_property(&schema.name, value);
-            }
-            return Ok(());
-        }
         if binding.kind != ElementKind::ScrollView {
             return Ok(());
         }
@@ -396,12 +379,6 @@ impl GtkFrameSink {
         command: whisker_protocol::CommandId,
         arguments: &WhiskerValue,
     ) -> Result<(), LinuxError> {
-        if let Some(native) = self.natives.get(&node) {
-            if let Some(schema) = self.binding(node)?.registration.command(command) {
-                native.invoke(&schema.name, arguments);
-            }
-            return Ok(());
-        }
         if self.binding(node)?.kind != ElementKind::ScrollView
             || (command != SCROLL_TO_COMMAND && command != SCROLL_BY_COMMAND)
         {
@@ -440,14 +417,6 @@ impl GtkFrameSink {
                 widget.state_mut().id = Some(*node);
                 if binding.kind == ElementKind::ScrollView {
                     widget.state_mut().scroll = Some(ScrollState::default());
-                }
-                if let Some(view) = &binding.view {
-                    let native =
-                        view.create(*node, Rc::clone(&self.feedback), Rc::new(request_frame));
-                    let child = native.widget();
-                    child.set_parent(&widget);
-                    widget.state_mut().native = Some(child);
-                    self.natives.insert(*node, native);
                 }
                 self.nodes.insert(*node, widget);
                 self.node_types.insert(*node, *element_type);
@@ -568,12 +537,8 @@ impl GtkFrameSink {
                 widget.state_mut().effects = effects.clone();
                 widget.queue_draw();
             }
-            Operation::SetTextStyle { node, style } => {
-                if let Some(native) = self.natives.get(node) {
-                    native.set_text_style(style);
-                }
-            }
-            Operation::SetAccessibility { .. }
+            Operation::SetTextStyle { .. }
+            | Operation::SetAccessibility { .. }
             | Operation::SetHitTest { .. }
             | Operation::SetPointerCapture { .. }
             | Operation::ReleasePointerCapture { .. } => {}
@@ -588,6 +553,21 @@ impl GtkFrameSink {
         for operation in &packet.operations {
             self.apply_operation(operation)?;
         }
+        let nodes = &self.nodes;
+        let is_snapshot = packet.header.mode == FrameMode::Snapshot;
+        self.views
+            .apply(&packet.operations, is_snapshot, |node, content| {
+                let view = content.downcast::<Rc<dyn LinuxView>>();
+                let content = view.expect("a View of this Host").widget();
+                if let Some(widget) = nodes.get(&node) {
+                    content.set_parent(widget);
+                    let replaced = widget.state_mut().native.replace(content);
+                    if let Some(replaced) = replaced {
+                        replaced.unparent();
+                    }
+                    widget.queue_allocate();
+                }
+            });
         self.attach_roots();
         Ok(())
     }

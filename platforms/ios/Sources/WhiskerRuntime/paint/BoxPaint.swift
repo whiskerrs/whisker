@@ -12,15 +12,6 @@ struct HostBoxPaint {
     let styles: [UInt32]
     let radiiHorizontal: [WhiskerMobileLengthPercentage]
     let radiiVertical: [WhiskerMobileLengthPercentage]
-
-    init(_ raw: WhiskerMobileBoxPaint) {
-        background = parsePaintColor(raw.background)
-        widths = tupleArray(raw.widths)
-        colors = tupleArray(raw.colors).map(parsePaintColor)
-        styles = tupleArray(raw.styles)
-        radiiHorizontal = tupleArray(raw.radii_horizontal)
-        radiiVertical = tupleArray(raw.radii_vertical)
-    }
 }
 
 struct HostBoxShadow: Equatable {
@@ -627,14 +618,6 @@ final class HostBoxPainter {
             )
         }
     }
-}
-
-func tupleArray<T>(_ value: (T, T, T, T)) -> [T] {
-    [value.0, value.1, value.2, value.3]
-}
-
-func tupleArray<T>(_ value: (T, T, T, T, T, T)) -> [T] {
-    [value.0, value.1, value.2, value.3, value.4, value.5]
 }
 
 private func resolve(_ value: WhiskerMobileLengthPercentage, axis: CGFloat) -> CGFloat {

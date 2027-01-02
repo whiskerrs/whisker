@@ -11,17 +11,25 @@ keywords.workspace = true
 categories.workspace = true
 description = "Whisker config plugin — generates the native splash screen (Android 12 SplashScreen + iOS launch storyboard) from an image + background, mirroring expo-splash-screen."
 
-# Config-plugin only (no native module): a static splash auto-hides on
-# first frame. `cargo publish` ships `src/` + the plugin binary.
 include = [
     "Cargo.toml",
     "bin/**/*.rs",
     "src/**/*.rs",
+    "android/build.gradle.kts",
+    "android/src/**/*.kt",
     "README.md",
 ]
 
 [lib]
 crate-type = ["rlib"]
+
+[package.metadata.whisker.module.platforms]
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.splashscreen" }
+ios = { kind = "common" }
+web = { kind = "common" }
+macos = { kind = "common" }
+windows = { kind = "common" }
+linux = { kind = "common" }
 
 # Plugin registration — Whisker builds the `whisker-splash-screen-plugin`
 # binary below and runs it during every gen-tree sync. It generates the
@@ -41,3 +49,6 @@ doc = false
 whisker-plugin = { path = "../../crates/whisker-plugin", version = "0.19.0" }
 serde = { workspace = true }
 anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

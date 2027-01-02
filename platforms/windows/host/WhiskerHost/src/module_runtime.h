@@ -41,6 +41,9 @@ class ModuleServices {
   bool Invoke(std::string_view module, std::string_view function, const WhiskerValueRaw* args,
               size_t count, bool is_async, WhiskerMobileModuleResultCallback result,
               void* result_data);
+
+ private:
+  ModuleEventSink sink_;
 };
 
 }  // namespace whisker

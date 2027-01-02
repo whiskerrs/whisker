@@ -4,7 +4,7 @@ use super::{
 use crate::api::{ApiClient, delay};
 use futures_util::future::{AbortHandle, Abortable, select};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-use whisker::{RwSignal, spawn_local};
+use whisker::{RwSignal, task::spawn_local};
 
 struct Request {
     connection: Connection,

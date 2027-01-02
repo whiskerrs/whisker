@@ -1,6 +1,6 @@
 [package]
 name = "whisker-firebase-core"
-version = "0.1.6"
+version = "0.1.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,17 +11,20 @@ keywords.workspace = true
 categories.workspace = true
 description = "Firebase application initialization for Whisker"
 readme = "../../../README.md"
-include = ["Cargo.toml", "src/**", "Package.swift", "build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
+include = ["Cargo.toml", "src/**", "android/build.gradle.kts", "android/**/*.kt", "ios/**/*.swift"]
 
 [lib]
 crate-type = ["rlib"]
 
 [package.metadata.whisker.module.platforms]
-android = { manifest = "build.gradle.kts" }
-ios = { manifest = "Package.swift" }
+android = { manifest = "android/build.gradle.kts", package = "rs.whisker.modules.firebasecore" }
+ios = { manifest = "ios/Package.swift" }
 
 [dependencies]
-whisker = { path = "../../../crates/whisker", version = "0.19.3" }
+whisker = { path = "../../../crates/whisker", version = "0.19.6" }
 serde = { workspace = true }
-whisker-plugin = { path = "../../../crates/whisker-plugin", version = "0.19.3" }
+whisker-plugin = { path = "../../../crates/whisker-plugin", version = "0.19.6" }
 anyhow = { workspace = true }
+
+[dev-dependencies]
+whisker = { path = "../../../crates/whisker", features = ["test-util"] }

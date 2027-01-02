@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use whisker_firebase_core::__private::{IOS_CONFIG, ios_app_target, read_app_file};
-use whisker_plugin::{PluginConfig, project::*};
+use std::path::Path;
+use whisker_firebase_core::__private::{IOS_CONFIG, read_app_file};
+use whisker_plugin::{Plugin, project::*};
 
 /// Phone sign-in setup for the main iOS app. Android needs no project changes.
 ///
@@ -23,13 +24,10 @@ impl Default for WhiskerFirebaseAuthConfig {
     }
 }
 
-impl PluginConfig for WhiskerFirebaseAuthConfig {
-    const NAME: &'static str = "whisker-firebase-auth";
-}
-
 pub struct WhiskerFirebaseAuth;
 
-impl ProjectPlugin for WhiskerFirebaseAuth {
+impl Plugin for WhiskerFirebaseAuth {
+    const NAME: &'static str = "whisker-firebase-auth";
     type Config = WhiskerFirebaseAuthConfig;
 
     /// `whisker-firebase` adds the configuration file this plugin reads.
@@ -37,25 +35,23 @@ impl ProjectPlugin for WhiskerFirebaseAuth {
         &["whisker-firebase"]
     }
 
-    fn contribute(&self, context: &ProjectContext, config: &Self::Config) -> Result<ProjectUpdate> {
-        let ProjectIr::Ios(ios) = &context.project else {
-            return Ok(ProjectUpdate::Keep);
+    fn apply(&self, project: &mut Project, app_dir: &Path, config: &Self::Config) -> Result<()> {
+        let Project::Ios(ios) = project else {
+            return Ok(());
         };
         if !config.phone_url_scheme {
-            return Ok(ProjectUpdate::Keep);
+            return Ok(());
         }
-        let Some(ProjectFile::AppFile { source }) =
-            ios.apple.files.get(&ProjectPath::new(IOS_CONFIG)?)
+        let Some(ProjectFile::AppFile { source }) = ios.files.get(&ProjectPath::new(IOS_CONFIG)?)
         else {
             anyhow::bail!(
                 "whisker-firebase-auth: whisker-firebase did not add GoogleService-Info.plist"
             );
         };
-        let plist = read_app_file(context, source)
+        let plist = read_app_file(app_dir, source)
             .with_context(|| format!("whisker-firebase-auth: read {}", source.as_str()))?;
         let scheme = PropertyListValue::String(encoded_app_id(&plist)?);
-        let mut ios = ios.clone();
-        let target = ios_app_target(&mut ios)?;
+        let target = &mut ios.app;
         let PropertyListValue::Array(url_types) = target
             .info_plist
             .entry("CFBundleURLTypes".into())
@@ -76,10 +72,7 @@ impl ProjectPlugin for WhiskerFirebaseAuth {
                 .into(),
             ));
         }
-        Ok(ProjectUpdate::Replace {
-            project: Box::new(ProjectIr::Ios(ios)),
-            reason: "Register the URL scheme for Firebase phone sign-in".into(),
-        })
+        Ok(())
     }
 }
 

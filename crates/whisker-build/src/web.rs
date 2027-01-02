@@ -102,6 +102,7 @@ pub fn compile(config: &WebBuild) -> Result<PathBuf> {
     );
     std::fs::create_dir_all(&config.target_dir)
         .with_context(|| format!("create {}", config.target_dir.display()))?;
+    crate::typescript::check(&config.project_dir, &plan)?;
     std::fs::create_dir_all(&config.dist_dir)
         .with_context(|| format!("create {}", config.dist_dir.display()))?;
 
@@ -188,6 +189,14 @@ pub fn bindgen(config: &WebBuild, raw_wasm: &Path) -> Result<WebArtifacts> {
 fn bindgen_inner(config: &WebBuild, raw_wasm: &Path) -> Result<WebArtifacts> {
     let plan = whisker_cng::web::load_build_plan(&config.project_dir)?;
     let mut files = whisker_cng::web::distribution_files(&config.project_dir, &plan)?;
+    for (path, entry) in crate::typescript::javascript(&plan)? {
+        anyhow::ensure!(
+            !files.contains_key(&path),
+            "TypeScript and another file both publish {}",
+            path.as_str()
+        );
+        files.insert(path, entry);
+    }
     let document = files
         .remove(&plan.document)
         .context("Web document missing from distribution")?;
@@ -291,11 +300,11 @@ mod tests {
             std::env::temp_dir().join(format!("whisker-web-distribution-{}", std::process::id()));
         std::fs::create_dir_all(root.join(".whisker")).unwrap();
         let plan = r#"{
-            "version":1,
+            "version":2,
             "wasm":{"manifest":"Cargo.toml","package":"fixture","target":"fixture","kind":"cdylib","features":[],"default_features":true},
             "document":"index.html", "base_path":"/app/",
             "generated_artifacts":{"js":"whisker_app.js","wasm":"whisker_app_bg.wasm"},
-            "distribution":{"index.html":"index.html","data/nested.txt":"input.txt","sw.js":"sw.js"}
+            "typescript":{},"distribution":{"index.html":"index.html","data/nested.txt":"input.txt","sw.js":"sw.js"}
         }"#;
         std::fs::write(root.join(".whisker/web-build.json"), plan).unwrap();
         std::fs::write(

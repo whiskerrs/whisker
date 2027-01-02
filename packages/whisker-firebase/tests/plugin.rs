@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
-use whisker_cng::{
-    CargoSelection, Config, Engine, ProjectDependencyGraph, ProjectEngine, android, ios,
-};
+use whisker_cng::{CargoSelection, Config, ProjectDependencyGraph, ProjectEngine, android, ios};
 use whisker_firebase::WhiskerFirebase;
-use whisker_plugin::project::*;
+use whisker_plugin::{Plugin, project::*};
 
 struct App(PathBuf);
 impl App {
@@ -31,7 +29,23 @@ impl App {
         });
         config
     }
-    fn compose(&self, platform: &str, config: &Config) -> anyhow::Result<ProjectIr> {
+    fn standard(&self, platform: &str) -> anyhow::Result<Project> {
+        if platform == "android" {
+            android::inputs_from(
+                &self.config(),
+                "fixture".into(),
+                "../..".into(),
+                "fixture".into(),
+                "0.1.21".into(),
+                "0.1.0".into(),
+                "https://example.invalid/maven".into(),
+            )?
+            .project()
+        } else {
+            ios::inputs_from(&self.config(), self.0.clone(), "fixture".into())?.project()
+        }
+    }
+    fn compose(&self, platform: &str, config: &Config) -> anyhow::Result<Project> {
         self.compose_with(platform, config, &[])
     }
     fn compose_with(
@@ -39,34 +53,8 @@ impl App {
         platform: &str,
         config: &Config,
         services: &[&str],
-    ) -> anyhow::Result<ProjectIr> {
-        let (engine, empty) = if platform == "android" {
-            (
-                ProjectEngine::with_android_application(android::inputs_from_with_engine(
-                    &Engine::new(),
-                    &self.config(),
-                    "fixture".into(),
-                    "../..".into(),
-                    "fixture".into(),
-                    "0.1.21".into(),
-                    "0.1.0".into(),
-                    "https://example.invalid/maven".into(),
-                )?),
-                ProjectIr::Android(Box::default()),
-            )
-        } else {
-            (
-                ProjectEngine::with_ios_application(ios::inputs_from_with_engine(
-                    &Engine::new(),
-                    &self.config(),
-                    self.0.join("whisker_modules"),
-                    self.0.clone(),
-                    "fixture".into(),
-                )?),
-                ProjectIr::Ios(Default::default()),
-            )
-        };
-        let mut engine = engine.with_app_crate_dir(&self.0);
+    ) -> anyhow::Result<Project> {
+        let mut engine = ProjectEngine::new(&self.0);
         if services.contains(&"crashlytics") {
             engine.register(whisker_firebase_crashlytics::WhiskerFirebaseCrashlytics);
         }
@@ -74,7 +62,7 @@ impl App {
             engine.register(whisker_firebase_auth::WhiskerFirebaseAuth);
         }
         engine.register(WhiskerFirebase);
-        Ok(engine.compose(config, &empty)?.project)
+        Ok(engine.compose(config, self.standard(platform)?)?.project)
     }
 }
 impl Drop for App {
@@ -86,25 +74,24 @@ impl Drop for App {
 #[test]
 fn configuration_reaches_native_renderers_and_preserves_the_application() {
     let app = App::new();
-    let ProjectIr::Android(android) = app.compose("android", &app.config()).unwrap() else {
-        panic!()
-    };
-    let main = &android.modules[&android.application];
-    let AndroidModuleKind::Application(application) = &main.kind else {
+    let Project::Android(android) = app.compose("android", &app.config()).unwrap() else {
         panic!()
     };
     assert_eq!(
-        application.android.sdk.min,
+        android.app.android.sdk.min,
         Some(AndroidApiLevel::Release(23))
     );
     assert!(
-        main.build
+        android
+            .app
+            .build
             .plugins
             .iter()
             .any(|p| p.id == "com.google.gms.google-services" && p.apply)
     );
     let inputs = android::AndroidProjectInputs {
         project: *android,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 1,
@@ -117,14 +104,15 @@ fn configuration_reaches_native_renderers_and_preserves_the_application() {
         std::fs::read(app.0.join("google-services.json")).unwrap()
     );
 
-    let ProjectIr::Ios(ios) = app.compose("ios", &app.config()).unwrap() else {
+    let Project::Ios(ios) = app.compose("ios", &app.config()).unwrap() else {
         panic!()
     };
-    let target = &ios.apple.targets[&ios.apple.application];
+    let target = &ios.app;
     assert!(!target.sources.is_empty());
     assert!(target.resources.iter().any(|r| matches!(r, AppleResource::Copy { resource } if resource.destination.as_str() == "GoogleService-Info.plist")));
     let files = ios::render_project(&ios::IosProjectInputs {
-        project: ios,
+        project: *ios,
+        packages: Default::default(),
         project_name: "FirebaseTest".into(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
@@ -231,7 +219,7 @@ fn service_features_control_the_actual_native_module_graph() {
 #[test]
 fn crashlytics_gradle_plugin_is_applied_after_google_services() {
     let app = App::new();
-    let ProjectIr::Android(android) = app
+    let Project::Android(android) = app
         .compose_with("android", &app.config(), &["crashlytics"])
         .unwrap()
     else {
@@ -239,6 +227,7 @@ fn crashlytics_gradle_plugin_is_applied_after_google_services() {
     };
     let files = android::render_project(&android::AndroidProjectInputs {
         project: *android,
+        packages: Default::default(),
         app_crate_dir: Some(app.0.clone()),
         cargo_selection: Default::default(),
         template_version: 1,
@@ -257,11 +246,8 @@ fn crashlytics_gradle_plugin_is_applied_after_google_services() {
 
 const PHONE_SCHEME: &str = "app-1-1234567890-ios-0123456789abcdef0123456789abcdef";
 
-fn url_schemes(ios: &IosProjectIr) -> Vec<PropertyListValue> {
-    match ios.apple.targets[&ios.apple.application]
-        .info_plist
-        .get("CFBundleURLTypes")
-    {
+fn url_schemes(ios: &AppleProject) -> Vec<PropertyListValue> {
+    match ios.app.info_plist.get("CFBundleURLTypes") {
         Some(PropertyListValue::Array(types)) => types
             .iter()
             .flat_map(|url_type| match url_type {
@@ -276,9 +262,9 @@ fn url_schemes(ios: &IosProjectIr) -> Vec<PropertyListValue> {
     }
 }
 
-fn compose_auth_ios(app: &App, config: &Config) -> anyhow::Result<IosProjectIr> {
+fn compose_auth_ios(app: &App, config: &Config) -> anyhow::Result<Box<AppleProject>> {
     match app.compose_with("ios", config, &["auth"])? {
-        ProjectIr::Ios(ios) => Ok(ios),
+        Project::Ios(ios) => Ok(ios),
         _ => unreachable!(),
     }
 }
@@ -293,7 +279,7 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
     )
     .unwrap();
     let mut config = app.config();
-    config.project_plugin::<WhiskerFirebase>(|firebase| {
+    config.plugin::<WhiskerFirebase>(|firebase| {
         firebase.ios_config = "config/Custom-Info.plist".into();
     });
     let mut ios = compose_auth_ios(&app, &config).unwrap();
@@ -301,14 +287,7 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
     assert_eq!(url_schemes(&ios), vec![scheme.clone()]);
 
     // Keep schemes from other plugins and do not add ours twice.
-    let application = ios.apple.application.clone();
-    let Some(PropertyListValue::Array(types)) = ios
-        .apple
-        .targets
-        .get_mut(&application)
-        .unwrap()
-        .info_plist
-        .get_mut("CFBundleURLTypes")
+    let Some(PropertyListValue::Array(types)) = ios.app.info_plist.get_mut("CFBundleURLTypes")
     else {
         panic!()
     };
@@ -322,19 +301,11 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
             .into(),
         ),
     );
-    let context = ProjectContext {
-        project: ProjectIr::Ios(ios),
-        app_crate_dir: Some(app.0.clone()),
-    };
-    let ProjectUpdate::Replace { project, .. } = whisker_firebase_auth::WhiskerFirebaseAuth
-        .contribute(&context, &Default::default())
-        .unwrap()
-    else {
-        panic!("expected a replacement")
-    };
-    let ProjectIr::Ios(ios) = *project else {
-        panic!()
-    };
+    let mut project = Project::Ios(ios);
+    whisker_firebase_auth::WhiskerFirebaseAuth
+        .apply(&mut project, &app.0, &Default::default())
+        .unwrap();
+    let Project::Ios(ios) = project else { panic!() };
     assert_eq!(
         url_schemes(&ios),
         vec![PropertyListValue::String("other".into()), scheme]
@@ -345,17 +316,17 @@ fn auth_registers_the_phone_url_scheme_once_from_the_shared_ios_config() {
 fn auth_scheme_can_be_turned_off_and_needs_the_firebase_plist() {
     let app = App::new();
     let mut config = app.config();
-    config.project_plugin::<whisker_firebase_auth::WhiskerFirebaseAuth>(|auth| {
+    config.plugin::<whisker_firebase_auth::WhiskerFirebaseAuth>(|auth| {
         auth.phone_url_scheme = false;
     });
     assert!(url_schemes(&compose_auth_ios(&app, &config).unwrap()).is_empty());
 
-    let context = ProjectContext {
-        project: ProjectIr::Ios(Default::default()),
-        app_crate_dir: Some(app.0.clone()),
-    };
     let error = whisker_firebase_auth::WhiskerFirebaseAuth
-        .contribute(&context, &Default::default())
+        .apply(
+            &mut app.standard("ios").unwrap(),
+            &app.0,
+            &Default::default(),
+        )
         .unwrap_err();
     assert!(
         format!("{error:#}").contains("whisker-firebase-auth"),
@@ -375,7 +346,7 @@ fn configuration_in_a_symlinked_directory_is_rejected() {
     .unwrap();
     std::os::unix::fs::symlink(app.0.join("config"), app.0.join("linked")).unwrap();
     let mut config = app.config();
-    config.project_plugin::<WhiskerFirebase>(|firebase| {
+    config.plugin::<WhiskerFirebase>(|firebase| {
         firebase.ios_config = "linked/GoogleService-Info.plist".into();
     });
     let error = compose_auth_ios(&app, &config).unwrap_err();

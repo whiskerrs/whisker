@@ -36,6 +36,7 @@ platforms/android/local.properties
 platforms/android/.idea/
 platforms/android/**/build/
 platforms/android/**/.cxx/
+platforms/android/**/.kotlin/
 platforms/ios/.build/
 platforms/ios/.swiftpm/
 
@@ -55,8 +56,7 @@ packages/**/.build/
 packages/**/Package.resolved
 
 # Gradle build artifacts under per-package module trees
-# (`packages/<name>/build/`, `packages/<name>/.gradle/`). KSP outputs +
-# transform caches live there during dev; same story as native/.
+# (`packages/<name>/build/`, `packages/<name>/.gradle/`).
 packages/**/build/
 packages/**/.gradle/
 packages/**/.kotlin/

@@ -4,8 +4,6 @@
 //!
 //! Quick map:
 //!
-//! - [`runtime`] — internal data structures: [`ReactiveRuntime`],
-//!   [`runtime::Scope`], `ReactiveNode`, and `NodeData`.
 //! - [`owner`] — public owner API: the [`Owner`] handle and its
 //!   methods ([`Owner::new`], [`Owner::with`], [`Owner::dispose`],
 //!   [`Owner::pause`], [`Owner::resume`], [`Owner::is_paused`])
@@ -37,7 +35,7 @@ pub mod error;
 pub mod owner;
 pub mod prop;
 pub mod resource;
-pub mod runtime;
+pub(crate) mod runtime;
 pub mod scheduler;
 pub mod signal;
 pub mod stored;
@@ -65,7 +63,7 @@ pub use error::{ErrorInfo, ErrorLocation, ErrorPhase, panic_will_be_caught};
 pub use owner::on_cleanup;
 pub use prop::Signal;
 pub use resource::{Resource, ResourceState, resource, resource_sync};
-pub use runtime::{NodeId, Owner};
+pub use runtime::Owner;
 pub use scheduler::{flush, has_pending_work};
 pub use signal::{ReadSignal, RwSignal, WriteSignal, signal};
 pub use stored::StoredValue;
@@ -201,5 +199,12 @@ pub(crate) fn with_observer<R>(node: runtime::NodeId, f: impl FnOnce() -> R) -> 
 /// between unit tests to keep the arena clean.
 #[doc(hidden)]
 pub fn __reset_for_tests() {
-    RUNTIME.with(|r| *r.borrow_mut() = ReactiveRuntime::new());
+    with_runtime(|rt| {
+        let new = ReactiveRuntime {
+            window: rt.window.clone(),
+            outside: rt.outside.clone(),
+            ..ReactiveRuntime::new()
+        };
+        std::mem::replace(rt, new)
+    });
 }

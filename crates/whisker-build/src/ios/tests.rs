@@ -1,11 +1,12 @@
 use super::*;
 
 #[test]
-fn generated_entrypoint_registers_the_built_in_element_module() {
+fn generated_entrypoint_registers_the_built_in_elements() {
     let source = render_register_all_swift(&[]);
-    assert!(source.contains("WhiskerModuleKernel.install(builtInModule)"));
+    assert!(source.contains("WhiskerBuiltInElements.install()"));
     assert!(source.contains("@_exported import WhiskerRuntime"));
     assert!(!source.contains("BuiltInElementBindings"));
+    assert!(source.contains("AppEventReceivers.start([], beside: WhiskerModuleBehaviors.self)"));
 }
 
 #[test]
@@ -101,6 +102,13 @@ fn apple_slices_never_let_rustc_strip() {
 }
 
 #[test]
+fn only_hot_reload_slices_compile_incrementally() {
+    let incremental = ("CARGO_PROFILE_RELEASE_INCREMENTAL", "true");
+    assert!(release_profile_env(true).contains(&incremental));
+    assert!(!release_profile_env(false).contains(&incremental));
+}
+
+#[test]
 fn only_production_slices_drop_local_symbols() {
     assert!(strip_link_args(false).contains(&"-Clink-arg=-Wl,-x"));
     assert!(!strip_link_args(true).contains(&"-Clink-arg=-Wl,-x"));
@@ -133,7 +141,6 @@ fn missing_xcodeproj_errors() {
         xcodeproj_name: "X",
         derived_data: &dd,
         whisker_runtime_path: None,
-        whisker_ios_macros_path: None,
     };
     let err = run_xcodebuild_app(&args).unwrap_err();
     assert!(
@@ -158,7 +165,6 @@ fn unknown_sdk_errors() {
         xcodeproj_name: "X",
         derived_data: &dd,
         whisker_runtime_path: None,
-        whisker_ios_macros_path: None,
     };
     let err = run_xcodebuild_app(&args).unwrap_err();
     assert!(err.to_string().contains("unknown SDK"), "got: {err:#}");
@@ -201,9 +207,9 @@ fn swift_call_sites_are_all_exported() {
         }
     }
 
-    // Monorepo layout only — a published crate has no CNG templates.
+    // Monorepo layout only — a published crate has no Swift Host sources.
     let ios = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../whisker-cng/src/templates/ios/Sources");
+        .join("../../platforms/ios/Sources/WhiskerRuntime");
     if !ios.is_dir() {
         return;
     }

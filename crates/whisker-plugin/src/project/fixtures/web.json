@@ -88,6 +88,12 @@
         }
       }
     },
+    "typescript": {
+      "modules/door": {
+        "package": "door",
+        "path": "web"
+      }
+    },
     "document": "index.html",
     "generated_artifacts": {
       "wasm": "pkg/app_bg.wasm",

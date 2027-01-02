@@ -3,24 +3,20 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use crate::anim_hook::AnimationState;
 use crate::dispatch::RuntimeDispatcher;
 use crate::reactive::runtime::ReactiveRuntime;
-use crate::runtime_local::RuntimeLocalState;
-use crate::runtime_wake::RuntimeWakeHandle;
-use crate::tasks::TaskState;
+use crate::runtime_wake::{Drivers, RuntimeWakeHandle};
+use crate::task::TaskState;
 use crate::view::renderer::ViewRuntimeState;
-use crate::{anim_hook, dispatch, reactive, runtime_wake, tasks, view};
+use crate::{dispatch, reactive, runtime_wake, task, view, window};
 
 struct ContextState {
     reactive: ReactiveRuntime,
     view: ViewRuntimeState,
     tasks: TaskState,
-    animation: AnimationState,
     pending_mounts: reactive::component::PendingMounts,
     wake: Option<RuntimeWakeHandle>,
     dispatcher: Option<RuntimeDispatcher>,
-    runtime_local: RuntimeLocalState,
 }
 
 impl ContextState {
@@ -30,11 +26,9 @@ impl ContextState {
             reactive: ReactiveRuntime::new(),
             view: ViewRuntimeState::new(),
             tasks: TaskState::new(),
-            animation: AnimationState::new(),
             pending_mounts: Vec::new(),
             wake: Some(wake),
             dispatcher: Some(dispatcher),
-            runtime_local: RuntimeLocalState::new(),
         }
     }
 
@@ -42,15 +36,13 @@ impl ContextState {
         reactive::swap_runtime(&mut self.reactive);
         view::renderer::swap_runtime_state(&mut self.view);
         reactive::component::swap_pending_mounts(&mut self.pending_mounts);
-        tasks::swap_state(&mut self.tasks);
-        anim_hook::swap_state(&mut self.animation);
+        task::swap_state(&mut self.tasks);
         runtime_wake::swap_active_wake(&mut self.wake);
         dispatch::swap_active(&mut self.dispatcher);
-        crate::runtime_local::swap_state(&mut self.runtime_local);
     }
 }
 
-/// Isolated single-threaded state for one mounted Whisker runtime.
+/// Isolated single-threaded state for one Whisker runtime, which its windows share.
 ///
 /// A context owns reactive nodes, view bookkeeping, local async tasks,
 /// animation state, and typed subsystem-local state while the Host is not
@@ -59,12 +51,14 @@ impl ContextState {
 /// application code panics.
 pub struct RuntimeContext {
     inner: Rc<ContextInner>,
+    drivers: Option<Drivers>,
 }
 
 struct ContextInner {
     state: RefCell<ContextState>,
     entered: Cell<bool>,
     closed: Cell<bool>,
+    waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
 thread_local! {
@@ -97,6 +91,18 @@ pub fn current_runtime_context() -> Option<WeakRuntimeContext> {
     ACTIVE_CONTEXT.with_borrow(|active| active.clone().map(WeakRuntimeContext))
 }
 
+/// Whether a context is entered on this thread.
+pub(crate) fn is_active() -> bool {
+    ACTIVE_CONTEXT.with_borrow(Option::is_some)
+}
+
+/// Runs `work` once the context entered on this thread has been left.
+pub(crate) fn after_leaving(work: impl FnOnce() + 'static) {
+    let active = ACTIVE_CONTEXT.with_borrow(|active| active.as_ref().and_then(Weak::upgrade));
+    let active = active.expect("a context is entered");
+    active.waiting.borrow_mut().push(Box::new(work));
+}
+
 impl ContextInner {
     fn enter<R>(this: &Rc<Self>, f: impl FnOnce() -> R) -> R {
         assert!(
@@ -113,25 +119,45 @@ impl ContextInner {
         struct Restore<'a>(&'a ContextInner, Option<Weak<ContextInner>>);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
+                window::finish_changes();
                 ACTIVE_CONTEXT.with_borrow_mut(|active| *active = self.1.take());
                 self.0.state.borrow_mut().swap_active();
                 self.0.entered.set(false);
             }
         }
 
-        let _restore = Restore(this, previous);
-        f()
+        let restore = Restore(this, previous);
+        let result = f();
+        drop(restore);
+        for work in this.waiting.take() {
+            work();
+        }
+        result
     }
 }
 
 impl RuntimeContext {
     /// Creates an isolated context connected to one any-thread Host wake-up.
     pub fn new(wake: RuntimeWakeHandle) -> Self {
+        Self::create(wake, None)
+    }
+
+    /// Creates a context for windows that come and go. The Host of a window on screen drives it.
+    /// While there is none, `event_loop` has to call [`Self::drive_without_window`].
+    #[doc(hidden)]
+    pub fn shared(event_loop: RuntimeWakeHandle) -> Self {
+        let drivers = Drivers::new(event_loop);
+        Self::create(RuntimeWakeHandle::new(drivers.clone()), Some(drivers))
+    }
+
+    fn create(wake: RuntimeWakeHandle, drivers: Option<Drivers>) -> Self {
         Self {
+            drivers,
             inner: Rc::new(ContextInner {
                 state: RefCell::new(ContextState::new(wake)),
                 entered: Cell::new(false),
                 closed: Cell::new(false),
+                waiting: RefCell::default(),
             }),
         }
     }
@@ -141,9 +167,51 @@ impl RuntimeContext {
         ContextInner::enter(&self.inner, f)
     }
 
+    /// As [`Self::enter`], or directly when the context is already entered.
+    pub(crate) fn enter_or_stay<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.is_entered() {
+            f()
+        } else {
+            self.enter(f)
+        }
+    }
+
+    pub(crate) fn drivers(&self) -> Option<&Drivers> {
+        self.drivers.as_ref()
+    }
+
+    /// Runs posted closures, tasks, and effects. Animations wait for the frame of a window.
+    #[doc(hidden)]
+    pub fn drive_without_window(&self) {
+        self.enter(|| {
+            window::run_outside(|| {
+                crate::runtime_instance::run_tasks(dispatch::start_dispatches());
+                reactive::flush_mounts();
+            });
+        });
+    }
+
+    /// How many windows are open.
+    #[doc(hidden)]
+    pub fn windows(&self) -> usize {
+        self.enter_or_stay(|| reactive::with_runtime(|rt| rt.windows.len()))
+    }
+
     /// Returns whether this context is already executing on the current UI lane.
     pub fn is_entered(&self) -> bool {
         self.inner.entered.get()
+    }
+
+    #[doc(hidden)]
+    pub fn is_shut_down(&self) -> bool {
+        self.inner.closed.get()
+    }
+
+    /// Runs `work` once the context that is entered now has been left.
+    #[doc(hidden)]
+    pub fn after_leaving(&self, work: impl FnOnce() + 'static) {
+        debug_assert!(self.is_entered());
+        self.inner.waiting.borrow_mut().push(Box::new(work));
     }
 
     /// Drops all instance-owned work and closes externally retained dispatchers.
@@ -163,32 +231,11 @@ impl RuntimeContext {
             if let Some(dispatcher) = crate::runtime_dispatcher() {
                 dispatcher.close();
             }
-            let owners = crate::reactive::with_runtime(|rt| {
-                rt.owners
-                    .iter()
-                    .filter_map(|(owner, scope)| {
-                        (scope.parent.is_none() && Some(owner) != rt.service_owner).then_some(owner)
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for owner in owners {
-                owner.dispose();
-            }
-            tasks::clear();
-            crate::runtime_local::dispose_caches();
-            if let Some(owner) = crate::reactive::with_runtime(|rt| rt.service_owner) {
-                owner.dispose();
-            }
-            crate::runtime_local::clear();
-            let mut animation = AnimationState::new();
-            anim_hook::swap_state(&mut animation);
-            drop(animation);
+            window::shut_down();
         });
         self.inner.closed.set(true);
         let mut state = self.inner.state.borrow_mut();
         state.view = ViewRuntimeState::new();
-        state.animation = AnimationState::new();
-        state.runtime_local = RuntimeLocalState::new();
         state.reactive = ReactiveRuntime::new();
         state.pending_mounts = Vec::new();
     }
@@ -207,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::reactive::{RwSignal, effect};
-    use crate::tasks::{run_until_stalled, spawn_local};
+    use crate::task::{run_until_stalled, spawn_local};
 
     fn context() -> RuntimeContext {
         RuntimeContext::new(RuntimeWakeHandle::new(|| {}))
@@ -304,6 +351,33 @@ mod tests {
             }),
             7
         );
+    }
+
+    #[test]
+    fn writing_a_signal_off_its_thread_panics() {
+        let signal = context().enter(|| RwSignal::new(0));
+        let write = |f: fn(RwSignal<i32>)| std::thread::spawn(move || f(signal)).join();
+
+        assert!(write(|signal| signal.set(1)).is_err());
+        assert!(write(|signal| signal.update(|value| *value = 1)).is_err());
+        assert!(write(|signal| signal.update_untracked(|value| *value = 1)).is_err());
+        assert!(write(|signal| assert!(!signal.try_set(1))).is_ok());
+    }
+
+    #[test]
+    fn writing_a_disposed_signal_in_its_context_does_nothing() {
+        let context = context();
+        let signal = context.enter(|| {
+            let owner = crate::reactive::Owner::new(None);
+            let signal = owner.with(|| RwSignal::new(0));
+            owner.dispose();
+            signal
+        });
+
+        context.enter(|| {
+            signal.set(1);
+            assert!(signal.is_disposed());
+        });
     }
 
     #[test]

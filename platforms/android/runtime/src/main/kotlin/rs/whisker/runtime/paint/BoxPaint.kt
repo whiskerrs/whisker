@@ -11,9 +11,17 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import kotlin.math.min
+import rs.whisker.runtime.scene.HostNode
 
-/** Packed Android projection of one protocol `SetBoxPaint` payload. */
-internal data class HostBoxPaint(val values: FloatArray, val names: Array<String>)
+/** A length is a pair of logical pixels and a fraction. Sides start at the top, corners at the top left. */
+internal class HostBoxPaint(
+    val background: Int,
+    val borderWidths: FloatArray,
+    val borderColors: IntArray,
+    val borderStyles: IntArray,
+    /** The four horizontal ones, then the four vertical ones. */
+    val radii: FloatArray,
+)
 
 /** Resolved physical geometry shared by box paint and overflow clipping. */
 internal data class ResolvedBoxGeometry(
@@ -34,42 +42,61 @@ internal fun applyBoxPaint(
     imageRendering: HostImageRendering = HostImageRendering.Auto,
     logicalContentBox: RectF = RectF(0f, 0f, logicalWidth, logicalHeight),
 ): ResolvedBoxGeometry {
-    val values = paint.values
-    require(values.size >= BOX_PAINT_PACKED_SIZE)
-    val background = if (values[0] == 0f) {
-        parseNamedColor(paint.names[0])
-    } else {
-        rgba(values[1], values[2], values[3], values[4])
-    }
+    val background = paint.background
+    val widths = paint.borderWidths
     val borderWidths = floatArrayOf(
-        resolveLength(values[5], values[6], logicalHeight) * density,
-        resolveLength(values[7], values[8], logicalWidth) * density,
-        resolveLength(values[9], values[10], logicalHeight) * density,
-        resolveLength(values[11], values[12], logicalWidth) * density,
+        resolveLength(widths[0], widths[1], logicalHeight) * density,
+        resolveLength(widths[2], widths[3], logicalWidth) * density,
+        resolveLength(widths[4], widths[5], logicalHeight) * density,
+        resolveLength(widths[6], widths[7], logicalWidth) * density,
     )
-    val borderColors = IntArray(4) { index ->
-        val offset = 13 + index * 5
-        if (values[offset] == 0f) {
-            parseNamedColor(paint.names[index + 1])
-        } else {
-            rgba(values[offset + 1], values[offset + 2], values[offset + 3], values[offset + 4])
-        }
-    }
+    val borderColors = paint.borderColors
     val radii = FloatArray(8) { index ->
-        val corner = index / 2
         val horizontal = index % 2 == 0
-        val offset = (if (horizontal) RADII_HORIZONTAL_OFFSET else RADII_VERTICAL_OFFSET) + corner * 2
+        val offset = index / 2 * 2 + if (horizontal) 0 else 8
         val axis = if (horizontal) logicalWidth else logicalHeight
-        resolveLength(values[offset], values[offset + 1], axis) * density
+        resolveLength(paint.radii[offset], paint.radii[offset + 1], axis) * density
     }
     val physicalWidth = logicalWidth * density
     val physicalHeight = logicalHeight * density
     val normalizedRadii = normalizeRadii(radii, physicalWidth, physicalHeight)
-    val borderStyles = IntArray(4) { index -> values[BORDER_STYLES_OFFSET + index].toInt() }
+    val borderStyles = paint.borderStyles
+    val contentBox = RectF(
+        logicalContentBox.left * density,
+        logicalContentBox.top * density,
+        logicalContentBox.right * density,
+        logicalContentBox.bottom * density,
+    )
+    val geometry = ResolvedBoxGeometry(
+        width = physicalWidth,
+        height = physicalHeight,
+        borderWidths = borderWidths,
+        cornerRadii = normalizedRadii,
+    )
     val uniformSolidBorder = backgroundLayers == null &&
         borderStyles.all { it == BORDER_STYLE_SOLID } &&
         borderWidths.all { it == borderWidths[0] } &&
         borderColors.all { it == borderColors[0] }
+    val borderVisible =
+        borderWidths.indices.any { borderWidths[it] > 0f && Color.alpha(borderColors[it]) != 0 }
+    val hostNode = node as? HostNode
+    hostNode?.paintsBox = backgroundLayers != null || Color.alpha(background) != 0 || borderVisible
+    hostNode?.boxPaintLayers = boxPaintLayerCount(
+        fillVisible = Color.alpha(background) != 0,
+        borderVisible = borderVisible,
+        borderIsOneStroke = uniformSolidBorder,
+        backgroundLayerCount = backgroundLayers?.layers?.size ?: 0,
+    )
+    val key = AppliedBoxPaint(
+        background, borderWidths, borderColors, borderStyles, normalizedRadii,
+        physicalWidth, physicalHeight, backgroundLayers, imageRendering, contentBox,
+    )
+    if (hostNode != null && key.sameAs(hostNode.appliedBoxPaint)) return geometry
+    hostNode?.appliedBoxPaint = key
+    if (key.paintsNothing()) {
+        node.background = null
+        return geometry
+    }
     node.background = if (uniformSolidBorder) {
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -90,20 +117,54 @@ internal fun applyBoxPaint(
             physicalHeight,
             backgroundLayers,
             imageRendering,
-            RectF(
-                logicalContentBox.left * density,
-                logicalContentBox.top * density,
-                logicalContentBox.right * density,
-                logicalContentBox.bottom * density,
-            ),
+            contentBox,
         )
     }
-    return ResolvedBoxGeometry(
-        width = physicalWidth,
-        height = physicalHeight,
-        borderWidths = borderWidths,
-        cornerRadii = normalizedRadii,
-    )
+    return geometry
+}
+
+/** The inputs of one [applyBoxPaint] call, kept to skip rebuilding an identical background. */
+internal class AppliedBoxPaint(
+    private val background: Int,
+    private val borderWidths: FloatArray,
+    private val borderColors: IntArray,
+    private val borderStyles: IntArray,
+    private val cornerRadii: FloatArray,
+    private val width: Float,
+    private val height: Float,
+    private val backgroundLayers: HostBackgroundLayers?,
+    private val imageRendering: HostImageRendering,
+    private val contentBox: RectF,
+) {
+    fun sameAs(other: AppliedBoxPaint?): Boolean =
+        other != null &&
+            background == other.background &&
+            width == other.width &&
+            height == other.height &&
+            backgroundLayers === other.backgroundLayers &&
+            imageRendering == other.imageRendering &&
+            contentBox == other.contentBox &&
+            borderWidths.contentEquals(other.borderWidths) &&
+            borderColors.contentEquals(other.borderColors) &&
+            borderStyles.contentEquals(other.borderStyles) &&
+            cornerRadii.contentEquals(other.cornerRadii)
+
+    /** True when the box has no fill, no border and no background layer, so it draws nothing. */
+    fun paintsNothing(): Boolean =
+        backgroundLayers == null && Color.alpha(background) == 0 && borderWidths.all { it <= 0f }
+}
+
+/** Visible draws a box paint stacks; a border drawn side by side, not as one stroke, counts as two. */
+internal fun boxPaintLayerCount(
+    fillVisible: Boolean,
+    borderVisible: Boolean,
+    borderIsOneStroke: Boolean,
+    backgroundLayerCount: Int,
+): Int {
+    var count = backgroundLayerCount
+    if (fillVisible) count += 1
+    if (borderVisible) count += if (borderIsOneStroke) 1 else 2
+    return count
 }
 
 private fun resolveLength(length: Float, fraction: Float, axis: Float): Float =
@@ -537,7 +598,3 @@ private const val BORDER_STYLE_RIDGE = 7
 private const val BORDER_STYLE_INSET = 8
 private const val BORDER_STYLE_OUTSET = 9
 private const val RELIEF_SHADE_FACTOR = 0.4f
-private const val RADII_HORIZONTAL_OFFSET = 33
-private const val RADII_VERTICAL_OFFSET = 41
-private const val BORDER_STYLES_OFFSET = 49
-private const val BOX_PAINT_PACKED_SIZE = 53

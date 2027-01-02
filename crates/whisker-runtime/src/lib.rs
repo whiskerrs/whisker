@@ -15,8 +15,12 @@
 //!   thread from background work.
 
 pub mod anim_hook;
+#[doc(hidden)]
+pub mod app_host;
 mod background_resources;
 mod dispatch;
+#[cfg(target_os = "linux")]
+mod dmabuf;
 pub mod element;
 mod element_registry;
 pub mod event;
@@ -24,8 +28,11 @@ mod frame_timing;
 #[doc(hidden)]
 pub mod lifetime;
 pub mod module;
-pub mod module_measurement;
+#[doc(hidden)]
+pub mod module_object;
+mod native_surface;
 pub mod reactive;
+mod running_method;
 mod runtime_context;
 mod runtime_instance;
 #[doc(hidden)]
@@ -33,15 +40,17 @@ pub mod runtime_local;
 pub mod runtime_wake;
 mod standard_ui;
 mod surface_runtime;
-pub mod tasks;
+pub mod task;
 #[doc(hidden)]
 pub mod text_query;
+pub mod time;
 mod transform_interpolation;
 pub mod value;
 pub mod view;
 mod viewport;
+mod window;
 
-/// Link-time registration hooks used by `#[whisker::module_element]`.
+/// Link-time registration hooks for Views that have a C++ implementation.
 ///
 /// This is macro plumbing rather than application API.
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,12 +63,19 @@ pub mod __linked_elements {
 #[doc(hidden)]
 pub use dispatch::drain_runtime_dispatches;
 pub use dispatch::{RuntimeDispatcher, runtime_dispatcher};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use dmabuf::DmabufPresenter;
+#[cfg(target_os = "linux")]
+pub use dmabuf::{DmabufFrame, DmabufPlane, DmabufSink};
 pub use element::ElementTag;
 pub use element_registry::{
-    ElementAuthoringBinding, ElementModuleDefinition, ElementProviderMetadata, ElementRegistry,
-    ElementRegistryBuilder, ElementRegistryError,
+    ElementAuthoringBinding, ElementProviderMetadata, ElementRegistry, ElementRegistryBuilder,
+    ElementRegistryError,
 };
 pub use frame_timing::FrameTiming;
+pub use module_object::ModuleError;
+pub use native_surface::{NativeSurface, SurfaceHandle};
 pub use runtime_context::RuntimeContext;
 #[doc(hidden)]
 pub use runtime_context::{WeakRuntimeContext, current_runtime_context};
@@ -69,9 +85,10 @@ pub use runtime_instance::{
 };
 pub use runtime_wake::{RuntimeWake, RuntimeWakeHandle};
 pub use standard_ui::{
-    REFRESH_ENABLED_PROPERTY, REFRESHING_PROPERTY, SCROLL_BY_COMMAND, SCROLL_ENABLED_PROPERTY,
-    SCROLL_TO_COMMAND, SCROLL_VIEW_ELEMENT_NAME, TEXT_ELEMENT_NAME, VIEW_ELEMENT_NAME,
-    scroll_view_element_binding, text_element_binding, view_element_binding,
+    MODULE_CONTAINER_ELEMENT_NAME, MODULE_VIEW_ELEMENT_NAME, REFRESH_ENABLED_PROPERTY,
+    REFRESHING_PROPERTY, SCROLL_BY_COMMAND, SCROLL_ENABLED_PROPERTY, SCROLL_TO_COMMAND,
+    SCROLL_VIEW_ELEMENT_NAME, TEXT_ELEMENT_NAME, VIEW_ELEMENT_NAME, scroll_view_element_binding,
+    text_element_binding, view_element_binding,
 };
 pub use surface_runtime::{
     InputDispatch, ResourceEventApply, RuntimeBindingError, RuntimeFrame, RuntimeFrameError,
@@ -79,3 +96,5 @@ pub use surface_runtime::{
     SurfaceRuntime, standard_element_registrations,
 };
 pub use viewport::{Viewport, viewport};
+#[doc(hidden)]
+pub use window::window_host;

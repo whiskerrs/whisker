@@ -9,5 +9,4 @@ pub struct XcodebuildArgs<'a> {
     pub xcodeproj_name: &'a str,
     pub derived_data: &'a Path,
     pub whisker_runtime_path: Option<&'a Path>,
-    pub whisker_ios_macros_path: Option<&'a Path>,
 }

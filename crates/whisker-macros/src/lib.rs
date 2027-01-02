@@ -13,12 +13,12 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{ImplItem, ItemFn, ItemImpl, parse_macro_input};
+use syn::{ItemFn, parse_macro_input};
 
 mod component;
 mod compose;
+mod contract;
 mod css;
-mod module_element;
 mod render;
 mod routes;
 
@@ -30,66 +30,146 @@ pub fn routes(input: TokenStream) -> TokenStream {
     routes::expand(parsed).into()
 }
 
-/// Marks one platform implementation of [`WhiskerModule`].
-///
-/// The implementation remains an ordinary Rust trait implementation. The
-/// attribute only emits the private, conventionally-named adapter consumed by
-/// Whisker's generated composition root, keeping that build detail out of the
-/// module author's API.
-#[allow(non_snake_case)]
-#[proc_macro_attribute]
-pub fn WhiskerModule(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let implementation = parse_macro_input!(item as ItemImpl);
-    let Some((_, trait_path, _)) = &implementation.trait_ else {
-        return syn::Error::new_spanned(
-            &implementation.self_ty,
-            "#[WhiskerModule] must annotate a WhiskerModule trait implementation",
-        )
-        .into_compile_error()
-        .into();
-    };
-    if trait_path
-        .segments
-        .last()
-        .is_none_or(|segment| segment.ident != "WhiskerModule")
-    {
-        return syn::Error::new_spanned(
-            trait_path,
-            "#[WhiskerModule] must annotate a WhiskerModule trait implementation",
-        )
-        .into_compile_error()
-        .into();
-    }
-
-    let module_type = &implementation.self_ty;
-    let Some(definition_type) = implementation.items.iter().find_map(|item| match item {
-        ImplItem::Type(associated_type) if associated_type.ident == "Definition" => {
-            Some(&associated_type.ty)
-        }
-        _ => None,
-    }) else {
-        return syn::Error::new_spanned(
-            &implementation.self_ty,
-            "#[WhiskerModule] requires an explicit Definition associated type",
-        )
-        .into_compile_error()
-        .into();
-    };
-    quote! {
-        #implementation
-
-        #[doc(hidden)]
-        #[allow(dead_code)]
-        pub fn __whisker_module_definition(
-        ) -> #definition_type {
-            <#module_type as #trait_path>::definition()
-        }
-    }
-    .into()
+fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
+    result.unwrap_or_else(syn::Error::into_compile_error).into()
 }
 
-/// Annotates the user's app function (returning `whisker::Element`) and
-/// generates the native Host entry points.
+/// Pairs a struct with a Kotlin or Swift class of the same name.
+///
+/// [`methods`](macro@methods) declares what Rust can call on it. The value is
+/// `Copy` and ends with the Owner that created it.
+///
+/// A field is an `RwSignal`, which starts with the `Default` of its type and
+/// stays readable after the object has ended. The Host changes it through
+/// [`handlers`](macro@handlers).
+///
+/// The CLI reads the source to generate the Host code, so write the attribute
+/// with its full path, outside `#[cfg]` and other macros.
+///
+/// ```ignore
+/// #[whisker::module]
+/// pub struct Notes {}
+///
+/// #[whisker::methods(Notes)]
+/// pub trait NotesSpec {
+///     fn new(folder: &str) -> Result<Self, ModuleError>;
+///     fn read(&self, name: &str) -> Result<Option<String>, ModuleError>;
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn module(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::module(parse_macro_input!(item)))
+}
+
+/// Declares an object that can be placed on screen.
+///
+/// `render! { Video(…) }` creates it, and an `ElementRef::<Video>` reaches it. The trait marked
+/// with [`methods`](macro@methods) has its props and operations:
+///
+/// ```ignore
+/// #[whisker::view]
+/// pub struct Video {
+///     on_ended: EventCallback<f64>,
+///     pub position: RwSignal<f64>,
+/// }
+///
+/// #[whisker::methods(Video)]
+/// pub trait VideoSpec {
+///     #[prop]
+///     fn set_src(&self, src: &str);
+///     #[prop(default = false)]
+///     fn set_looping(&self, looping: bool);
+///     fn seek(&self, seconds: f64);
+/// }
+/// ```
+///
+/// - A `#[prop]` is a function of the builder: `Video(src: "a.mp4")`. It takes a value or a
+///   signal, and it is required unless it has a `default`.
+/// - Another method is an operation, `video.seek(1.0)`. It runs with the next frame, after the
+///   props that changed before it, and does nothing while the View is not on screen.
+/// - An `EventCallback` field is an event of the builder: `Video(on_ended: move |at| …)`.
+/// - Another field is an `RwSignal`. It has the default value of its type until a
+///   [`handler`](macro@handlers) sets it, and again when the reference moves to another element.
+///
+/// With `#[whisker::view(children)]` the View contains other elements, which Rust lays out and
+/// its size comes from: `Card { Text("Hello") }`. The Host class places `context.container`,
+/// which shows them, inside its own view.
+///
+/// On a platform without an implementation, the View is an empty box that shows its children.
+#[proc_macro_attribute]
+pub fn view(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let arguments = parse_macro_input!(attribute);
+    expanded(contract::view(arguments, parse_macro_input!(item)))
+}
+
+/// Declares the methods the Host class of a [`module`](macro@module) or a
+/// [`view`](macro@view) implements.
+///
+/// Each method also becomes a method of the struct, with the visibility of the
+/// trait. `new` returns `Result<Self, ModuleError>`, and so does every method
+/// that returns a value, because an object can end at any time.
+///
+/// A Rust implementation, such as a fake in a test, implements the trait. Its
+/// `new` receives a `ModuleContext` before the declared arguments.
+#[proc_macro_attribute]
+pub fn methods(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(contract::methods(
+        parse_macro_input!(attribute),
+        parse_macro_input!(item),
+    ))
+}
+
+/// Declares what the Host tells an object of a [`module`](macro@module).
+///
+/// The Host class calls each handler as a method of its base class, and a Rust
+/// implementation through `ModuleContext::handlers`, from any thread. It does
+/// not wait: the handler runs later on the UI thread, in the order of the
+/// calls. What a constructor sends is applied before `new` returns.
+///
+/// ```ignore
+/// #[whisker::module]
+/// pub struct Player { pub playing: RwSignal<bool> }
+///
+/// #[whisker::handlers]
+/// impl Player {
+///     fn on_playing(&self, playing: bool) { self.playing.set(playing); }
+/// }
+/// ```
+///
+/// A panic reaches the error boundary around the code that created the object.
+#[proc_macro_attribute]
+pub fn handlers(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::handlers(parse_macro_input!(item)))
+}
+
+/// Marks a struct as a value that is copied between Rust and the Host.
+///
+/// It becomes a `data class` in Kotlin and a `struct` in Swift. Nothing is
+/// derived for the Rust type.
+#[proc_macro_attribute]
+pub fn data(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::data(parse_macro_input!(item)))
+}
+
+/// Runs an `async fn` as a test inside a new Whisker runtime.
+///
+/// Requires the `test-util` feature of `whisker`.
+#[proc_macro_attribute]
+pub fn test(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    parse_macro_input!(attribute as contract::NoArguments);
+    expanded(contract::test(parse_macro_input!(item)))
+}
+
+/// Annotates the user's app function and generates the native Host entry points.
+///
+/// A function that returns `whisker::Element` fills one window, and the app ends with the last
+/// window. A function that returns nothing opens no window, and the app runs until
+/// `whisker::app::exit()`. It opens its windows with `whisker::window::open`. Only macOS, Linux, and
+/// Windows have the second form. The others need a function under `#[cfg]` that returns an
+/// `Element`.
 ///
 /// ```ignore
 /// use whisker::prelude::*;
@@ -127,8 +207,59 @@ pub fn WhiskerModule(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// fires.
 #[proc_macro_attribute]
 pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let func = parse_macro_input!(item as ItemFn);
+    let mut func = parse_macro_input!(item as ItemFn);
+    // A `#[cfg]` below this attribute has to remove what this generates, too.
+    let is_cfg = |attribute: &syn::Attribute| attribute.path().is_ident("cfg");
+    if func.attrs.iter().any(is_cfg) {
+        let (cfgs, others) = func.attrs.into_iter().partition(is_cfg);
+        func.attrs = others;
+        let cfgs: Vec<_> = cfgs;
+        return quote!(#(#cfgs)* #[::whisker::main] #func).into();
+    }
     let fn_name = &func.sig.ident;
+    let returns_nothing = match &func.sig.output {
+        syn::ReturnType::Default => true,
+        syn::ReturnType::Type(_, ty) => {
+            matches!(&**ty, syn::Type::Tuple(tuple) if tuple.elems.is_empty())
+        }
+    };
+    let entry = if returns_nothing {
+        quote! {
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+            ::core::compile_error!(
+                "`app()` has to return an `Element` on this platform, which always has a window"
+            );
+
+            #[doc(hidden)]
+            pub const __WHISKER_APP: ::whisker::__main_runtime::Application =
+                ::whisker::__main_runtime::Application::Startup(|| {
+                    ::whisker::__main_runtime::call_user_startup(#fn_name)
+                });
+        }
+    } else {
+        quote! {
+            // `call_user_app` is `#[inline(always)]` so the wrapper body
+            // lands in the USER crate's compilation unit. Whether it
+            // dispatches through `subsecond::call` or invokes `#fn_name()`
+            // directly is decided by `whisker`'s own `hot-reload` feature,
+            // so the user crate needs no matching feature.
+            fn __whisker_app_dispatch() -> ::whisker::runtime::view::Element {
+                ::whisker::__main_runtime::call_user_app(#fn_name)
+            }
+
+            #[doc(hidden)]
+            pub const __WHISKER_APP: ::whisker::__main_runtime::Application =
+                ::whisker::__main_runtime::Application::Window(__whisker_app_dispatch);
+
+            // Typed Rust entry used by the native Desktop composition root. The
+            // generated executable links the application rlib directly, so this
+            // path needs neither a C ABI nor an encoded bridge payload.
+            #[doc(hidden)]
+            pub fn __whisker_application() -> ::whisker::runtime::view::Element {
+                __whisker_app_dispatch()
+            }
+        }
+    };
 
     // Deterministic hash of the app fn's token stream, so the
     // hot-reload runtime can ask "did the `app()` source change in this
@@ -140,22 +271,7 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let expanded = quote! {
         #func
 
-        // `call_user_app` is `#[inline(always)]` so the wrapper body
-        // lands in the USER crate's compilation unit. Whether it
-        // dispatches through `subsecond::call` or invokes `#fn_name()`
-        // directly is decided by `whisker`'s own `hot-reload` feature,
-        // so the user crate needs no matching feature.
-        fn __whisker_app_dispatch() -> ::whisker::runtime::view::Element {
-            ::whisker::__main_runtime::call_user_app(#fn_name)
-        }
-
-        // Typed Rust entry used by the native Desktop composition root. The
-        // generated executable links the application rlib directly, so this
-        // path needs neither a C ABI nor an encoded bridge payload.
-        #[doc(hidden)]
-        pub fn __whisker_application() -> ::whisker::runtime::view::Element {
-            __whisker_app_dispatch()
-        }
+        #entry
 
         /// Source hash read through the same hot-patch dispatch as the app
         /// body. Native Hosts use a changed value as the root-remount signal.
@@ -224,9 +340,20 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 invoke_module,
                 observe_module,
                 module_data,
-                __whisker_app_dispatch,
+                __WHISKER_APP,
                 __whisker_app_hash_dispatch,
             ) }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_view_present_bytes(
+            handle: *mut ::std::ffi::c_void,
+            present: ::whisker::__driver_abi::PresentBytesCallback,
+            data: *mut ::std::ffi::c_void,
+        ) {
+            // SAFETY: The Host passes its live runtime handle on the UI thread.
+            unsafe { ::whisker::__driver_runtime::present_bytes(handle, present, data) }
         }
 
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
@@ -247,6 +374,13 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
                     scale,
                 )
             }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_view_drive_background(handle: *mut ::std::ffi::c_void) {
+            // SAFETY: The Host passes its live runtime handle on the UI thread.
+            unsafe { ::whisker::__driver_runtime::drive_background(handle) }
         }
 
         #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))]
@@ -394,6 +528,187 @@ pub fn main(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
 
+        #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_app_set_host(
+            host: *const ::whisker::__driver_abi::MobileAppHost,
+        ) {
+            unsafe { ::whisker::__driver_runtime::set_app_host(host) }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_start() -> bool {
+            ::whisker::__driver_runtime::start_app(__WHISKER_APP)
+        }
+
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_end() {
+            ::whisker::__driver_runtime::end_app()
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_app_reopen() -> bool {
+            ::whisker::__driver_runtime::reopen_app()
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_set_resolver(
+            resolve: ::whisker::__driver_abi::ResolveModuleCallback,
+        ) {
+            ::whisker::__driver_runtime::use_platform_loop();
+            ::whisker::__driver_runtime::set_module_resolver(resolve)
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_finish(
+            call: i64,
+            failed: bool,
+            integer: i64,
+            kind: u32,
+            data: *const ::std::ffi::c_void,
+            count: usize,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::finish_module_call(
+                    call, failed, integer, kind, data, count,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_notify(
+            object: i64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::notify_module(object, handler, arguments, count)
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask(
+            object: i64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            answered: *mut usize,
+        ) -> *const u8 {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module(
+                    object, handler, arguments, count, answered,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask_with_surface(
+            object: i64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            surface: *mut ::std::ffi::c_void,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module_with_surface(
+                    object, handler, arguments, count, surface,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_module_start_runtime() {
+            ::whisker::__driver_runtime::start_runtime();
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_notify_class(
+            module: *const u8,
+            module_len: usize,
+            check: u64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::notify_class(
+                    module, module_len, check, handler, arguments, count,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask_class(
+            module: *const u8,
+            module_len: usize,
+            check: u64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            answered: *mut usize,
+        ) -> *const u8 {
+            unsafe {
+                ::whisker::__driver_runtime::ask_class(
+                    module, module_len, check, handler, arguments, count, answered,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_request(
+            module: *const u8,
+            module_len: usize,
+            check: u64,
+            handler: u32,
+            arguments: *const u8,
+            count: usize,
+            call: i64,
+            reply: ::whisker::__driver_abi::ModuleReplyCallback,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::request_class(
+                    module, module_len, check, handler, arguments, count, call, reply,
+                )
+            }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn whisker_module_cancel_request(call: i64) {
+            ::whisker::__driver_runtime::cancel_class_request(call);
+        }
+
+        #[cfg(target_os = "windows")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn whisker_module_ask_named(
+            object: i64,
+            handler: *const u8,
+            handler_len: usize,
+            arguments: *const ::whisker::__driver_abi::WhiskerValueRaw,
+            surface: *mut ::std::ffi::c_void,
+            result: ::whisker::__driver_abi::ModuleResultCallback,
+            result_data: *mut ::std::ffi::c_void,
+        ) {
+            unsafe {
+                ::whisker::__driver_runtime::ask_module_named(
+                    object, handler, handler_len, arguments, surface, result, result_data,
+                )
+            }
+        }
+
         // Anchor symbol the vendored subsecond fork uses to compute
         // the ASLR slide between this dylib's static layout and its
         // runtime load address. Both the host dylib and every patch
@@ -536,72 +851,4 @@ pub fn css(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn component(_attr: TokenStream, item: TokenStream) -> TokenStream {
     component::expand(item.into()).into()
-}
-
-/// Declare a Whisker-side wrapper for a Host-registered module element.
-///
-/// ```ignore
-/// #[whisker::module_element(
-///     name = "example-ui:Hello",
-///     measurement = None,
-/// )]
-/// pub fn hello(style: whisker::Style) {}
-/// ```
-///
-/// Generates the same private Props + public builder-marker surface as
-/// `#[component]`, but the function body is **auto-generated**: it
-/// calls `view::create_element_by_name(tag)` and then applies each
-/// declared prop as either structured CSS (for the `style` prop) or
-/// a SetAttribute (everything else, kebab-cased). Static vs reactive
-/// dispatch goes through the same `apply_style` / `apply_attr`
-/// helpers built-in tags use, so a `Signal::Dynamic` prop transparently
-/// effect-wraps the attribute write.
-///
-/// `name` is the stable, versionless identity shared by Rust authoring and
-/// independently compiled platform `WhiskerModule` declarations. Bootstrap
-/// validates the strings and binds them to Rust-assigned compact IDs.
-/// Properties and events receive generated numeric IDs from the function
-/// signature. `Children` selects ordinary element children and
-/// `TextChildren` selects normalized plain-text content.
-/// The generated builder implements Whisker's common `ElementBuilder` API,
-/// so universal authoring features such as `style`, `id`, accessibility,
-/// gestures, and `ref` can be used without adding component-specific schema
-/// entries. A declared `style` parameter remains supported for compatibility
-/// and is excluded from the schema.
-/// Imperative methods on a mounted element are dispatched through
-/// the element's `ElementRef` (`element_ref:` prop) via
-/// `ElementRef::command(name, parameters)`. Commands must be declared
-/// in the macro's `commands = [("name", ValueKind)]` schema.
-///
-/// Leaf elements can declare `measurement = Custom(path::to_payload)`;
-/// the function accepts `ModuleMeasureContext<'_>` and returns
-/// `Option<CustomMeasurePayload>`, with `None` disabling intrinsic measurement.
-/// The macro registers it automatically, and Runtime refreshes its payload
-/// from current props and resolved text style before layout.
-///
-/// Call-site shape mirrors built-in tags + user components:
-///
-/// ```ignore
-/// render! {
-///     Hello(style: css!(width: percent(100), height: px(8)))
-/// }
-/// ```
-///
-/// See `crates/whisker-macros/src/module_element.rs` for the
-/// emission details.
-#[proc_macro_attribute]
-pub fn module_element(attr: TokenStream, item: TokenStream) -> TokenStream {
-    module_element::expand(attr.into(), item.into()).into()
-}
-
-/// Declares the schema half of a Whisker built-in component.
-///
-/// This internal macro accepts the same `name`, `measurement`, and function
-/// signature model as [`module_element`], but deliberately does not generate
-/// an authoring builder. Whisker's built-in builders retain their specialized
-/// lowering and bind the generated schema to an internal `ElementTag`.
-#[doc(hidden)]
-#[proc_macro_attribute]
-pub fn builtin_element(attr: TokenStream, item: TokenStream) -> TokenStream {
-    module_element::expand_builtin(attr.into(), item.into()).into()
 }

@@ -13,6 +13,7 @@ use std::sync::Once;
 
 use super::runtime::Owner;
 use super::{try_with_runtime, with_runtime};
+use crate::window::Entered;
 
 /// Prefix of a runtime-invariant panic message; such panics are never
 /// caught, because recovering would hide corrupted runtime state.
@@ -124,14 +125,15 @@ pub fn reset_on_hot_patch(reset: impl Fn() + 'static) {
 
 /// Runs every live [`reset_on_hot_patch`] callback.
 pub fn reset_for_hot_patch() {
-    let resets: Vec<Rc<dyn Fn()>> = with_runtime(|rt| {
+    let resets: Vec<(Owner, Rc<dyn Fn()>)> = with_runtime(|rt| {
         rt.owners
-            .values()
-            .filter(|scope| !scope.closing)
-            .filter_map(|scope| scope.hot_patch_reset.clone())
+            .iter()
+            .filter(|(_, scope)| !scope.closing)
+            .filter_map(|(owner, scope)| Some((owner, scope.hot_patch_reset.clone()?)))
             .collect()
     });
-    for reset in resets {
+    for (owner, reset) in resets {
+        let _window = Entered::new(|rt| rt.enter_window_of(owner));
         reset();
     }
 }
@@ -211,6 +213,7 @@ pub(crate) fn deliver() -> bool {
                 .is_some_and(|scope| !scope.closing)
         });
         if alive {
+            let _window = Entered::new(|rt| rt.enter_window_of(failure.boundary));
             (failure.handler)(failure.info);
             delivered = true;
         }

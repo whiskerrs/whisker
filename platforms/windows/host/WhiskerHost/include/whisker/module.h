@@ -85,6 +85,7 @@ using Arguments = std::vector<Value>;
 class ViewContext {
  public:
   virtual void Emit(std::string_view event, Value detail) = 0;
+  virtual std::optional<Value> Ask(std::string_view handler, Value arguments, HANDLE surface) = 0;
   virtual void Invalidate() = 0;
   virtual void SetCompositionSurfaceHandle(HANDLE handle) = 0;
   virtual void RequestFrame() = 0;
@@ -110,6 +111,13 @@ class ModuleView {
  protected:
   // Delivered on the next frame, so it is safe to call from a property setter.
   void Emit(std::string_view event, Value detail = {}) { context_->Emit(event, std::move(detail)); }
+  // Runs a handler with an answer in Rust before it returns. `nullopt` when the view has left the
+  // screen, and in a constructor. `arguments` is one value, or an array of them without the
+  // `NativeSurface`, which is `surface`: a handle from `DCompositionCreateSurfaceHandle`.
+  std::optional<Value> Ask(std::string_view handler, Value arguments = {},
+                           HANDLE surface = nullptr) {
+    return context_->Ask(handler, std::move(arguments), surface);
+  }
   // Schedules `Draw`; property and command handlers already imply it.
   void Invalidate() { context_->Invalidate(); }
   // Shows a surface from `DCompositionCreateSurfaceHandle` in the content box instead of `Draw`.
@@ -222,7 +230,7 @@ class ViewBuilder {
   ViewDefinition& definition_;
 };
 
-// The Windows counterpart of the Swift and Kotlin `ModuleDefinition` DSL.
+// The functions, events, and Views that one module declares.
 class ModuleDefinition {
  public:
   using SyncFunction = std::function<Value(const Arguments&)>;

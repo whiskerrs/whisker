@@ -50,13 +50,12 @@
 //!
 //! Contributors: the matching platform replayer lives at
 //!
-//! - iOS: `packages/whisker-svg/ios/Sources/WhiskerSvg/SvgModule.swift`
-//!   (view: `WhiskerSvgView.swift`, decoder: `DisplayListReplayer.swift`)
-//! - Android: `packages/whisker-svg/android/src/main/kotlin/rs/whisker/modules/svg/SvgModule.kt`
-//!   (view: `WhiskerSvgView.kt`, decoder: `DisplayListReplayer.kt`)
-//! - Web: `packages/whisker-svg/web/src/lib.rs`
-//! - macOS: the iOS sources
-//! - Linux: `packages/whisker-svg/linux/src/lib.rs` (rasterizes with `raster`)
+//! - iOS and macOS: `packages/whisker-svg/apple/Sources/WhiskerSvg/SvgView.swift`
+//!   (decoder: `DisplayListReplayer.swift`)
+//! - Android: `packages/whisker-svg/android/src/main/kotlin/rs/whisker/modules/svg/SvgView.kt`
+//!   (decoder: `DisplayListReplayer.kt`)
+//! - Web: `packages/whisker-svg/web/SvgView.ts`
+//! - Linux: `packages/whisker-svg/src/linux.rs` (rasterizes with `raster.rs`)
 //! - Windows: `packages/whisker-svg/windows/SvgModule.cpp`
 
 // Modules below are `#[doc(hidden)]` — `pub` for the `tests/` crate
@@ -74,8 +73,10 @@ pub mod path_parse;
 #[doc(hidden)]
 pub mod replay;
 
-#[cfg(feature = "raster")]
-pub mod raster;
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+mod linux;
+#[cfg(any(test, all(target_os = "linux", feature = "gtk")))]
+mod raster;
 
 pub use compile::{CompileError, Compiled, compile};
 
@@ -84,7 +85,6 @@ pub use builder::{Color, DisplayListBuilder, LineCap, LineJoin, Transform};
 #[doc(hidden)]
 pub use replay::{ReplayError, TraceVisitor, Visitor, replay};
 
-use base64::Engine;
 use whisker::Style;
 use whisker::prelude::*;
 use whisker::runtime::view::Element;
@@ -109,7 +109,7 @@ pub fn svg(content: Signal<String>, color: Signal<String>, style: Style) -> Elem
     let display_list = computed(move || encode(&content.get()));
 
     render! {
-        SvgRenderer(
+        SvgView(
             display_list: display_list,
             color: color,
             style: style.clone(),
@@ -117,79 +117,114 @@ pub fn svg(content: Signal<String>, color: Signal<String>, style: Style) -> Elem
     }
 }
 
-/// Internal `module_element` — the platform-side `WhiskerSvgView`
-/// receives `display_list` (base64 of the binary SPEC bytes),
-/// `color` (CSS colour string for tint substitution), and the
-/// standard `style:` cascade. Users don't touch this directly;
-/// it's hidden behind the `Svg` wrapper above.
-///
-/// The leading underscore on `display_list` is a convention to
-/// signal "internal transport, not a user-facing API surface".
-/// (Whisker doesn't enforce visibility on Prop names yet — this
-/// is documentation-level.)
-#[whisker::module_element(
-    name = "whisker-svg:Svg",
-    measurement = None,
-)]
-pub fn svg_renderer(display_list: Signal<String>, color: Signal<String>, style: Style) {}
-
-/// Element schemas exported by this package for surface bootstrap.
+/// The View behind [`Svg`](component@Svg).
 #[doc(hidden)]
-pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
-    whisker::ElementModuleDefinition::new(
-        env!("CARGO_PKG_NAME"),
-        [svg_renderer_schema::element_provider()],
-    )
+#[whisker::view]
+pub struct SvgView {}
+
+#[doc(hidden)]
+#[whisker::methods(SvgView)]
+pub trait SvgViewSpec {
+    /// The bytes of `SPEC.md`. Nothing is drawn when it is empty.
+    #[prop]
+    fn set_display_list(&self, display_list: &[u8]);
+
+    /// The CSS color of `currentColor`.
+    #[prop]
+    fn set_color(&self, color: &str);
 }
 
-/// Compile `svg_xml` to a base64-cased display list. Returns empty
-/// string on parse failure (the replayer treats that as
+/// Compile `svg_xml` to a display list. Returns nothing on parse failure (the replayer treats that as
 /// "render nothing", same as an empty SVG). A best-effort surface
 /// — surfacing the underlying [`CompileError`] to the user would
 /// mean threading errors through the reactive graph, which doesn't
 /// compose well with `Signal<String>` props. Diagnostics print to
 /// stderr via `eprintln!`.
-fn encode(svg_xml: &str) -> String {
+fn encode(svg_xml: &str) -> Vec<u8> {
     if svg_xml.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     match compile(svg_xml) {
         Ok(c) => {
             for w in &c.warnings {
                 eprintln!("[whisker-svg] {w}");
             }
-            base64::engine::general_purpose::STANDARD.encode(&c.bytes)
+            c.bytes
         }
         Err(e) => {
             eprintln!("[whisker-svg] compile failed: {e:?}");
-            String::new()
+            Vec::new()
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use whisker::ViewContext;
+    use whisker::test::{mount, set_host, settled};
+
     use super::*;
 
-    #[test]
-    fn empty_input_yields_empty_string() {
-        assert_eq!(encode(""), "");
+    const RED: &str = r#"<svg viewBox="0 0 4 4"><rect width="4" height="4" fill="red"/></svg>"#;
+    const TINTED: &str =
+        r#"<svg viewBox="0 0 4 4"><rect width="4" height="4" fill="currentColor"/></svg>"#;
+
+    thread_local!(static CALLS: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) });
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        DisplayList(Vec<u8>),
+        Color(String),
     }
 
-    #[test]
-    fn valid_svg_yields_nonempty_base64() {
-        let b64 = encode(r#"<svg viewBox="0 0 24 24"><rect width="20" height="20"/></svg>"#);
-        assert!(!b64.is_empty());
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&b64)
-            .expect("valid base64");
-        assert_eq!(&bytes[0..4], b"WSDL");
+    struct FakeSvg;
+
+    impl SvgViewSpec for FakeSvg {
+        fn new(_context: ViewContext<SvgView>) -> Self {
+            Self
+        }
+
+        fn set_display_list(&self, display_list: &[u8]) {
+            CALLS.with_borrow_mut(|calls| calls.push(Call::DisplayList(display_list.to_vec())));
+        }
+
+        fn set_color(&self, color: &str) {
+            CALLS.with_borrow_mut(|calls| calls.push(Call::Color(color.into())));
+        }
     }
 
-    #[test]
-    fn invalid_xml_yields_empty_string_not_panic() {
-        // `encode` must be forgiving — surfacing CompileError through
-        // Signal<String> doesn't compose.
-        assert_eq!(encode("<svg>"), "");
+    #[whisker::test]
+    async fn the_view_receives_the_compiled_svg() {
+        set_host::<SvgView, FakeSvg>();
+        let content = signal(String::from(RED));
+        let color = signal(String::from("#fff"));
+        mount(render! { Svg(content: content, color: color, style: Css::new()) });
+        settled().await;
+        let compiled = |svg| Call::DisplayList(compile(svg).unwrap().bytes);
+        assert_eq!(CALLS.take(), [compiled(RED), Call::Color("#fff".into())]);
+
+        content.set(TINTED.into());
+        settled().await;
+        assert_eq!(CALLS.take(), [compiled(TINTED)]);
+
+        color.set("blue".into());
+        settled().await;
+        assert_eq!(CALLS.take(), [Call::Color("blue".into())]);
+    }
+
+    #[whisker::test]
+    async fn an_svg_that_does_not_parse_is_empty() {
+        set_host::<SvgView, FakeSvg>();
+        let content = signal(String::from("<svg>"));
+        mount(render! { Svg(content: content, color: "", style: Css::new()) });
+        settled().await;
+        content.set(String::new());
+        settled().await;
+        assert_eq!(
+            CALLS.take(),
+            [Call::DisplayList(Vec::new()), Call::Color(String::new())]
+        );
     }
 }

@@ -7,8 +7,7 @@ import AppKit
 import WhiskerModule
 
 let whiskerIOSMeasure: WhiskerMeasureHost = { data, requests, count, responses in
-    guard let data, let requests, let responses else { return false }
-    let view = Unmanaged<WhiskerView>.fromOpaque(data).takeUnretainedValue()
+    guard let data, let requests, let responses, let view = ModuleWindow.from(data).whiskerView else { return false }
     var textFontFamilies = [[String]?](repeating: nil, count: count)
     for index in 0..<count {
         let request = requests.advanced(by: index).pointee

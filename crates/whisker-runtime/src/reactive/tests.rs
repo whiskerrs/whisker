@@ -273,8 +273,8 @@ fn dispose_cascades_to_children() {
     // Owner map should have neither.
     let alive = with_runtime(|rt| {
         (
-            rt.owners.contains_key(parent),
-            rt.owners.contains_key(child),
+            rt.owners.get(parent).is_some(),
+            rt.owners.get(child).is_some(),
         )
     });
     assert_eq!(alive, (false, false));
@@ -391,7 +391,7 @@ fn stored_value_disposed_with_owner() {
     owner.dispose();
     // Owner gone — node is gone too. We can verify indirectly: a fresh
     // owner has no leftover.
-    let leftover = with_runtime(|rt| rt.owners.contains_key(owner));
+    let leftover = with_runtime(|rt| rt.owners.get(owner).is_some());
     assert!(!leftover);
 }
 
@@ -658,7 +658,7 @@ fn unmount_component_removes_registration_and_disposes() {
     unmount_component(owner);
     assert_eq!(owners_for_fn(dummy_component_a as *const ()).len(), 0);
     // Owner slot freed.
-    let alive = with_runtime(|rt| rt.owners.contains_key(owner));
+    let alive = with_runtime(|rt| rt.owners.get(owner).is_some());
     assert!(!alive);
 }
 

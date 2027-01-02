@@ -24,15 +24,15 @@
 //! a single import root so app code never needs to know which inner
 //! crate owns which symbol. The conceptual groupings:
 //!
-//! - **Macros** ([`component`], [`main`], [`module_element`], [`compose`],
-//!   [`render`]) — proc macros that generate or invoke the same public builder
-//!   APIs available to ordinary Rust code.
+//! - **Macros** ([`component`], [`main`], [`compose`], [`render`]) — proc macros
+//!   that generate or invoke the same public builder APIs available to ordinary
+//!   Rust code.
 //! - **Reactive primitives** — [`signal()`], [`computed()`], [`effect()`],
 //!   [`on_cleanup`], [`on_mount`], [`provide_context`], [`use_context`],
 //!   [`resource()`], and their handle types ([`Signal`], [`ReadSignal`],
 //!   [`RwSignal`], [`Resource`], …).
-//! - **Async** — [`spawn_local`], [`run_blocking`], and the instance-aware
-//!   [`runtime_dispatcher()`].
+//! - **Async** — [`task::spawn_local`], [`task::spawn_blocking`],
+//!   [`time::sleep`], and the instance-aware [`runtime_dispatcher()`].
 //! - **Control flow** — [`ForEach`] (keyed list), [`Show`] (conditional).
 //!   Both are written as ordinary `#[component]` functions.
 //! - **CSS** — the [`css`] type-safe builder + the `css!` macro.
@@ -40,10 +40,10 @@
 //!   and [`Fragment`]. The `render!` macro lowers each invocation into the
 //!   same public builder chain; [`ElementBuilder`] provides the
 //!   shared `style` / semantics / `on_<event>` methods.
-//! - **Platform bridges** — [`PlatformModule`] + [`module!`] for
-//!   function-shaped native modules, [`ElementRef`]
-//!   for imperative methods on mounted components, [`ElementHandle`]
-//!   et al for the typed return values.
+//! - **Platform bridges** — [`module`](macro@module) and
+//!   [`methods`](macro@methods) for objects implemented by the Host,
+//!   [`view`](macro@view) for those on screen, and [`ElementRef`] for the
+//!   elements on screen.
 //! - **Typed control options** — see [`attrs`] for ScrollView options.
 //!
 //! Everything intended for direct user code is also pulled into
@@ -58,8 +58,9 @@
 // from downstream crates.
 extern crate self as whisker;
 
-pub use whisker_config as config;
 pub use whisker_config::store;
+/// The inside of Whisker, for its Hosts and macros. It can change in any release.
+#[doc(hidden)]
 pub use whisker_runtime as runtime;
 
 pub use whisker_css as css;
@@ -82,71 +83,58 @@ pub use whisker_runtime::element::ElementTag;
 /// `-> Element` without an internal `runtime::view` import.
 pub use whisker_runtime::view::Element;
 
+#[cfg(all(feature = "test-util", not(target_arch = "wasm32")))]
+pub use whisker_macros::test;
+pub use whisker_macros::{component, compose, data, handlers, main, methods, module, render, view};
+
+pub use whisker_runtime::module_object::{
+    Done, Handlers, MeasureSpace, ModuleContext, ModuleError, Shared, ViewContext,
+};
+
+#[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use whisker_macros::builtin_element;
-pub use whisker_macros::{WhiskerModule, component, compose, main, module_element, render};
+pub use whisker_runtime::DmabufPresenter;
+#[cfg(target_os = "linux")]
+pub use whisker_runtime::{DmabufFrame, DmabufPlane, DmabufSink};
+pub use whisker_runtime::{NativeSurface, SurfaceHandle};
 
-/// A platform implementation contributed by a Whisker module package.
-///
-/// `Definition` is intentionally associated: Desktop, Web, Android, and iOS
-/// bind the same shared schema to different native implementation types.
-pub trait WhiskerModule {
-    /// Platform-specific declaration consumed by the generated application.
-    type Definition;
+/// Internal entry points of [`module`](macro@crate::module), [`methods`](macro@crate::methods)
+/// and [`data`](macro@crate::data) expansions.
+#[doc(hidden)]
+pub use whisker_runtime::module_object as __module;
 
-    /// Builds this platform's declaration.
-    fn definition() -> Self::Definition;
-}
+#[cfg(all(any(test, feature = "test-util"), not(target_arch = "wasm32")))]
+pub mod test;
 
+pub mod app;
 pub mod back;
 mod element_ref;
 pub mod focus;
+pub mod window;
 
-pub use element_ref::{ElementHandle, ElementRef, RefError, ScrollViewHandle, TextHandle};
+/// Internal entry points of [`view`](macro@crate::view) expansions.
+#[doc(hidden)]
+#[allow(missing_docs)]
+#[path = "view.rs"]
+pub mod __view;
+
+pub use __view::EventCallback;
+pub use element_ref::ElementRef;
 pub use whisker_engine::whisker_protocol::LayoutRect as TextRect;
 pub use whisker_runtime::text_query::TextQueryError;
 
-pub use whisker_runtime::module::PlatformModule;
-pub use whisker_runtime::module_measurement::{CustomMeasurePayload, ModuleMeasureContext};
-
 pub use attrs::ScrollSnap;
-pub use whisker_runtime::event::Dataset;
-/// The universal tagged-union value model. Crosses the native
-/// boundary as both module args/returns and event payloads, so it
-/// lives at the crate root rather than buried under
-/// `platform_module` (where it's also re-exported for back-compat).
-pub use whisker_value::WhiskerValue;
 
-/// Typed event objects handed to `on_<event>` handlers on built-in
-/// elements and `#[whisker::module_element]` view methods.
+/// Typed event objects handed to `on_<event>` handlers of elements.
 ///
-/// A `View(on_tap: |e| …)` handler receives a [`TouchEvent`](event::TouchEvent);
-/// `on_animationend` an [`AnimationEvent`](event::AnimationEvent);
-/// component-specific state events a [`CustomEvent`](event::CustomEvent).
+/// A `View(on_tap: |e| …)` handler receives a [`TouchEvent`](event::TouchEvent), and
+/// `on_animationend` an [`AnimationEvent`](event::AnimationEvent).
 pub mod event {
     pub use whisker_runtime::event::{
-        AnimationEvent, BindType, CustomEvent, Event, LayoutCompleteDetail, LayoutCompleteEvent,
-        Point, ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
+        AnimationEvent, BindType, Event, LayoutCompleteDetail, LayoutCompleteEvent, Point,
+        ScrollDetail, ScrollEvent, ScrollStateChangeDetail, ScrollStateChangeEvent,
         SelectionChangeEvent, SelectionDetail, Size, SnapDetail, SnapEvent, Target,
         TextLayoutDetail, TextLayoutEvent, TextLineInfo, Touch, TouchEvent, WheelEvent,
-    };
-}
-
-/// Build a [`PlatformModule`] handle for the native module named
-/// `$name`, with the calling crate's name prepended
-/// (`<crate>:<$name>`) so two crates can ship same-named modules
-/// without colliding in the dispatch registry. `env!("CARGO_PKG_NAME")`
-/// resolves in the *calling* crate, so the prefix is always the
-/// crate that wrote the `module!(...)` call.
-///
-/// ```ignore
-/// let store = whisker::module!("WhiskerLocalStore"); // -> <crate>:WhiskerLocalStore
-/// let v = store.invoke("save", vec![key.into(), value.into()]);
-/// ```
-#[macro_export]
-macro_rules! module {
-    ($name:literal) => {
-        $crate::PlatformModule::named(concat!(env!("CARGO_PKG_NAME"), ":", $name))
     };
 }
 
@@ -176,12 +164,23 @@ pub mod error {
     #[doc(hidden)]
     pub use whisker_runtime::reactive::error::{catch, reset_on_hot_patch, set_error_boundary};
 }
-pub use whisker_runtime::tasks::{run_blocking, spawn_local};
+/// Async tasks, shaped after `tokio::task`.
+///
+/// [`spawn_local`](task::spawn_local) runs a future on the UI thread and
+/// [`spawn_blocking`](task::spawn_blocking) runs a blocking closure on a worker
+/// thread. Both return a [`JoinHandle`](task::JoinHandle). To wait inside a
+/// task, see [`time::sleep`].
+pub mod task {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use whisker_runtime::task::spawn_blocking;
+    pub use whisker_runtime::task::{JoinError, JoinHandle, spawn_local};
+}
+pub use whisker_runtime::time;
 pub use whisker_runtime::{RuntimeDispatcher, runtime_dispatcher};
 pub use whisker_runtime::{Viewport, viewport};
 // Frame-driving internal used by the host tick loop, not app code.
 #[doc(hidden)]
-pub use whisker_runtime::tasks::run_until_stalled;
+pub use whisker_runtime::task::run_until_stalled;
 mod control_flow;
 #[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
 mod dev_indicator;
@@ -191,21 +190,21 @@ pub mod attrs;
 
 pub use style::{Style, apply_style};
 pub use whisker_runtime::{
-    ElementAuthoringBinding, ElementModuleDefinition, ElementProviderMetadata, ElementRegistry,
-    ElementRegistryBuilder, ElementRegistryError, FrameTiming, InputDispatch,
-    REFRESH_ENABLED_PROPERTY, REFRESHING_PROPERTY, ResourceEventApply, RuntimeBindingError,
-    RuntimeDrive, RuntimeDriveError, RuntimeEventError, RuntimeFrame, RuntimeFrameError,
-    RuntimeInputError, RuntimeInstance, RuntimeLayoutError, RuntimeLifecycle,
-    RuntimeLifecycleError, RuntimePresentError, RuntimeResourceError, SCROLL_BY_COMMAND,
-    SCROLL_ENABLED_PROPERTY, SCROLL_TO_COMMAND, SCROLL_VIEW_ELEMENT_NAME, SurfaceRuntime,
-    TEXT_ELEMENT_NAME, VIEW_ELEMENT_NAME, scroll_view_element_binding,
-    standard_element_registrations, text_element_binding, view_element_binding,
+    ElementAuthoringBinding, ElementProviderMetadata, ElementRegistry, ElementRegistryBuilder,
+    ElementRegistryError, FrameTiming, InputDispatch, REFRESH_ENABLED_PROPERTY,
+    REFRESHING_PROPERTY, ResourceEventApply, RuntimeBindingError, RuntimeDrive, RuntimeDriveError,
+    RuntimeEventError, RuntimeFrame, RuntimeFrameError, RuntimeInputError, RuntimeInstance,
+    RuntimeLayoutError, RuntimeLifecycle, RuntimeLifecycleError, RuntimePresentError,
+    RuntimeResourceError, SCROLL_BY_COMMAND, SCROLL_ENABLED_PROPERTY, SCROLL_TO_COMMAND,
+    SCROLL_VIEW_ELEMENT_NAME, SurfaceRuntime, TEXT_ELEMENT_NAME, VIEW_ELEMENT_NAME,
+    scroll_view_element_binding, standard_element_registrations, text_element_binding,
+    view_element_binding,
 };
 
 pub use control_flow::{
     ErrorBoundary, ErrorBoundaryProps, ErrorFallback, ForEach, ForEachProps, Reset, Show, ShowProps,
 };
-pub use whisker_runtime::view::{Children, ChildrenBuilder, TextChildren};
+pub use whisker_runtime::view::{Children, ChildrenBuilder};
 pub use whisker_runtime::view::{
     EachFn, Fallback, ItemFn, KeyFn, ListHandle, ListHandleError, ListRef, ListScrollTarget,
     ListSnapshot, ScrollAlignment, ScrollAxis, ScrollBehavior, WhenFn,
@@ -239,23 +238,10 @@ pub mod __element_builder {
 #[path = "builtins/mod.rs"]
 pub mod __tags;
 
-pub use __tags::{ElementBuilder, Fragment, InlineTruncation, List, ScrollView, Text, View};
-
-/// Whisker platform module invocation entry point.
-///
-/// API surface for calling Host modules through the active Host binding:
-/// the [`WhiskerValue`] tagged-union type plus the
-/// [`invoke`](platform_module::invoke) /
-/// [`invoke_async`](platform_module::invoke_async) entry points. The
-/// platform side may be Swift/Kotlin over FFI or a direct Rust implementation.
-///
-/// The `#[whisker::platform_module]` proc macro generates type-safe
-/// Rust proxies that wrap `invoke` / `invoke_async`; reach into this
-/// module directly only when you need the raw [`WhiskerValue`] enum.
-pub mod platform_module {
-    pub use whisker_runtime::module::{invoke, invoke_async};
-    pub use whisker_runtime::value::{WhiskerModuleError, WhiskerValue};
-}
+pub use __tags::{
+    ElementBuilder, Fragment, InlineTruncation, List, ScrollView, ScrollViewBuilder, Text,
+    TextBuilder, View,
+};
 
 /// Internal runtime entry points used by code the `#[whisker::main]` macro
 /// expands to. Not stable, not for direct use.
@@ -281,6 +267,8 @@ pub mod __main_runtime {
     /// - **off** (release): body collapses to `f()`, `subsecond` is
     ///   not pulled in at all.
     use whisker_runtime::view::Element;
+
+    pub use whisker_runtime::app_host::Application;
 
     #[cfg(feature = "hot-reload")]
     #[inline(always)]
@@ -317,6 +305,22 @@ pub mod __main_runtime {
     pub fn call_user_app(f: fn() -> Element) -> Element {
         init_tokio_runtime();
         f()
+    }
+
+    /// [`call_user_app`] for an `app` that returns nothing.
+    #[inline(always)]
+    pub fn call_user_startup(f: fn()) {
+        init_tokio_runtime();
+        f();
+    }
+
+    /// Builds the content of a window from [`window::open`](crate::window::open).
+    #[inline(always)]
+    pub(crate) fn call_window_content(content: &impl Fn() -> Element) -> Element {
+        let root = crate::__hot::call(content);
+        #[cfg(feature = "hot-reload")]
+        let root = with_dev_indicator(root);
+        root
     }
 
     #[cfg(all(feature = "tokio", not(target_arch = "wasm32")))]
@@ -371,9 +375,23 @@ pub mod __main_runtime {
     target_os = "windows"
 ))]
 pub mod __driver_runtime {
+    pub use whisker_driver::ffi_app::{reopen as reopen_app, set_app_host, start as start_app};
+    pub use whisker_driver::ffi_object::{
+        ask_class, ask_module, ask_module_named, ask_module_with_surface, cancel_class_request,
+        finish_module_call, notify_class, notify_module, request_class, set_module_resolver,
+        start_runtime,
+    };
     pub use whisker_driver::ffi_runtime::{
         create, destroy, dispatch_event, dispatch_module_event, dispatch_pointer,
-        dispatch_resource_event, dispatch_wheel, pause, resume, tick,
+        dispatch_resource_event, dispatch_wheel, drive_background, pause, present_bytes, resume,
+        tick,
+    };
+    #[cfg(not(target_os = "windows"))]
+    pub use whisker_driver::host_loop::use_platform_loop;
+    #[cfg(target_os = "windows")]
+    pub use whisker_driver::{
+        host_loop::{run_next, use_event_loop},
+        shared_runtime::end_after_current_work as end_app,
     };
 }
 
@@ -447,15 +465,12 @@ pub mod __hot {
 ///   [`effect()`], [`on_cleanup`], [`on_mount`], context APIs,
 ///   [`resource()`] / [`resource_sync`], plus all the handle types
 ///   ([`Signal`], [`ReadSignal`], [`RwSignal`], …).
-/// - **Async** — [`spawn_local`], [`run_blocking`], and
-///   [`runtime_dispatcher()`].
+/// - **Async** — [`runtime_dispatcher()`]. Tasks are spawned through
+///   [`crate::task`], which the prelude leaves out.
 /// - **Control flow** — [`ForEach`], [`Show`], plus the
 ///   function-shaped prop types ([`EachFn`], [`KeyFn`], [`ItemFn`],
 ///   [`WhenFn`], [`Fallback`]).
-/// - **Refs** — [`ElementRef`] (construct with `ElementRef::new()`),
-///   and the typed
-///   handles ([`ElementHandle`], [`ScrollViewHandle`], [`TextHandle`],
-///   [`RefError`]).
+/// - **Refs** — [`ElementRef`] (construct with `ElementRef::<Video>::new()`).
 /// - **CSS** — [`Css`](crate::css::Css), the builder API,
 ///   numeric extension traits (`8.px()`, `45.deg()`, …), and the
 ///   `css!` macro.
@@ -466,7 +481,7 @@ pub mod __hot {
 ///
 /// Framework-level code (custom control flow, custom routers, tests
 /// that bootstrap reactive scopes) reaches past the prelude into
-/// [`crate::runtime`] / [`crate::owner`] / [`crate::platform_module`].
+/// [`crate::owner`].
 pub mod prelude {
     pub use crate::Children;
     pub use crate::css::ext::*;
@@ -477,15 +492,14 @@ pub mod prelude {
     pub use crate::{
         ArcReadSignal, ArcRwSignal, ArcWriteSignal, Callback, ReadSignal, Resource, ResourceState,
         RwSignal, Signal, StoredValue, WriteSignal, arc_signal, computed, effect, on_cleanup,
-        on_mount, provide_context, resource, resource_sync, run_blocking, runtime_dispatcher,
-        signal, spawn_local, use_context, with_context,
+        on_mount, provide_context, resource, resource_sync, runtime_dispatcher, signal,
+        use_context, with_context,
     };
     pub use crate::{EachFn, Fallback, ItemFn, KeyFn, WhenFn};
     pub use crate::{Element, ElementTag};
     pub use crate::{
-        ElementHandle, ElementRef, ListHandle, ListHandleError, ListRef, ListScrollTarget,
-        ListSnapshot, RefError, ScrollAlignment, ScrollAxis, ScrollBehavior, ScrollViewHandle,
-        TextHandle,
+        ElementRef, EventCallback, ListHandle, ListHandleError, ListRef, ListScrollTarget,
+        ListSnapshot, ScrollAlignment, ScrollAxis, ScrollBehavior,
     };
     pub use crate::{ErrorBoundary, ErrorBoundaryProps, ErrorFallback, ErrorInfo, Reset};
     pub use crate::{ForEach, ForEachProps, Show, ShowProps};
@@ -495,9 +509,7 @@ pub mod prelude {
     // disjoint.
     pub use crate::attrs::{ScrollSnap, ScrollSnapStop};
     pub use crate::css::css;
-    pub use crate::{
-        Accessibility, AccessibilityChecked, AccessibilityRole, AccessibilityState, Dataset,
-    };
+    pub use crate::{Accessibility, AccessibilityChecked, AccessibilityRole, AccessibilityState};
     // Re-exporting the public builder names is what lets RA complete
     // `Vie|` → `View`, `Te|` → `Text`, etc. inside render! — the
     // macro source position is a value-expression context, so RA does
@@ -514,4 +526,4 @@ pub mod prelude {
     // builder auto-wraps every item internally.
 }
 
-pub use whisker_runtime::runtime_local;
+pub use whisker_runtime::{runtime_local, window_local};

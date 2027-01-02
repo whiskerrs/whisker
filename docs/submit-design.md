@@ -100,6 +100,14 @@ data without an API version change, so a built-in list would go stale.
 Google Play changes go into one edit and appear only on commit, so a
 failed push leaves the store untouched.
 
+Play refuses to send a commit for review by itself for some apps (after
+a rejection, for one) and rejects the parameter that holds it back
+everywhere else, so the commit is retried with
+`changesNotSentForReview` only when Play asks for it. Such a commit
+reaches nobody until it is sent from Play Console's Publishing
+overview; `submit android` and `store push playstore` say so instead of
+reporting a release.
+
 App Store Connect has no transaction. A push therefore resolves
 everything it needs — the app, an editable app info, an editable
 version, the asset library — before its first write and refuses to
@@ -127,3 +135,22 @@ Play service-account assertions are sent only to
 `https://oauth2.googleapis.com/token`. Validate `token_uri` before parsing the
 private key or signing an assertion. Token requests do not follow redirects,
 including redirects to another HTTPS host. Custom token endpoints are unsupported.
+
+## Plaintext credential staging
+
+Signing tools receive temporary files owned by the CLI process. Files are created
+with owner-only permissions inside a staging directory that is removed when its
+guard drops, including while a main-thread panic unwinds.
+
+Ctrl-C and SIGTERM exit without unwinding, so the CLI installs a handler before
+credential workflows, including non-interactive builds. The handler stops tracked
+build children first, then removes only staging directories registered by that
+process.
+
+The panic hook only restores the terminal. It also runs for panics the process
+survives, such as a panicking Tokio task in the dev server, so it never stops
+builds or removes staging that a running build still reads.
+
+SIGKILL, process aborts, power loss, and filesystem errors can leave protected
+temporary files; inspect the operating system temporary directory after such
+failures.

@@ -13,9 +13,12 @@ import android.view.PointerIcon
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import rs.whisker.runtime.WhiskerView
+import rs.whisker.module.ModuleView
+import rs.whisker.runtime.WhiskerBuiltInElements
 import rs.whisker.runtime.WhiskerChildPolicy
 import rs.whisker.runtime.WhiskerContainerView
 import rs.whisker.runtime.WhiskerMountedElement
+import rs.whisker.runtime.paint.AppliedBoxPaint
 import rs.whisker.runtime.paint.HostBoxPaint
 import rs.whisker.runtime.paint.HostBackgroundLayers
 import rs.whisker.runtime.paint.HostBoxShadow
@@ -67,13 +70,57 @@ internal class HostNode(
     var paint: HostBoxPaint? = null
     var backgroundLayers: HostBackgroundLayers? = null
     var boxShadows: List<HostBoxShadow> = emptyList()
+        set(value) {
+            field = value
+            refreshWillNotDraw()
+        }
+    internal var appliedBoxPaint: AppliedBoxPaint? = null
+
+    /** False when the applied box paint has no visible background, border, or image layer. */
+    var paintsBox: Boolean = true
+
+    /** Visible draws the box paint stacks; like [paintsBox], it assumes a paint until one is applied. */
+    var boxPaintLayers: Int = 1
     var clipPath: HostClipPath? = null
     var mountedElement: WhiskerMountedElement? = null
+    var elementType: Int = 0
+
+    /** Takes the place of [mountedElement] in a [WhiskerBuiltInElements.MODULE_VIEW]. */
+    var moduleView: ModuleView? = null
+        private set
+
+    /** What [moduleView] places inside itself, only in a [WhiskerBuiltInElements.MODULE_CONTAINER]. */
+    val moduleContainer: WhiskerContainerView? =
+        if (element != WhiskerBuiltInElements.MODULE_CONTAINER) null
+        else WhiskerContainerView(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+
+    val content: View?
+        get() = mountedElement?.view ?: moduleView?.view
+
+    fun placeModuleView(placed: ModuleView) {
+        moduleView = placed
+        if (!whiskerVisible) placed.view.visibility = INVISIBLE
+        addView(placed.view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun removeModuleView(): ModuleView? = moduleView?.also {
+        removeView(it.view)
+        moduleView = null
+    }
+
     var zOrder: Int = 0
     var imageRendering: HostImageRendering = HostImageRendering.Auto
     var backdropBlur: Float = 0f
         set(value) {
+            if (value == field) return
+            if (value <= 0f) {
+                backdropRenderer = null
+            }
             field = value
+            updateBackdropRegistration()
+            refreshWillNotDraw()
             invalidate()
         }
     internal var hitTestBehavior: Int = 0
@@ -84,20 +131,41 @@ internal class HostNode(
     private val localTransform = Matrix()
     private var layoutTranslationX = 0f
     private var layoutTranslationY = 0f
-    private var nativeTransformTranslationX = 0f
-    private var nativeTransformTranslationY = 0f
+    internal var nativeTransformTranslationX = 0f
+        private set
+    internal var nativeTransformTranslationY = 0f
+        private set
     private var needsCanvasTransformFallback = false
     private var needsSoftwareCanvasTransform = false
     private var overflowClipRect = RectF()
+    private var overflowClipContentBox = RectF()
+    private var overflowClipMounted: WhiskerMountedElement? = null
     private var overflowClipPath: Path? = null
     private var contentClipPath: Path? = null
     private var paintClipPath: Path? = null
     private var resolvedBoxGeometry: ResolvedBoxGeometry? = null
     private var backdropRenderer: HostBackdropBlurRenderer? = null
+    private val backdropClip = Path()
+    private var backdropClipGeometry: ResolvedBoxGeometry? = null
     private var whiskerVisible = true
 
     init {
-        setWillNotDraw(false)
+        setWillNotDraw(true)
+    }
+
+    /**
+     * A node that paints nothing of its own skips [draw] and only dispatches to
+     * its children. Call after anything [draw] reads changes.
+     */
+    fun refreshWillNotDraw() {
+        setWillNotDraw(
+            background == null &&
+                boxShadows.isEmpty() &&
+                paintClipPath == null &&
+                backdropBlur <= 0f &&
+                !needsCanvasTransformFallback &&
+                !needsSoftwareCanvasTransform,
+        )
     }
 
     fun setHitTestBehavior(value: Int) {
@@ -207,7 +275,24 @@ internal class HostNode(
                 mounted.view.visibility = if (visible) VISIBLE else INVISIBLE
             }
         }
+        moduleView?.view?.visibility = if (visible) VISIBLE else INVISIBLE
         invalidate()
+    }
+
+    /**
+     * Re-records this node when it crosses fully transparent: [draw] and
+     * [dispatchDraw] record nothing at alpha 0, and an alpha-only change does
+     * not dirty the display list on its own.
+     */
+    override fun setAlpha(alpha: Float) {
+        val wasTransparent = this.alpha == 0f
+        super.setAlpha(alpha)
+        if (wasTransparent != (alpha == 0f)) invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (alpha == 0f) return
+        super.dispatchDraw(canvas)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -224,7 +309,19 @@ internal class HostNode(
 
     /** [contentBox] is in physical pixels relative to this node's border box. */
     fun setOverflowClipGeometry(geometry: ResolvedBoxGeometry, contentBox: RectF) {
+        val previous = resolvedBoxGeometry
         resolvedBoxGeometry = geometry
+        if (
+            previous != null && overflowClipMounted === mountedElement &&
+            overflowClipContentBox == contentBox &&
+            previous.width == geometry.width && previous.height == geometry.height &&
+            previous.borderWidths.contentEquals(geometry.borderWidths) &&
+            previous.cornerRadii.contentEquals(geometry.cornerRadii)
+        ) {
+            return
+        }
+        overflowClipContentBox = RectF(contentBox)
+        overflowClipMounted = mountedElement
         val top = geometry.borderWidths[0].coerceIn(0f, geometry.height)
         val right = geometry.borderWidths[1].coerceIn(0f, geometry.width)
         val bottom = geometry.borderWidths[2].coerceIn(0f, geometry.height)
@@ -248,7 +345,9 @@ internal class HostNode(
      * or returns null when its content corners are square.
      */
     private fun leafContentClipPath(geometry: ResolvedBoxGeometry, contentBox: RectF): Path? {
-        if (mountedElement?.registration?.childPolicy != WhiskerChildPolicy.None) return null
+        val isLeaf = element == WhiskerBuiltInElements.MODULE_VIEW ||
+            mountedElement?.registration?.childPolicy == WhiskerChildPolicy.None
+        if (!isLeaf) return null
         if (contentBox.isEmpty) return null
         val radii = insetRadii(
             geometry.cornerRadii,
@@ -286,6 +385,7 @@ internal class HostNode(
 
     fun setPaintClipPath(path: Path?) {
         paintClipPath = path
+        refreshWillNotDraw()
         invalidate()
         (parent as? android.view.View)?.invalidate()
     }
@@ -295,8 +395,42 @@ internal class HostNode(
     fun setLayoutPosition(x: Float, y: Float) {
         layoutTranslationX = x
         layoutTranslationY = y
-        translationX = x + nativeTransformTranslationX
-        translationY = y + nativeTransformTranslationY
+        val noted = root?.beginBackdropBoundsChange(this) == true
+        val marked = root?.beginBackdropPropertyChange(this, BackdropChange.Transform) == true
+        try {
+            translationX = x + nativeTransformTranslationX
+            translationY = y + nativeTransformTranslationY
+            // The blur bakes this node's offset from the root into its own recording.
+            if (backdropBlur > 0f) repositionBackdrop()
+        } finally {
+            if (marked) root?.endBackdropPropertyChange()
+            if (noted) root?.endBackdropBoundsChange()
+        }
+    }
+
+    /** Sets this node's opacity, which never changes what a backdrop below it records. */
+    fun setOpacity(value: Float) {
+        if (alpha == value) return
+        val marked = root?.beginBackdropPropertyChange(this, BackdropChange.Opacity) == true
+        try {
+            alpha = value
+        } finally {
+            if (marked) root?.endBackdropPropertyChange()
+        }
+    }
+
+    /**
+     * True when this node paints anything of its own, or any child, before [child]. A backdrop
+     * capture replays that content inline, so moving this node changes the recorded pixels.
+     */
+    fun paintsBeforeChild(child: View): Boolean {
+        if (paintsBox || boxShadows.isNotEmpty()) return true
+        for (index in 0 until childCount) {
+            val earlier = getChildAt(index)
+            if (earlier === child) return false
+            if (earlier.visibility == VISIBLE) return true
+        }
+        return true
     }
 
     /** Applies a protocol transform around the local border-box origin. */
@@ -304,7 +438,8 @@ internal class HostNode(
     fun setLocalTransform(values: FloatArray, density: Float) {
         require(isProjectableFlatPlaneTransform(values))
         require(density.isFinite() && density > 0f)
-        (parent as? android.view.View)?.invalidate()
+        val drewWithCanvasTransform = drawsWithCanvasTransform()
+        if (drewWithCanvasTransform) (parent as? android.view.View)?.invalidate()
         localTransform.setValues(
             floatArrayOf(
                 values[0], values[4], values[12] * density,
@@ -314,6 +449,27 @@ internal class HostNode(
         )
         val isAxisAligned = values[1] == 0f && values[4] == 0f && values[3] == 0f &&
             values[7] == 0f && values[15] == 1f
+        // A pure translation keeps every backdrop recording below this node valid in root space.
+        // Scale is left to a full re-record, as the blur's offset math does not account for it.
+        val translationOnly = isAxisAligned && values[0] == 1f && values[5] == 1f &&
+            scaleX == 1f && scaleY == 1f && !drewWithCanvasTransform
+        val noted = root?.beginBackdropBoundsChange(this) == true
+        val marked = translationOnly &&
+            root?.beginBackdropPropertyChange(this, BackdropChange.Transform) == true
+        try {
+            applyLocalTransform(values, density, isAxisAligned, drewWithCanvasTransform)
+        } finally {
+            if (marked) root?.endBackdropPropertyChange()
+            if (noted) root?.endBackdropBoundsChange()
+        }
+    }
+
+    private fun applyLocalTransform(
+        values: FloatArray,
+        density: Float,
+        isAxisAligned: Boolean,
+        drewWithCanvasTransform: Boolean,
+    ) {
         if (isAxisAligned) {
             clearNativeTransform()
             pivotX = 0f
@@ -338,9 +494,21 @@ internal class HostNode(
             needsCanvasTransformFallback = !applyNativeTransform(localTransform)
             needsSoftwareCanvasTransform = !needsCanvasTransformFallback
         }
-        invalidate()
-        (parent as? android.view.View)?.invalidate()
+        refreshWillNotDraw()
+        // View properties and the RenderNode animation matrix invalidate on their own without
+        // re-recording any display list. Re-recording here every animated frame would also make
+        // every backdrop blur painted after this node capture again.
+        if (drewWithCanvasTransform || drawsWithCanvasTransform()) {
+            invalidate()
+            (parent as? android.view.View)?.invalidate()
+        } else if (backdropBlur > 0f) {
+            // The blur bakes this node's offset from the root into its own recording.
+            repositionBackdrop(selfMoved = true)
+        }
     }
+
+    private fun drawsWithCanvasTransform(): Boolean =
+        needsCanvasTransformFallback || (needsSoftwareCanvasTransform && !isHardwareAccelerated)
 
     @SuppressLint("NewApi")
     private fun applyNativeTransform(matrix: Matrix): Boolean {
@@ -369,7 +537,7 @@ internal class HostNode(
     }
 
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
-        val clip = contentClipPath?.takeIf { child === mountedElement?.view }
+        val clip = contentClipPath?.takeIf { child === content }
             ?: return drawUnclippedChild(canvas, child, drawingTime)
         val save = canvas.save()
         canvas.clipPath(clip)
@@ -382,6 +550,7 @@ internal class HostNode(
         root?.drawBackdropCaptureChild(canvas, child) ?: super.drawChild(canvas, child, drawingTime)
 
     override fun draw(canvas: Canvas) {
+        if (alpha == 0f) return
         if (
             !needsCanvasTransformFallback &&
             (!needsSoftwareCanvasTransform || canvas.isHardwareAccelerated)
@@ -411,26 +580,99 @@ internal class HostNode(
         canvas.restoreToCount(save)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateBackdropRegistration()
+    }
+
+    override fun onDetachedFromWindow() {
+        root?.updateBackdropNode(this, active = false)
+        backdropRenderer = null
+        super.onDetachedFromWindow()
+    }
+
+    internal fun invalidateBackdropCapture() {
+        backdropRenderer?.invalidateCapture()
+        invalidate()
+    }
+
+    internal fun recordedBackdropCrop(): IntArray? =
+        backdropRenderer?.recordedCropBounds()
+
+    internal fun hasOverflowClip(): Boolean = overflowClipPath != null
+
+    /** Lets HWUI apply a fading alpha per draw instead of through an offscreen layer when nothing overlaps. */
+    override fun hasOverlappingRendering(): Boolean {
+        if (backdropBlur > 0f || boxShadows.isNotEmpty()) return true
+        val childDraws = when (childCount) {
+            0 -> 0
+            1 -> {
+                val child = getChildAt(0)
+                when {
+                    child is android.view.ViewGroup && child.childCount > 0 -> 2
+                    child is WhiskerContainerView -> 0
+                    else -> 1
+                }
+            }
+            else -> 2
+        }
+        return drawsOverlap(if (paintsBox) boxPaintLayers else 0, childDraws)
+    }
+
+    /** Redraws at a new offset into the existing recording, which a move does not change. */
+    internal fun repositionBackdrop(selfMoved: Boolean = false) {
+        backdropRenderer?.notePositionChanged(selfMoved)
+        invalidate()
+    }
+
+    private fun updateBackdropRegistration() {
+        val captureRoot = root ?: return
+        // A blur below a native scroll container is never drawn (see drawBackdropBlur), so it
+        // must not make every scrolled frame invalidate it. Re-parenting detaches and re-attaches
+        // the node, which re-evaluates this.
+        captureRoot.updateBackdropNode(
+            this,
+            active = backdropBlur > 0f && isAttachedToWindow && captureRoot.canRecordBackdrop(this),
+        )
+    }
+
     private fun drawBackdropBlur(canvas: Canvas) {
         val captureRoot = root ?: return
         if (
-            backdropBlur <= 0f || captureRoot.isRecordingBackdrop || Build.VERSION.SDK_INT < 31 ||
+            backdropBlur <= 0f || Build.VERSION.SDK_INT < 31 ||
             !captureRoot.canRecordBackdrop(this)
         ) {
             return
         }
-        val geometry = resolvedBoxGeometry ?: return
-        val clip = Path().apply {
-            addRoundRect(
-                RectF(0f, 0f, geometry.width, geometry.height),
-                geometry.cornerRadii,
-                Path.Direction.CW,
-            )
+        val clip = backdropClipPath() ?: return
+        if (captureRoot.isRecordingBackdrop) {
+            // A later capture shows this blur as last recorded rather than nesting another capture.
+            backdropRenderer?.drawIntoCapture(canvas, captureRoot, this, clip)
+            return
         }
         val renderer = backdropRenderer ?: HostBackdropBlurRenderer().also {
             backdropRenderer = it
         }
         renderer.draw(canvas, captureRoot, this, backdropBlur, clip)
+    }
+
+    private fun backdropClipPath(): Path? {
+        val geometry = resolvedBoxGeometry ?: return null
+        // Each layout pass assigns a new geometry instance, so identity is enough to reuse the
+        // clip across the redraws a moving backdrop causes.
+        if (geometry !== backdropClipGeometry) {
+            backdropClip.rewind()
+            backdropClip.addRoundRect(
+                0f,
+                0f,
+                geometry.width,
+                geometry.height,
+                geometry.cornerRadii,
+                Path.Direction.CW,
+            )
+            backdropClipGeometry = geometry
+        }
+        return backdropClip
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -479,3 +721,7 @@ internal class HostNode(
  */
 internal fun isProjectableFlatPlaneTransform(values: FloatArray): Boolean =
     values.size == 16 && values.all(Float::isFinite)
+
+/** True when partial alpha must apply to the composited node, not per draw; a count of 2 means "several". */
+internal fun drawsOverlap(boxPaintLayers: Int, childDraws: Int): Boolean =
+    boxPaintLayers + childDraws > 1

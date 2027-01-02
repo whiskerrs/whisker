@@ -4,6 +4,8 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+use whisker::__module::OBJECT;
+use whisker::runtime::MODULE_VIEW_ELEMENT_NAME;
 use whisker_engine::FrameSink;
 use whisker_protocol::{
     ApplyResult, ElementRegistration, ElementTypeId, FrameMode, FramePacket, NodeId, Operation,
@@ -11,12 +13,11 @@ use whisker_protocol::{
 };
 
 use crate::application::{request_frame, request_urgent_frame};
+use crate::elements::{WebElementFactory, WebEventEmitter, WebNativeElement, WebNativeEvent};
+use crate::module_object::JsView;
 use crate::scene::element_registry::DomElementRegistry;
 use crate::scene::resource_store::WebResourceStore;
-use crate::{
-    WebElementFactory, WebElementFactoryKind, WebError, WebEventEmitter, WebNativeElement,
-    WebNativeEvent, WhiskerValue, isolates_element_failures, js_error, paint, px, set_style,
-};
+use crate::{WebError, WhiskerValue, js_error, paint, px, set_style};
 
 struct ScrollListener {
     element: web_sys::Element,
@@ -65,7 +66,8 @@ pub(crate) struct DomFrameSink {
     box_paints: HashMap<NodeId, whisker_protocol::BoxPaint>,
     resources: WebResourceStore,
     text_nodes: HashMap<NodeId, web_sys::Element>,
-    native_nodes: HashMap<NodeId, WebNativeNode>,
+    native_nodes: HashMap<NodeId, Box<dyn WebNativeElement>>,
+    views: HashMap<NodeId, JsView>,
     presentation_pool: HashMap<ElementTypeId, Vec<PooledWebPresentation>>,
     event_masks: HashMap<NodeId, Rc<Cell<u64>>>,
     scroll_listeners: HashMap<NodeId, Vec<ScrollListener>>,
@@ -76,12 +78,7 @@ pub(crate) struct DomFrameSink {
 
 struct PooledWebPresentation {
     element: web_sys::Element,
-    native: Option<Box<dyn WebNativeElement>>,
-}
-
-enum WebNativeNode {
-    Active(Box<dyn WebNativeElement>),
-    Failed,
+    native: Box<dyn WebNativeElement>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +137,7 @@ impl DomFrameSink {
             resources,
             text_nodes: HashMap::new(),
             native_nodes: HashMap::new(),
+            views: HashMap::new(),
             presentation_pool: HashMap::new(),
             event_masks: HashMap::new(),
             scroll_listeners: HashMap::new(),
@@ -186,14 +184,6 @@ impl DomFrameSink {
                 },
             )
             .collect()
-    }
-
-    pub(crate) fn register_resource_url(
-        &self,
-        resource: whisker_protocol::ResourceId,
-        url: impl Into<String>,
-    ) -> Result<(), WebError> {
-        self.resources.register_url(resource, url)
     }
 
     fn validate_frame(&self, packet: &FramePacket) -> Result<(), WebError> {
@@ -258,8 +248,46 @@ impl DomFrameSink {
         if packet.header.mode == FrameMode::Snapshot {
             self.reset_presentation();
         }
+        let mut has_views = false;
         for operation in &packet.operations {
-            self.apply_operation(operation)?;
+            if view_prop(operation).or(view_operation(operation)).is_some() {
+                has_views = true;
+            } else {
+                self.apply_operation(operation)?;
+            }
+        }
+        if has_views {
+            self.apply_views(&packet.operations)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the props of Views, reports them as applied, and then runs the operations.
+    fn apply_views(&mut self, operations: &[Operation]) -> Result<(), WebError> {
+        let mut changed = Vec::new();
+        for (node, member, value) in operations.iter().filter_map(view_prop) {
+            if member == OBJECT {
+                let parent = self.node(node)?;
+                self.views.insert(node, JsView::create(value, &parent));
+            }
+            let Some(view) = self.views.get(&node) else {
+                continue;
+            };
+            if member != OBJECT {
+                view.run(member, value);
+            }
+            if !view.has_new_props.replace(true) {
+                changed.push(node);
+            }
+        }
+        for view in changed.iter().filter_map(|node| self.views.get(node)) {
+            view.has_new_props.set(false);
+            view.props_applied();
+        }
+        for (node, member, value) in operations.iter().filter_map(view_operation) {
+            if let Some(view) = self.views.get(&node) {
+                view.run(member, value);
+            }
         }
         Ok(())
     }
@@ -274,6 +302,7 @@ impl DomFrameSink {
         self.box_paints.clear();
         self.text_nodes.clear();
         self.native_nodes.clear();
+        self.views.clear();
         self.event_masks.clear();
         self.scroll_listeners.clear();
         self.pointer_captures.clear();
@@ -334,56 +363,26 @@ impl DomFrameSink {
                     .presentation_pool
                     .get_mut(element_type)
                     .and_then(Vec::pop);
-                let mut native_failed = false;
                 let (element, native) = if let Some(pooled) = pooled {
                     reset_pooled_element(&pooled.element)?;
                     (pooled.element, pooled.native)
                 } else {
-                    match &binding.factory {
-                        WebElementFactoryKind::Tag(tag_name) => (
-                            self.document
-                                .create_element(tag_name)
-                                .map_err(|error| js_error("create Whisker DOM node", error))?,
-                            None,
-                        ),
-                        WebElementFactoryKind::Native(create) => {
-                            match create(&self.document, emitter.clone()) {
-                                Ok(native) => (native.element(), Some(native)),
-                                Err(error) => {
-                                    if !isolates_element_failures(&binding.registration.name) {
-                                        return Err(js_error(
-                                            "create built-in Whisker DOM element",
-                                            error,
-                                        ));
-                                    }
-                                    Self::log_native_failure(
-                                        &binding.registration.name,
-                                        "create element",
-                                        &error,
-                                    );
-                                    native_failed = true;
-                                    (
-                                        self.document.create_element("div").map_err(|error| {
-                                            js_error("create failed-element placeholder", error)
-                                        })?,
-                                        None,
-                                    )
-                                }
-                            }
-                        }
-                        WebElementFactoryKind::Declared(_) => {
-                            unreachable!("DOM declared factory was not bound at bootstrap")
-                        }
-                    }
+                    let native = (binding.create)(&self.document, emitter.clone())
+                        .map_err(|error| js_error("create Whisker DOM element", error))?;
+                    (native.element(), native)
                 };
                 element
                     .set_attribute("data-whisker-node", &node.get().to_string())
                     .map_err(|error| js_error("mark Whisker DOM node", error))?;
-                element
-                    .set_attribute("data-whisker-content", binding.factory.name())
-                    .map_err(|error| js_error("mark Whisker DOM element content", error))?;
                 set_style(&element, "position", "absolute")?;
                 set_style(&element, "box-sizing", "border-box")?;
+                if binding.registration.name == MODULE_VIEW_ELEMENT_NAME {
+                    // An inline element would leave room for a baseline.
+                    set_style(&element, "display", "flex")?;
+                    // Rounds the content like CSS rounds a replaced element.
+                    set_style(&element, "overflow", "clip")?;
+                    set_style(&element, "overflow-clip-margin", "content-box")?;
+                }
                 if binding.scroll_content {
                     set_style(&element, "overflow-x", "hidden")?;
                     set_style(&element, "overflow-y", "auto")?;
@@ -445,12 +444,7 @@ impl DomFrameSink {
                 self.nodes.insert(*node, element);
                 self.node_types.insert(*node, *element_type);
                 self.event_masks.insert(*node, event_mask);
-                if let Some(native) = native {
-                    self.native_nodes
-                        .insert(*node, WebNativeNode::Active(native));
-                } else if native_failed {
-                    self.native_nodes.insert(*node, WebNativeNode::Failed);
-                }
+                self.native_nodes.insert(*node, native);
             }
             Operation::DeleteNode { node } => self.delete_subtree(*node),
             Operation::InsertChild {
@@ -521,8 +515,10 @@ impl DomFrameSink {
                     .node_types
                     .get(node)
                     .ok_or_else(|| WebError(format!("missing DOM element type for {node:?}")))?;
-                let scroll_content = self.elements.binding(element_type)?.scroll_content;
-                paint::clip::apply(&element, *clip, scroll_content)?;
+                let binding = self.elements.binding(element_type)?;
+                if binding.registration.name != MODULE_VIEW_ELEMENT_NAME {
+                    paint::clip::apply(&element, *clip, binding.scroll_content)?;
+                }
             }
             Operation::SetTransform { node, transform } => {
                 paint::transform::apply(&self.node(*node)?, *transform)?;
@@ -568,27 +564,11 @@ impl DomFrameSink {
                     .and_then(|id| self.prepared_paragraphs.borrow().get(&id).cloned());
                 paint::text::apply_prepared(&text, content, prepared.as_ref())?;
             }
-            Operation::SetTextStyle { node, style } => {
-                let element_type = self.node_types.get(node).copied().ok_or_else(|| {
-                    WebError(format!("DOM projection is missing node {}", node.get()))
-                })?;
-                let registration = &self.elements.binding(element_type)?.registration;
-                if !registration.text_style {
-                    return Err(WebError(format!(
-                        "DOM Host received text style for non-consuming node {}",
-                        node.get()
-                    )));
-                }
-                let result = match self.native_nodes.get_mut(node) {
-                    Some(WebNativeNode::Active(native)) => native.set_text_style(style),
-                    Some(WebNativeNode::Failed) => return Ok(()),
-                    None => {
-                        return Err(WebError(format!("DOM node {} is not native", node.get())));
-                    }
-                };
-                if let Err(error) = result {
-                    self.handle_native_failure(*node, element_type, "set text style", error)?;
-                }
+            Operation::SetTextStyle { node, .. } => {
+                return Err(WebError(format!(
+                    "DOM Host received text style for non-consuming node {}",
+                    node.get()
+                )));
             }
             Operation::SetAccessibility {
                 node,
@@ -633,16 +613,9 @@ impl DomFrameSink {
                         schema.name, schema.value
                     )));
                 }
-                let result = match self.native_nodes.get_mut(node) {
-                    Some(WebNativeNode::Active(native)) => native.set_property(*property, value),
-                    Some(WebNativeNode::Failed) => return Ok(()),
-                    None => {
-                        return Err(WebError(format!("DOM node {} is not native", node.get())));
-                    }
-                };
-                if let Err(error) = result {
-                    self.handle_native_failure(*node, element_type, "set property", error)?;
-                }
+                self.native_node(*node)?
+                    .set_property(*property, value)
+                    .map_err(|error| js_error("set property of a Whisker DOM element", error))?;
             }
             Operation::ClearProperty { node, property } => {
                 let element_type = *self.node_types.get(node).ok_or_else(|| {
@@ -656,16 +629,9 @@ impl DomFrameSink {
                         property.get()
                     ))
                 })?;
-                let result = match self.native_nodes.get_mut(node) {
-                    Some(WebNativeNode::Active(native)) => native.clear_property(*property),
-                    Some(WebNativeNode::Failed) => return Ok(()),
-                    None => {
-                        return Err(WebError(format!("DOM node {} is not native", node.get())));
-                    }
-                };
-                if let Err(error) = result {
-                    self.handle_native_failure(*node, element_type, "clear property", error)?;
-                }
+                self.native_node(*node)?
+                    .clear_property(*property)
+                    .map_err(|error| js_error("clear property of a Whisker DOM element", error))?;
             }
             Operation::SetEventMask { node, event_mask } => {
                 self.event_masks
@@ -698,18 +664,9 @@ impl DomFrameSink {
                         schema.name, schema.arguments
                     )));
                 }
-                let result = match self.native_nodes.get_mut(node) {
-                    Some(WebNativeNode::Active(native)) => {
-                        native.invoke_command(*command, arguments)
-                    }
-                    Some(WebNativeNode::Failed) => return Ok(()),
-                    None => {
-                        return Err(WebError(format!("DOM node {} is not native", node.get())));
-                    }
-                };
-                if let Err(error) = result {
-                    self.handle_native_failure(*node, element_type, "invoke command", error)?;
-                }
+                self.native_node(*node)?
+                    .invoke_command(*command, arguments)
+                    .map_err(|error| js_error("invoke command of a Whisker DOM element", error))?;
             }
             Operation::SetPointerCapture { node, pointer } => {
                 let element = self.node(*node)?;
@@ -741,33 +698,10 @@ impl DomFrameSink {
             .ok_or_else(|| WebError(format!("DOM projection is missing node {}", node.get())))
     }
 
-    fn handle_native_failure(
-        &mut self,
-        node: NodeId,
-        element_type: ElementTypeId,
-        action: &str,
-        error: wasm_bindgen::JsValue,
-    ) -> Result<(), WebError> {
-        let binding = self.elements.binding(element_type)?;
-        let element_name = binding.registration.name.as_str();
-        if !isolates_element_failures(element_name) {
-            return Err(WebError(format!(
-                "built-in DOM element `{element_name}` failed to {action}: {error:?}"
-            )));
-        }
-        Self::log_native_failure(element_name, action, &error);
-        self.native_nodes.insert(node, WebNativeNode::Failed);
-        Ok(())
-    }
-
-    fn log_native_failure(element_name: &str, action: &str, error: &wasm_bindgen::JsValue) {
-        web_sys::console::error_2(
-            &format!(
-                "Disabled `{element_name}` after it failed to {action}; common presentation remains active"
-            )
-            .into(),
-            error,
-        );
+    fn native_node(&mut self, node: NodeId) -> Result<&mut Box<dyn WebNativeElement>, WebError> {
+        self.native_nodes
+            .get_mut(&node)
+            .ok_or_else(|| WebError(format!("DOM projection is missing node {}", node.get())))
     }
 
     fn sync_layout(&self, node: NodeId) -> Result<(), WebError> {
@@ -932,17 +866,13 @@ impl DomFrameSink {
             self.layouts.remove(&node);
             self.box_paints.remove(&node);
             self.text_nodes.remove(&node);
-            let native = self
-                .native_nodes
-                .remove(&node)
-                .and_then(|native| match native {
-                    WebNativeNode::Active(native) => Some(native),
-                    WebNativeNode::Failed => None,
-                });
+            self.views.remove(&node);
+            let native = self.native_nodes.remove(&node);
             self.event_masks.remove(&node);
             self.scroll_listeners.remove(&node);
             self.dirty_scroll_offsets.borrow_mut().remove(&node);
-            if let (Some(element), Some(element_type)) = (element, element_type)
+            if let (Some(element), Some(element_type), Some(native)) =
+                (element, element_type, native)
                 && self.elements.binding(element_type).is_ok_and(|binding| {
                     matches!(
                         binding.registration.name.as_str(),
@@ -970,6 +900,30 @@ impl DomFrameSink {
                 let _ = element.release_pointer_capture(pointer_id);
             }
         }
+    }
+}
+
+type ViewMember<'a> = (NodeId, u32, &'a WhiskerValue);
+
+fn view_prop(operation: &Operation) -> Option<ViewMember<'_>> {
+    match operation {
+        Operation::SetProperty {
+            node,
+            property,
+            value,
+        } => Some((*node, property.as_view_member()?, value)),
+        _ => None,
+    }
+}
+
+fn view_operation(operation: &Operation) -> Option<ViewMember<'_>> {
+    match operation {
+        Operation::InvokeCommand {
+            node,
+            command,
+            arguments,
+        } => Some((*node, command.as_view_member()?, arguments)),
+        _ => None,
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::module_object::ViewMeasure;
 
 impl DynRenderer for SurfaceRuntime {
     fn create_element(&self, tag: ElementTag) -> Element {
@@ -23,45 +24,12 @@ impl DynRenderer for SurfaceRuntime {
         }
     }
 
-    fn create_element_by_schema(&self, schema: &ElementSchema) -> Element {
-        let mut state = self.state.borrow_mut();
-        let registration = state.registry.registration_for_name(&schema.name);
-        let result = match registration {
-            None => Err(RuntimeBindingError::UnsupportedCustomElement {
-                name: schema.name.clone(),
-            }),
-            Some(registration) if registration.schema() != *schema => Err(
-                RuntimeBindingError::ElementRegistry(ElementRegistryError::ConflictingSchema {
-                    name: schema.name.clone(),
-                }),
-            ),
-            Some(_) => state.allocate_named(&schema.name),
-        };
-        match result {
-            Ok(element) => element,
-            Err(error) => {
-                state.record(Err(error));
-                Element::from_raw(u32::MAX)
-            }
-        }
-    }
-
-    fn set_measurement_builder(
-        &self,
-        handle: Element,
-        builder: crate::module_measurement::MeasurementPayloadBuilder,
-    ) {
-        let mut state = self.state.borrow_mut();
-        let result = state.bind_measurement(handle, builder);
-        state.record(result);
-    }
-
     fn release_element(&self, handle: Element) {
         let mut state = self.state.borrow_mut();
         let result = (|| {
             state.text_layout_observed.remove(&handle);
             state.frame_applied_callbacks.remove(&handle);
-            state.module_measurements.remove(&handle);
+            state.view_measurements.remove(&handle);
             #[cfg(debug_assertions)]
             state
                 .text_style_diagnostics
@@ -110,14 +78,6 @@ impl DynRenderer for SurfaceRuntime {
     fn set_element_id(&self, handle: Element, id: String) {
         let mut state = self.state.borrow_mut();
         let result = state.element_mut(handle).map(|entry| entry.id = id);
-        state.record(result);
-    }
-
-    fn set_dataset(&self, handle: Element, dataset: Dataset) {
-        let mut state = self.state.borrow_mut();
-        let result = state
-            .element_mut(handle)
-            .map(|entry| entry.dataset = dataset.as_map().clone());
         state.record(result);
     }
 
@@ -485,6 +445,36 @@ impl DynRenderer for SurfaceRuntime {
                 Err(message)
             }
         })
+    }
+
+    fn set_view_member(&self, handle: Element, member: u32, value: WhiskerValue) {
+        let mut state = self.state.borrow_mut();
+        let result = (|| {
+            let entry = state.element(handle)?;
+            if let Some(node) = entry.node {
+                let (property, _) = entry.kind.view_property(member);
+                state.surface.set_property(node, property, value)?;
+            }
+            Ok(())
+        })();
+        state.record(result);
+    }
+
+    fn bind_view_styles(&self, handle: Element, styles: ViewStyles) {
+        let mut state = self.state.borrow_mut();
+        let result = state
+            .element_mut(handle)
+            .map(|entry| entry.view_styles = styles)
+            .and_then(|()| state.apply_subtree(handle));
+        state.record(result);
+    }
+
+    fn bind_view_measure(&self, handle: Element, measure: ViewMeasure) {
+        self.state.borrow_mut().bind_view_measure(handle, measure);
+    }
+
+    fn set_view_content(&self, handle: Element, content: WhiskerValue) {
+        self.state.borrow_mut().set_view_content(handle, content);
     }
 
     fn set_root(&self, root: Element) {

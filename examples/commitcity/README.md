@@ -54,6 +54,3 @@ python3 -I optimize.py out/machiya-refine.glb ../assets/models/machiya.glb
 ```
 
 A preview costs 20 Meshy credits and a refine 10.
-
-The models are stored with Git LFS; run `git lfs install` before cloning, or
-`git lfs pull` after, or the build fails to parse them.

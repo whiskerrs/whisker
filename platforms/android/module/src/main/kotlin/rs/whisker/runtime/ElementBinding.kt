@@ -65,9 +65,8 @@ public data class WhiskerCommandBinding(
 /**
  * Rust-owned element registration decoded from a snapshot frame.
  *
- * This is runtime negotiation data, not generated Kotlin source. Host module
- * authors declare names in `ModuleDefinition`; the registry resolves those
- * names to these compact IDs once, before applying frame operations.
+ * The registry resolves the names of the Host's elements to these compact IDs
+ * once, before applying frame operations.
  */
 public class WhiskerElementRegistration(
     public val elementType: Int,

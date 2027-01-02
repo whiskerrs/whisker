@@ -36,7 +36,7 @@ impl DynRenderer for Recorder {
         _: Element,
         _: &str,
         _: BindType,
-        _: Box<dyn Fn(whisker::WhiskerValue) + 'static>,
+        _: Box<dyn Fn(whisker::runtime::value::WhiskerValue) + 'static>,
     ) {
     }
     fn set_root(&self, _: Element) {}

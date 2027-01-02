@@ -19,15 +19,18 @@
 //! process-wide coordinator. Each registered runtime is woken and
 //! consumes every patch generation at the top of its own Host-driven
 //! transaction. The coordinator serialises `subsecond::apply_patch`
-//! process-wide while every runtime independently remounts the affected
-//! component sites (or its root application when required).
+//! process-wide. The first window that observes a patch remounts the
+//! affected component sites of all windows; each window remounts its own
+//! root application when required.
 //!
 //! The receiver retries on disconnect with a small backoff so a
 //! `whisker run` restart on the host doesn't require restarting the
 //! app on the device. Authentication and protocol failures are written
 //! to stderr once per distinct reason; an unreachable server is not.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -91,28 +94,43 @@ pub struct NativeHotReloadRegistration {
 /// component reflection, and root fallback therefore have one implementation.
 pub struct NativeHotReload {
     registration: NativeHotReloadRegistration,
-    application: fn() -> Element,
+    content: Rc<dyn Fn() -> Element>,
     application_hash: fn() -> u64,
     mounted_hash: u64,
+    seen_generation: u64,
 }
+
+/// The patches that reached the components of all windows on this thread.
+#[derive(Clone, Copy)]
+struct Reflected {
+    components: u64,
+    /// The last patch that remounting components could not show.
+    needs_root: u64,
+}
+
+thread_local!(static REFLECTED: Cell<Reflected> = const {
+    Cell::new(Reflected { components: 0, needs_root: 0 })
+});
 
 impl NativeHotReload {
     /// Registers a mounted runtime with the process coordinator.
     pub fn new(
         wake: RuntimeWakeHandle,
-        application: fn() -> Element,
+        content: Rc<dyn Fn() -> Element>,
         application_hash: fn() -> u64,
     ) -> Self {
+        let registration = register_native_runtime(wake);
         Self {
-            registration: register_native_runtime(wake),
-            application,
+            seen_generation: registration.seen_generation(),
+            registration,
+            content,
             application_hash,
             mounted_hash: application_hash(),
         }
     }
 
     /// Applies and reflects any patch not yet observed by `runtime`.
-    pub fn apply(&mut self, runtime: &mut RuntimeInstance) -> Result<bool, String> {
+    pub fn apply(&mut self, runtime: &RuntimeInstance) -> Result<bool, String> {
         runtime.set_frame_timing(crate::trace::enabled());
         let Some(update) = self.registration.poll()? else {
             return Ok(false);
@@ -120,17 +138,27 @@ impl NativeHotReload {
         let current_hash = (self.application_hash)();
         let mut remount_root = update.requires_root_remount || current_hash != self.mounted_hash;
         if !remount_root {
-            let stats = runtime
-                .remount_changed_components()
-                .map_err(|error| error.to_string())?;
-            remount_root = stats.remounted == 0 || stats.layout_changed > 0;
+            if REFLECTED.get().components < update.generation {
+                let stats = runtime
+                    .remount_changed_components()
+                    .map_err(|error| error.to_string())?;
+                let mut reflected = REFLECTED.get();
+                reflected.components = update.generation;
+                if stats.remounted == 0 || stats.layout_changed > 0 {
+                    reflected.needs_root = update.generation;
+                }
+                REFLECTED.set(reflected);
+            }
+            remount_root = REFLECTED.get().needs_root > self.seen_generation;
         }
         if remount_root {
+            let content = Rc::clone(&self.content);
             runtime
-                .remount_root(self.application)
+                .remount_root(move || content())
                 .map_err(|error| error.to_string())?;
         }
         self.mounted_hash = current_hash;
+        self.seen_generation = update.generation;
         Ok(true)
     }
 
@@ -143,6 +171,13 @@ impl NativeHotReload {
 }
 
 impl NativeHotReloadRegistration {
+    fn seen_generation(&self) -> u64 {
+        let coordinator = COORDINATOR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        coordinator.subscribers[&self.id].seen_generation
+    }
+
     /// Applies a queued process patch at this Host transaction's safe point,
     /// then returns the code updates this runtime has not reflected yet.
     pub fn poll(&mut self) -> Result<Option<NativeCodeUpdate>, String> {
@@ -937,10 +972,100 @@ fn parse_patch_frame(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use whisker_engine::whisker_protocol::SurfaceId;
+    use whisker_engine::whisker_style::StyleEnvironment;
+    use whisker_runtime::element::ElementTag;
+    use whisker_runtime::reactive::mount_component_remountable;
+    use whisker_runtime::view::{append_child, create_element};
+    use whisker_runtime::{RuntimeContext, SurfaceRuntime};
+
     use super::*;
+
+    static COORDINATOR_IN_USE: Mutex<()> = Mutex::new(());
+
+    thread_local! {
+        static APPS: Cell<usize> = const { Cell::new(0) };
+        static PARTS: Cell<usize> = const { Cell::new(0) };
+        static PART_HASH: Cell<u64> = const { Cell::new(1) };
+    }
+
+    fn application() -> Element {
+        APPS.set(APPS.get() + 1);
+        let part = mount_component_remountable(
+            0x1234 as *const (),
+            || {
+                PARTS.set(PARTS.get() + 1);
+                create_element(ElementTag::View)
+            },
+            Box::new(|| 0),
+            Box::new(|| PART_HASH.get()),
+        );
+        let root = create_element(ElementTag::View);
+        append_child(root, part);
+        root
+    }
+
+    /// Lets both windows observe one more patch. Returns how often the application and its
+    /// component ran for it.
+    fn patch(windows: &mut [(RuntimeInstance, NativeHotReload); 2]) -> (usize, usize) {
+        let before = (APPS.get(), PARTS.get());
+        let mut coordinator = COORDINATOR.lock().unwrap();
+        coordinator.generation += 1;
+        let generation = coordinator.generation;
+        coordinator.history.push_back(AppliedPatch {
+            generation,
+            patched_functions: Vec::new(),
+        });
+        drop(coordinator);
+        for (runtime, hot_reload) in windows.iter_mut() {
+            assert_eq!(hot_reload.apply(runtime), Ok(true));
+            assert_eq!(hot_reload.apply(runtime), Ok(false));
+        }
+        (APPS.get() - before.0, PARTS.get() - before.1)
+    }
+
+    #[test]
+    fn a_patch_rebuilds_each_window_of_a_runtime_once() {
+        let _in_use = COORDINATOR_IN_USE.lock().unwrap();
+        *COORDINATOR.lock().unwrap() = Coordinator::default();
+        let app = Rc::new(RuntimeContext::shared(RuntimeWakeHandle::new(|| {})));
+        let mut windows = [51, 52].map(|id| {
+            COORDINATOR.lock().unwrap().subscribers.insert(
+                id,
+                Subscriber {
+                    wake: RuntimeWakeHandle::new(|| {}),
+                    seen_generation: 0,
+                },
+            );
+            let environment = StyleEnvironment::new(100.0, 100.0, 1.0, 14.0);
+            let runtime = RuntimeInstance::with_shared_context(
+                &app,
+                SurfaceRuntime::new(SurfaceId::new(id).unwrap(), environment),
+                RuntimeWakeHandle::new(|| {}),
+            );
+            runtime.mount(application).unwrap();
+            let hot_reload = NativeHotReload {
+                registration: NativeHotReloadRegistration { id },
+                content: Rc::new(application),
+                application_hash: || 0,
+                mounted_hash: 0,
+                seen_generation: 0,
+            };
+            (runtime, hot_reload)
+        });
+
+        PART_HASH.set(2);
+        assert_eq!(patch(&mut windows), (0, 2), "the component changed");
+        assert_eq!(patch(&mut windows), (2, 2), "no component changed");
+        PART_HASH.set(3);
+        assert_eq!(patch(&mut windows), (0, 2), "the component changed again");
+    }
 
     #[test]
     fn every_registered_runtime_observes_a_process_patch_once() {
+        let _in_use = COORDINATOR_IN_USE.lock().unwrap();
         let mut coordinator = COORDINATOR
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

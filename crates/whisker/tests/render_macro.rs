@@ -35,10 +35,6 @@ enum Op {
         id: u32,
         value: String,
     },
-    SetDataset {
-        id: u32,
-        entries: usize,
-    },
     SetAccessibility {
         id: u32,
         label: Option<String>,
@@ -114,12 +110,6 @@ impl DynRenderer for Recorder {
     fn set_element_id(&self, h: Element, value: String) {
         self.log.borrow_mut().push(Op::SetId { id: h.id(), value });
     }
-    fn set_dataset(&self, h: Element, value: Dataset) {
-        self.log.borrow_mut().push(Op::SetDataset {
-            id: h.id(),
-            entries: value.iter().count(),
-        });
-    }
     fn set_accessibility(&self, h: Element, value: Accessibility) {
         self.log.borrow_mut().push(Op::SetAccessibility {
             id: h.id(),
@@ -149,7 +139,7 @@ impl DynRenderer for Recorder {
         h: Element,
         name: &str,
         bind_type: BindType,
-        _cb: Box<dyn Fn(whisker::WhiskerValue) + 'static>,
+        _cb: Box<dyn Fn(whisker::runtime::value::WhiskerValue) + 'static>,
     ) {
         self.log.borrow_mut().push(Op::Event {
             id: h.id(),
@@ -354,7 +344,6 @@ fn common_metadata_uses_structured_renderer_paths() {
         let _ = render! {
             View(
                 id: "banner",
-                dataset: Dataset::new().int("index", 3),
                 accessibility: Accessibility::new().label("Example"),
             )
         };
@@ -370,7 +359,6 @@ fn common_metadata_uses_structured_renderer_paths() {
             id: 0,
             value: "banner".into(),
         }));
-        assert!(ops.contains(&Op::SetDataset { id: 0, entries: 1 }));
         assert!(ops.contains(&Op::SetAccessibility {
             id: 0,
             label: Some("Example".into()),

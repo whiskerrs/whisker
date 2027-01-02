@@ -1,21 +1,21 @@
 use super::*;
 use crate::project::validate::{files, ids, unique_paths};
 use crate::project::{ResourceKind, RustArtifactKind};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 
-pub(in crate::project) fn validate_web(web: &WebProjectIr) -> Result<()> {
+pub(in crate::project) fn validate_web(web: &WebProject) -> Result<()> {
     ensure!(
-        web.wasm.as_ref().context("missing Web wasm build")?.kind == RustArtifactKind::Cdylib,
+        web.wasm.kind == RustArtifactKind::Cdylib,
         "Web wasm artifact must be a cdylib"
     );
-    let document = web.document.as_ref().context("missing Web document")?;
     url_directory(&web.base_path)?;
     files(&web.files)?;
+    unique_paths(web.typescript.keys(), "Web TypeScript")?;
     ids(web.generated_artifacts.keys())?;
     ids(web.service_workers.keys())?;
     unique_paths(
-        std::iter::once(document)
+        std::iter::once(&web.document)
             .chain(web.generated_artifacts.values())
             .chain(web.resources.iter().map(|r| &r.destination))
             .chain(web.manifest.iter().map(|m| &m.path)),
@@ -26,7 +26,7 @@ pub(in crate::project) fn validate_web(web: &WebProjectIr) -> Result<()> {
         !web.html_attributes
             .keys()
             .any(|k| k.eq_ignore_ascii_case("lang")),
-        "html lang is owned by WebProjectIr.lang"
+        "html lang is owned by WebProject.lang"
     );
     let mut bases = 0;
     for list in [&web.head, &web.body_before, &web.body, &web.body_after] {
@@ -113,7 +113,7 @@ pub(super) fn url_directory(value: &str) -> Result<()> {
     );
     Ok(())
 }
-fn distributed(web: &WebProjectIr, path: &ProjectPath) -> bool {
+fn distributed(web: &WebProject, path: &ProjectPath) -> bool {
     web.generated_artifacts.values().any(|p| p == path)
         || web.resources.iter().any(|r| {
             r.destination == *path && r.kind == ResourceKind::File
@@ -158,7 +158,7 @@ fn html(e: &HtmlElement, manifest: bool, bases: &mut usize) -> Result<()> {
         "invalid HTML tag name"
     );
     attributes(&e.attributes)?;
-    ensure!(name != "title", "HTML title is owned by WebProjectIr.title");
+    ensure!(name != "title", "HTML title is owned by WebProject.title");
     if name == "base" {
         *bases += 1;
     }

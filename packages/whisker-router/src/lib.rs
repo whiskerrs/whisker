@@ -57,20 +57,7 @@ pub mod core;
 pub mod plugin;
 pub mod render;
 
-pub use crate::plugin::{RouterPlugin, RouterPluginConfig};
-
-/// Empty visual schema paired with the service-only Web History Host module.
-///
-/// Generated Web Hosts install service and element contributions through one
-/// common module path. Router contributes no custom element, but still uses
-/// that bootstrap seam for its History functions and `popstate` event.
-#[doc(hidden)]
-pub fn __whisker_element_module_definition() -> whisker::ElementModuleDefinition {
-    whisker::ElementModuleDefinition::new(
-        env!("CARGO_PKG_NAME"),
-        std::iter::empty::<whisker::ElementProviderMetadata>(),
-    )
-}
+pub use crate::plugin::RouterPlugin;
 
 /// The declarative route-tree macro — see [`routes`](macro@routes).
 pub use whisker_macros::routes;

@@ -13,9 +13,13 @@ typedef struct WhiskerWindowsAppOptions {
   uint8_t background_rgb[3];
 } WhiskerWindowsAppOptions;
 
-// Initializes the Windows App Runtime and runs one Whisker window until it closes; returns an
-// HRESULT.
+// Initializes the Windows App Runtime and runs the app that `#[whisker::main]` exports until it ends;
+// returns an HRESULT. The options are those of the window that an `app()` with an `Element` fills.
 int32_t whisker_windows_run(const WhiskerWindowsAppOptions* options);
+
+// Runs `work` on the UI thread's DispatcherQueue. Can be called from any thread, and does nothing
+// while no application runs.
+void whisker_windows_post(void (*work)(void));
 
 #ifdef __cplusplus
 }

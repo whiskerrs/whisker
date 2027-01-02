@@ -1,0 +1,13 @@
+import { {{name}}Spec, type ViewContext } from "./whisker.js";
+
+export class {{name}} extends {{name}}Spec {
+  readonly view = document.createElement("div");
+
+  constructor(_context: ViewContext) {
+    super();
+  }
+
+  setHighlighted(highlighted: boolean) {
+    this.view.style.backgroundColor = highlighted ? "darkorange" : "lightgray";
+  }
+}

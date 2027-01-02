@@ -74,11 +74,7 @@ fn disjoint_inline_fragments_route_through_logical_capture_and_catch() {
     let received = Rc::new(RefCell::new(Vec::new()));
     let elements = with_installed_renderer(surface.renderer(), || {
         owner.with(|| {
-            let child = Text::builder()
-                .value("link")
-                .id("link")
-                .dataset(Dataset::new().int("destination", 42))
-                .build();
+            let child = Text::builder().value("link").id("link").build();
             let middle = Text::builder()
                 .id("middle")
                 .body(|body| body.push(child))
@@ -159,10 +155,6 @@ fn disjoint_inline_fragments_route_through_logical_capture_and_catch() {
         );
         for event in events {
             assert_eq!(event.target.id, "link");
-            assert_eq!(
-                event.target.dataset.get("destination"),
-                Some(&WhiskerValue::Int(42))
-            );
         }
     }
     with_installed_renderer(surface.renderer(), || {
