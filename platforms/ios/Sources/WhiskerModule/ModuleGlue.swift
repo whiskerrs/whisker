@@ -140,7 +140,7 @@ public enum ModuleGlue {
         }
     }
 
-    /// Applies the `WHISKER_OP_VIEWS` of a frame, whose format `whisker_mobile.h` describes.
+    /// Applies the part of a frame for the Views, whose format `frame_bytes.rs` describes.
     /// `find` returns the View of a node, `container` the place for its children when it can have
     /// them, and `place` puts a new one there.
     public static func applyViews(

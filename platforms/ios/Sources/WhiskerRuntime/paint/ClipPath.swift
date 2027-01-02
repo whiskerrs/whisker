@@ -34,7 +34,7 @@ enum HostClipPath {
 
 struct HostPathCommand {
     let kind: UInt32
-    let points: [WhiskerMobileLengthPercentage]
+    let points: [HostLengthPercentage]
 }
 
 struct HostPathClipPath {
@@ -74,9 +74,9 @@ struct HostPathClipPath {
 /// Rounded inset basic shape copied out of the borrowed mobile ABI payload.
 struct HostInsetClipPath {
     let referenceBox: HostClipReferenceBox
-    let edges: [WhiskerMobileLengthPercentage]
-    let radiiHorizontal: [WhiskerMobileLengthPercentage]
-    let radiiVertical: [WhiskerMobileLengthPercentage]
+    let edges: [HostLengthPercentage]
+    let radiiHorizontal: [HostLengthPercentage]
+    let radiiVertical: [HostLengthPercentage]
 
     func path(in bounds: CGRect, contentBox: CGRect, painter: HostBoxPainter) -> CGPath {
         let reference = switch referenceBox {
@@ -106,9 +106,9 @@ struct HostInsetClipPath {
 
 struct HostCircleClipPath {
     let referenceBox: HostClipReferenceBox
-    let radius: WhiskerMobileLengthPercentage
-    let centerX: WhiskerMobileLengthPercentage
-    let centerY: WhiskerMobileLengthPercentage
+    let radius: HostLengthPercentage
+    let centerX: HostLengthPercentage
+    let centerY: HostLengthPercentage
 
     func path(in bounds: CGRect, contentBox: CGRect, painter: HostBoxPainter) -> CGPath {
         let reference = clipReferenceBox(referenceBox, bounds, contentBox, painter)
@@ -124,10 +124,10 @@ struct HostCircleClipPath {
 
 struct HostEllipseClipPath {
     let referenceBox: HostClipReferenceBox
-    let radiusX: WhiskerMobileLengthPercentage
-    let radiusY: WhiskerMobileLengthPercentage
-    let centerX: WhiskerMobileLengthPercentage
-    let centerY: WhiskerMobileLengthPercentage
+    let radiusX: HostLengthPercentage
+    let radiusY: HostLengthPercentage
+    let centerX: HostLengthPercentage
+    let centerY: HostLengthPercentage
 
     func path(in bounds: CGRect, contentBox: CGRect, painter: HostBoxPainter) -> CGPath {
         let reference = clipReferenceBox(referenceBox, bounds, contentBox, painter)
@@ -155,6 +155,6 @@ private func clipReferenceBox(
     }
 }
 
-private func resolve(_ value: WhiskerMobileLengthPercentage, axis: CGFloat) -> CGFloat {
+private func resolve(_ value: HostLengthPercentage, axis: CGFloat) -> CGFloat {
     CGFloat(value.length) + CGFloat(value.fraction) * axis
 }

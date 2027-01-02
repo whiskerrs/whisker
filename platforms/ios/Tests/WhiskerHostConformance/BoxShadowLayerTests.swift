@@ -12,7 +12,7 @@ final class BoxShadowLayerTests: XCTestCase {
         let node = WhiskerNodeView(element: WhiskerBuiltInElements.viewName)
         container.addSubview(node)
         node.setLayoutFrame(CGRect(x: 50, y: 80, width: 100, height: 60))
-        let paint = HostBoxPaint(WhiskerMobileBoxPaint())
+        let paint = FrameBoxPaint().host
         node.paint = paint
         node.boxPainter.update(paint, bounds: node.bounds)
         node.boxPaintDidChange()

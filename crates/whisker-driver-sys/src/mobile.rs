@@ -55,10 +55,6 @@ pub const MODULE_ANSWER_UTF16: u32 = 2;
 /// Only for `whisker_module_finish`: the answer is the integer, or there is none.
 pub const MODULE_ANSWER_NONE: u32 = 3;
 
-pub const APPLY_ACCEPTED: u8 = 0;
-pub const APPLY_NEED_SNAPSHOT: u8 = 1;
-pub const APPLY_REJECTED: u8 = 2;
-
 pub const FRAME_SNAPSHOT: u8 = 0;
 pub const FRAME_DELTA: u8 = 1;
 
@@ -90,17 +86,6 @@ pub const OP_IMAGE_RENDERING: u32 = 25;
 pub const OP_CURSOR: u32 = 26;
 pub const OP_TEXT_STYLE: u32 = 27;
 pub const OP_ACCESSIBILITY: u32 = 28;
-/// Comes last in a frame. The payload is `payload_count` bytes: a record for each prop and then
-/// each operation of a `#[whisker::view]`, in the order they apply.
-///
-/// A record is the node (`u64`), the member (`u32`, with the highest bit set for an operation),
-/// the length of the rest (`u32`) and the arguments. A `bool` takes one byte, a number eight and
-/// a text four for its length plus its UTF-8 bytes. A `&[u8]` is like a text. A `Vec` has four for
-/// its length in bytes and four for the number of its items, which are packed like the fields of
-/// data. Everything is little-endian and packed.
-///
-/// The last argument of an `async` operation is the number of the call. Member 2 cancels a call.
-pub const OP_VIEWS: u32 = 29;
 
 pub const IMAGE_RENDERING_AUTO: i32 = 0;
 pub const IMAGE_RENDERING_PIXELATED: i32 = 1;
@@ -115,8 +100,6 @@ pub const BACKGROUND_SIZE_AUTO: u32 = 0;
 pub const BACKGROUND_SIZE_EXPLICIT: u32 = 1;
 pub const BACKGROUND_SIZE_COVER: u32 = 2;
 pub const BACKGROUND_SIZE_CONTAIN: u32 = 3;
-pub const BACKGROUND_SIZE_WIDTH: u32 = 4;
-pub const BACKGROUND_SIZE_HEIGHT: u32 = 5;
 
 pub const BACKGROUND_REPEAT_REPEAT: u32 = 0;
 pub const BACKGROUND_REPEAT_NO_REPEAT: u32 = 1;
@@ -135,8 +118,6 @@ pub const CLIP_SHAPE_INSET: u32 = 0;
 pub const CLIP_SHAPE_CIRCLE: u32 = 1;
 pub const CLIP_SHAPE_ELLIPSE: u32 = 2;
 pub const CLIP_SHAPE_PATH: u32 = 3;
-pub const FILL_RULE_NON_ZERO: u32 = 0;
-pub const FILL_RULE_EVEN_ODD: u32 = 1;
 pub const PATH_MOVE_TO: u32 = 0;
 pub const PATH_LINE_TO: u32 = 1;
 pub const PATH_QUADRATIC_TO: u32 = 2;
@@ -188,180 +169,6 @@ pub struct MobileHostCapabilities {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MobileRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MobileLayoutGeometry {
-    pub border: MobileRect,
-    pub content: MobileRect,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileColor {
-    /// 0 = named, 1 = sRGBA. Named colors borrow `name`.
-    pub kind: u32,
-    pub red: u8,
-    pub green: u8,
-    pub blue: u8,
-    pub _pad: u8,
-    pub alpha: f32,
-    pub name: WhiskerStringRef,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MobileLengthPercentage {
-    pub length: f32,
-    pub fraction: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileBoxPaint {
-    pub background: MobileColor,
-    pub widths: [MobileLengthPercentage; 4],
-    pub colors: [MobileColor; 4],
-    pub styles: [u32; 4],
-    pub radii_horizontal: [MobileLengthPercentage; 4],
-    pub radii_vertical: [MobileLengthPercentage; 4],
-}
-
-/// One resolved box shadow. Arrays are ordered front to back.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileBoxShadow {
-    pub offset_x: f32,
-    pub offset_y: f32,
-    pub blur_radius: f32,
-    pub spread_radius: f32,
-    pub color: MobileColor,
-    pub inset: u8,
-    pub _pad: [u8; 7],
-}
-
-/// One rounded inset basic shape. Arrays use CSS top/right/bottom/left and
-/// top-left/top-right/bottom-right/bottom-left ordering respectively.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileClipInset {
-    pub edges: [MobileLengthPercentage; 4],
-    pub radii_horizontal: [MobileLengthPercentage; 4],
-    pub radii_vertical: [MobileLengthPercentage; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileClipCircle {
-    pub radius: MobileLengthPercentage,
-    pub center_x: MobileLengthPercentage,
-    pub center_y: MobileLengthPercentage,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileClipEllipse {
-    pub radius_x: MobileLengthPercentage,
-    pub radius_y: MobileLengthPercentage,
-    pub center_x: MobileLengthPercentage,
-    pub center_y: MobileLengthPercentage,
-}
-
-/// One fixed-width absolute path command. Point slots are x/y pairs: one for
-/// move/line, two for quadratic, and three for cubic commands.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MobilePathCommand {
-    pub kind: u32,
-    pub _reserved: u32,
-    pub points: [MobileLengthPercentage; 6],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileClipPathCommands {
-    pub fill_rule: u32,
-    pub _reserved: u32,
-    pub commands: *const MobilePathCommand,
-    pub command_count: usize,
-}
-
-/// One typed clip path. `payload` points to the shape selected by `shape_kind`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileClipPath {
-    pub reference_box: u32,
-    pub shape_kind: u32,
-    pub payload: *const c_void,
-    pub payload_count: usize,
-}
-
-/// One explicit color stop shared by the additive gradient ABI subsets.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileGradientStop {
-    pub color: MobileColor,
-    pub position: MobileLengthPercentage,
-}
-
-/// One explicit, non-repeating elliptical radial gradient.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileRadialGradient {
-    pub center_x: MobileLengthPercentage,
-    pub center_y: MobileLengthPercentage,
-    pub radius_x: MobileLengthPercentage,
-    pub radius_y: MobileLengthPercentage,
-    pub stops: *const MobileGradientStop,
-    pub stop_count: usize,
-}
-
-/// One non-repeating conic gradient with explicit fractional stops.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileConicGradient {
-    pub center_x: MobileLengthPercentage,
-    pub center_y: MobileLengthPercentage,
-    pub stops: *const MobileGradientStop,
-    pub stop_count: usize,
-}
-
-/// One typed gradient image nested in [`MobileBackgroundLayer`].
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileBackgroundImage {
-    pub kind: u32,
-    pub scalar: f32,
-    pub payload: *const c_void,
-    pub payload_count: usize,
-}
-
-/// One retained background layer with explicit geometry and a typed image.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileBackgroundLayer {
-    pub image: MobileBackgroundImage,
-    pub position_x: MobileLengthPercentage,
-    pub position_y: MobileLengthPercentage,
-    pub size_width: MobileLengthPercentage,
-    pub size_height: MobileLengthPercentage,
-    pub size_kind: u32,
-    pub repeat_x: u32,
-    pub repeat_y: u32,
-    pub origin: u32,
-    pub clip: u32,
-    pub attachment: u32,
-    pub blend_mode: u32,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MobileFontFeature {
     pub tag: [u8; 4],
@@ -373,89 +180,6 @@ pub struct MobileFontFeature {
 pub struct MobileFontVariation {
     pub tag: [u8; 4],
     pub value: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileText {
-    pub paragraph: *const WhiskerValueRaw,
-    pub text: WhiskerStringRef,
-    pub font_families: *const WhiskerStringRef,
-    pub font_family_count: usize,
-    pub font_size: f32,
-    pub font_weight: u16,
-    pub font_style: u8,
-    pub wrap: u8,
-    pub word_break: u8,
-    pub overflow: u8,
-    pub max_lines: u32,
-    pub line_height: f32,
-    pub letter_spacing: f32,
-    pub font_features: *const MobileFontFeature,
-    pub font_feature_count: usize,
-    pub font_variations: *const MobileFontVariation,
-    pub font_variation_count: usize,
-    pub font_optical_sizing: u8,
-    pub _font_pad: [u8; 7],
-    pub color: MobileColor,
-    pub shadow_offset_x: f32,
-    pub shadow_offset_y: f32,
-    pub shadow_blur_radius: f32,
-    pub shadow_flags: u32,
-    pub shadow_color: MobileColor,
-    pub decoration_flags: u32,
-    pub decoration_style: u32,
-    pub decoration_color: MobileColor,
-    pub alignment: u32,
-    pub indent_logical_pixels: f32,
-    pub indent_percentage: f32,
-    pub prepared_content: u64,
-    pub direction: u32,
-    pub _direction_pad: u32,
-}
-
-/// Flat operation envelope. `payload` points to the type selected by `tag`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MobileOperation {
-    pub tag: u32,
-    pub flags: u32,
-    pub node: u64,
-    pub parent: u64,
-    pub child: u64,
-    pub index: u32,
-    pub member: u32,
-    pub integer: i32,
-    pub scalar: f32,
-    pub wide: u64,
-    pub payload: *const c_void,
-    pub payload_count: usize,
-}
-
-#[repr(C)]
-pub struct MobileFrame {
-    pub abi_major: u16,
-    pub abi_minor: u16,
-    pub protocol_major: u16,
-    pub protocol_minor: u16,
-    pub mode: u8,
-    pub _pad: [u8; 7],
-    pub surface: u64,
-    pub scene_epoch: u32,
-    pub viewport_epoch: u32,
-    pub frame_id: u64,
-    pub base_revision: u64,
-    pub target_revision: u64,
-    pub operations: *const MobileOperation,
-    pub operation_count: usize,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MobileApplyResponse {
-    pub status: u8,
-    pub _pad: [u8; 7],
-    pub revision: u64,
 }
 
 #[repr(C)]
@@ -635,7 +359,7 @@ pub struct MobileModuleClass {
             *mut MobileModuleAnswer,
         ),
     >,
-    /// The number of a View's class in `OP_VIEWS`. It has no `call`, and other classes have 0.
+    /// The number of a View's class in a frame. It has no `call`, and other classes have 0.
     pub view: u32,
 }
 
@@ -643,10 +367,8 @@ pub struct MobileModuleClass {
 pub type ResolveModuleCallback = extern "C" fn(*const u8, usize, *mut MobileModuleClass) -> bool;
 
 pub type BootstrapCallback = extern "C" fn(*mut c_void, *const MobileBootstrap) -> bool;
-pub type PresentFrameCallback =
-    extern "C" fn(*mut c_void, *const MobileFrame, *mut MobileApplyResponse) -> bool;
 /// Gets a whole frame, which is borrowed. The Host stops the app when it cannot apply the frame.
-pub type PresentBytesCallback = extern "C" fn(*mut c_void, *const u8, usize);
+pub type PresentFrameCallback = extern "C" fn(*mut c_void, *const u8, usize);
 pub type MeasureCallback = extern "C" fn(
     *mut c_void,
     *const MobileMeasureRequest,
@@ -722,13 +444,6 @@ unsafe extern "C" {
         observe_module: ObserveModuleCallback,
         module_data: *mut c_void,
     ) -> *mut c_void;
-    /// Sends every later frame to `present`, in place of the callback for frames. Must run before
-    /// the first `whisker_view_tick`.
-    pub fn whisker_view_present_bytes(
-        handle: *mut c_void,
-        present: PresentBytesCallback,
-        data: *mut c_void,
-    );
     pub fn whisker_view_tick(
         handle: *mut c_void,
         timestamp_ms: f64,
@@ -893,43 +608,14 @@ mod tests {
     #[test]
     fn mobile_abi_layouts_are_stable_on_64_bit_hosts() {
         if usize::BITS == 64 {
-            assert_eq!(std::mem::size_of::<MobileRect>(), 16);
-            assert_eq!(std::mem::size_of::<MobileOperation>(), 72);
-            assert_eq!(std::mem::size_of::<MobileFrame>(), 72);
-            assert_eq!(std::mem::size_of::<MobileApplyResponse>(), 16);
             assert_eq!(std::mem::size_of::<MobileMemberRegistration>(), 24);
             assert_eq!(std::mem::size_of::<MobileElementRegistration>(), 72);
             assert_eq!(std::mem::size_of::<MobileBootstrap>(), 24);
             assert_eq!(std::mem::size_of::<MobileMeasureRequest>(), 224);
             assert_eq!(std::mem::size_of::<MobileMeasureResponse>(), 96);
-            assert_eq!(std::mem::size_of::<MobileText>(), 256);
-            assert_eq!(std::mem::size_of::<MobileBoxPaint>(), 272);
-            assert_eq!(std::mem::size_of::<MobileBoxShadow>(), 56);
-            assert_eq!(std::mem::size_of::<MobileClipInset>(), 96);
-            assert_eq!(std::mem::size_of::<MobileClipCircle>(), 24);
-            assert_eq!(std::mem::size_of::<MobileClipEllipse>(), 32);
-            assert_eq!(std::mem::size_of::<MobilePathCommand>(), 56);
-            assert_eq!(std::mem::size_of::<MobileClipPathCommands>(), 24);
-            assert_eq!(std::mem::size_of::<MobileClipPath>(), 24);
-            assert_eq!(std::mem::size_of::<MobileGradientStop>(), 40);
-            assert_eq!(std::mem::size_of::<MobileRadialGradient>(), 48);
-            assert_eq!(std::mem::size_of::<MobileConicGradient>(), 32);
-            assert_eq!(std::mem::size_of::<MobileBackgroundImage>(), 24);
-            assert_eq!(std::mem::size_of::<MobileBackgroundLayer>(), 88);
             assert_eq!(std::mem::size_of::<MobileResourceCommand>(), 64);
             assert_eq!(std::mem::size_of::<MobileResourceEvent>(), 56);
-            assert_eq!(std::mem::align_of::<MobileFrame>(), 8);
             assert_eq!(std::mem::align_of::<MobileMeasureRequest>(), 8);
-            assert_eq!(std::mem::offset_of!(MobileOperation, tag), 0);
-            assert_eq!(std::mem::offset_of!(MobileOperation, node), 8);
-            assert_eq!(std::mem::offset_of!(MobileOperation, integer), 40);
-            assert_eq!(std::mem::offset_of!(MobileOperation, wide), 48);
-            assert_eq!(std::mem::offset_of!(MobileOperation, payload), 56);
-            assert_eq!(std::mem::offset_of!(MobileOperation, payload_count), 64);
-            assert_eq!(std::mem::offset_of!(MobileFrame, mode), 8);
-            assert_eq!(std::mem::offset_of!(MobileFrame, surface), 16);
-            assert_eq!(std::mem::offset_of!(MobileFrame, operations), 56);
-            assert_eq!(std::mem::offset_of!(MobileFrame, operation_count), 64);
         }
     }
 }

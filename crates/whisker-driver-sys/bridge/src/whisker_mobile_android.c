@@ -16,7 +16,7 @@ typedef struct { jobject surface; void* runtime; } WhiskerAndroidView;
 static JavaVM* g_vm;
 static jclass g_view_class;
 static jmethodID g_request_frame, g_begin_bootstrap, g_register_element, g_finish_bootstrap;
-static jmethodID g_present_bytes, g_measure_batch;
+static jmethodID g_present_frame, g_measure_batch;
 static jmethodID g_resource_command;
 static jclass g_measure_response_class;
 static jfieldID g_measure_response_longs, g_measure_response_ints, g_measure_response_floats, g_measure_response_paragraphs, g_measure_response_layouts;
@@ -260,24 +260,16 @@ static jobjectArray font_settings(JNIEnv* env,
     return result;
 }
 
-static void present_bytes(void* data, const uint8_t* bytes, size_t count) {
+static void present_frame(void* data, const uint8_t* bytes, size_t count) {
     bool attached;
     JNIEnv* env = whisker_env(&attached);
     jobject view = env != NULL ? local_view(env, data) : NULL;
     if (view == NULL) return;
     jobject frame = (*env)->NewDirectByteBuffer(env, (void*)bytes, (jlong)count);
-    if (frame != NULL) (*env)->CallVoidMethod(env, view, g_present_bytes, frame);
+    if (frame != NULL) (*env)->CallVoidMethod(env, view, g_present_frame, frame);
     clear_exception(env);
     if (frame != NULL) (*env)->DeleteLocalRef(env, frame);
     (*env)->DeleteLocalRef(env, view);
-}
-
-// Only the Windows Host takes frames here; `present_bytes` takes them on Android.
-static bool present_frame(void* data, const WhiskerMobileFrame* frame, WhiskerMobileApplyResponse* response) {
-    (void)data;
-    (void)frame;
-    (void)response;
-    return false;
 }
 
 static bool valid_measure_request(const WhiskerMobileMeasureRequest* r) {
@@ -858,7 +850,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     METHOD(g_begin_bootstrap,"beginBootstrapFromNative","()V")
     METHOD(g_register_element,"registerElementFromNative","(ILjava/lang/String;III[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;[I[I[Ljava/lang/String;)V")
     METHOD(g_finish_bootstrap,"finishBootstrapFromNative","()Z")
-    METHOD(g_present_bytes,"presentBytesFromNative","(Ljava/nio/ByteBuffer;)V")
+    METHOD(g_present_frame,"presentBytesFromNative","(Ljava/nio/ByteBuffer;)V")
     METHOD(g_measure_batch,"measureBatchFromNative","([J[I[F[Ljava/lang/String;[[Ljava/lang/String;[[Ljava/lang/String;[Lrs/whisker/runtime/WhiskerValue;[[B)Lrs/whisker/runtime/measure/HostMeasureBatchResponse;")
     METHOD(g_resource_command,"resourceCommandFromNative","(IIIJJLjava/lang/String;[B)Z")
 #undef METHOD
@@ -888,7 +880,6 @@ JNIEXPORT jlong JNICALL Java_rs_whisker_runtime_WhiskerView_nativeCreate(JNIEnv*
     WhiskerAndroidView* view=calloc(1,sizeof(*view));if(!view)return 0;view->surface=(*env)->NewGlobalRef(env,self);if(!view->surface){free(view);return 0;}
     view->runtime=whisker_view_create(width,height,scale,&capabilities,request_frame,view,bootstrap_host,view,measure_host,view,present_frame,view,resource_command,view,invoke_module,observe_module,view);
     if(!view->runtime){(*env)->DeleteGlobalRef(env,view->surface);free(view);return 0;}
-    whisker_view_present_bytes(view->runtime, present_bytes, view);
     return(jlong)(uintptr_t)view;
 }
 JNIEXPORT jboolean JNICALL Java_rs_whisker_runtime_WhiskerView_nativeTick(JNIEnv* env,jobject self,jlong handle,jdouble timestamp,jfloat width,jfloat height,jfloat scale){(void)env;(void)self;WhiskerAndroidView* view=(void*)(uintptr_t)handle;return view&&view->runtime&&whisker_view_tick(view->runtime,timestamp,width,height,scale)?JNI_TRUE:JNI_FALSE;}

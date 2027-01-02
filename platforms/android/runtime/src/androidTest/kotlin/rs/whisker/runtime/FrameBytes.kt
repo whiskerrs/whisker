@@ -131,8 +131,8 @@ private class Packer {
         }
         floats(numbers, 0..3)
         val size = numbers[8].toInt()
-        val hasWidth = size == MobileAbi.BACKGROUND_SIZE_EXPLICIT || size == MobileAbi.BACKGROUND_SIZE_WIDTH
-        val hasHeight = size == MobileAbi.BACKGROUND_SIZE_EXPLICIT || size == MobileAbi.BACKGROUND_SIZE_HEIGHT
+        val hasWidth = size == MobileAbi.BACKGROUND_SIZE_EXPLICIT || size == BACKGROUND_SIZE_WIDTH
+        val hasHeight = size == MobileAbi.BACKGROUND_SIZE_EXPLICIT || size == BACKGROUND_SIZE_HEIGHT
         out.i32(if (hasWidth || hasHeight) MobileAbi.BACKGROUND_SIZE_EXPLICIT else size)
         out.bool(hasWidth)
         if (hasWidth) floats(numbers, 4..5)
@@ -146,7 +146,7 @@ private class Packer {
         out.i32(numbers[0].toInt())
         out.i32(shape)
         if (shape != MobileAbi.CLIP_SHAPE_PATH) return floats(numbers, 2 until numbers.size)
-        out.bool(numbers[2].toInt() == MobileAbi.FILL_RULE_EVEN_ODD)
+        out.bool(numbers[2] != 0f)
         out.list(List(numbers[3].toInt()) { CLIP_PATH_HEADER_SIZE + it * PATH_COMMAND_PACKED_SIZE }) {
             val kind = numbers[it].toInt()
             out.i32(kind)

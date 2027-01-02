@@ -48,18 +48,18 @@ final class LinearGradientLayerTests: XCTestCase {
     func testOtherBackgroundsStillRasterize() {
         let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
         let tile = HostBackgroundGeometry(
-            positionX: WhiskerMobileLengthPercentage(),
-            positionY: WhiskerMobileLengthPercentage(),
-            sizeWidth: WhiskerMobileLengthPercentage(length: 10, fraction: 0),
-            sizeHeight: WhiskerMobileLengthPercentage(length: 10, fraction: 0),
+            positionX: HostLengthPercentage(),
+            positionY: HostLengthPercentage(),
+            sizeWidth: HostLengthPercentage(length: 10, fraction: 0),
+            sizeHeight: HostLengthPercentage(length: 10, fraction: 0),
             repeatX: .repeat,
             repeatY: .repeat,
             origin: .padding,
             clip: .border
         )
         let contentClip = HostBackgroundGeometry(
-            positionX: WhiskerMobileLengthPercentage(),
-            positionY: WhiskerMobileLengthPercentage(),
+            positionX: HostLengthPercentage(),
+            positionY: HostLengthPercentage(),
             sizeWidth: nil,
             sizeHeight: nil,
             repeatX: .repeat,
@@ -69,10 +69,10 @@ final class LinearGradientLayerTests: XCTestCase {
         )
         let radial = HostBackgroundLayer(
             image: .radial(HostRadialGradient(
-                centerX: WhiskerMobileLengthPercentage(length: 0, fraction: 0.5),
-                centerY: WhiskerMobileLengthPercentage(length: 0, fraction: 0.5),
-                radiusX: WhiskerMobileLengthPercentage(length: 0, fraction: 0.5),
-                radiusY: WhiskerMobileLengthPercentage(length: 0, fraction: 0.5),
+                centerX: HostLengthPercentage(length: 0, fraction: 0.5),
+                centerY: HostLengthPercentage(length: 0, fraction: 0.5),
+                radiusX: HostLengthPercentage(length: 0, fraction: 0.5),
+                radiusY: HostLengthPercentage(length: 0, fraction: 0.5),
                 stops: stops()
             )),
             geometry: .initial
@@ -97,7 +97,7 @@ final class LinearGradientLayerTests: XCTestCase {
         let node = WhiskerNodeView(element: WhiskerBuiltInElements.viewName)
         let bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
         node.setLayoutFrame(bounds)
-        let paint = HostBoxPaint(WhiskerMobileBoxPaint())
+        let paint = FrameBoxPaint().host
         node.paint = paint
         node.boxPainter.update(paint, bounds: node.bounds)
         node.boxPainter.updateBackgroundLayers([linearLayer(angle: 180)])
@@ -181,16 +181,13 @@ final class LinearGradientLayerTests: XCTestCase {
     }
 
     private func stops() -> [HostLinearGradientStop] {
-        [(255, 0, 0, 0), (0, 0, 255, 1)].map { red, green, blue, position in
-            var raw = WhiskerMobileGradientStop()
-            raw.color.kind = 1
-            raw.color.red = UInt8(red)
-            raw.color.green = UInt8(green)
-            raw.color.blue = UInt8(blue)
-            raw.color.alpha = 1
-            raw.position.fraction = Float(position)
-            return HostLinearGradientStop(raw)
-        }
+        [
+            HostLinearGradientStop(
+                color: FrameColor(red: 255, alpha: 1).host, position: HostLengthPercentage()),
+            HostLinearGradientStop(
+                color: FrameColor(blue: 255, alpha: 1).host,
+                position: HostLengthPercentage(fraction: 1)),
+        ]
     }
 
     private func linearLayer(
@@ -210,21 +207,14 @@ final class LinearGradientLayerTests: XCTestCase {
         topLeft: Float? = nil,
         bounds: CGRect
     ) -> HostBoxPainter {
-        var raw = WhiskerMobileBoxPaint()
-        let width = WhiskerMobileLengthPercentage(length: borderWidth, fraction: 0)
-        raw.widths = (width, width, width, width)
-        var color = WhiskerMobileColor()
-        color.kind = 1
-        color.alpha = 1
-        raw.colors = (color, color, color, color)
+        var paint = FrameBoxPaint()
+        paint.widths = four(HostLengthPercentage(length: borderWidth))
+        paint.colors = four(.black)
         // CSS `solid`.
-        raw.styles = (2, 2, 2, 2)
-        let corner = WhiskerMobileLengthPercentage(length: radius, fraction: 0)
-        let first = WhiskerMobileLengthPercentage(length: topLeft ?? radius, fraction: 0)
-        raw.radii_horizontal = (first, corner, corner, corner)
-        raw.radii_vertical = (first, corner, corner, corner)
+        paint.styles = four(2)
+        paint.setRadius(radius, topLeft: topLeft)
         let painter = HostBoxPainter()
-        painter.update(HostBoxPaint(raw), bounds: bounds)
+        painter.update(paint.host, bounds: bounds)
         painter.updateBackgroundLayers(layers)
         return painter
     }

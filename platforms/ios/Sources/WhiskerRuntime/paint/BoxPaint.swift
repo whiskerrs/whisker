@@ -5,13 +5,19 @@ import AppKit
 #endif
 import WhiskerModule
 
+/// Points plus a share of the axis it belongs to.
+struct HostLengthPercentage {
+    var length: Float = 0
+    var fraction: Float = 0
+}
+
 struct HostBoxPaint {
     let background: WhiskerPlatformColor
-    let widths: [WhiskerMobileLengthPercentage]
+    let widths: [HostLengthPercentage]
     let colors: [WhiskerPlatformColor]
     let styles: [UInt32]
-    let radiiHorizontal: [WhiskerMobileLengthPercentage]
-    let radiiVertical: [WhiskerMobileLengthPercentage]
+    let radiiHorizontal: [HostLengthPercentage]
+    let radiiVertical: [HostLengthPercentage]
 }
 
 struct HostBoxShadow: Equatable {
@@ -620,7 +626,7 @@ final class HostBoxPainter {
     }
 }
 
-private func resolve(_ value: WhiskerMobileLengthPercentage, axis: CGFloat) -> CGFloat {
+private func resolve(_ value: HostLengthPercentage, axis: CGFloat) -> CGFloat {
     CGFloat(value.length) + CGFloat(value.fraction) * axis
 }
 

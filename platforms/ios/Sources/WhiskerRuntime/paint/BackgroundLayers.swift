@@ -8,7 +8,7 @@ import WhiskerModule
 
 struct HostLinearGradientStop {
     let color: WhiskerPlatformColor
-    let position: WhiskerMobileLengthPercentage
+    let position: HostLengthPercentage
 }
 
 struct HostLinearGradient {
@@ -118,17 +118,17 @@ struct HostLinearGradientAxis: Equatable {
 }
 
 struct HostRadialGradient {
-    let centerX: WhiskerMobileLengthPercentage
-    let centerY: WhiskerMobileLengthPercentage
-    let radiusX: WhiskerMobileLengthPercentage
-    let radiusY: WhiskerMobileLengthPercentage
+    let centerX: HostLengthPercentage
+    let centerY: HostLengthPercentage
+    let radiusX: HostLengthPercentage
+    let radiusY: HostLengthPercentage
     let stops: [HostLinearGradientStop]
 }
 
 struct HostConicGradient {
     let fromDegrees: CGFloat
-    let centerX: WhiskerMobileLengthPercentage
-    let centerY: WhiskerMobileLengthPercentage
+    let centerX: HostLengthPercentage
+    let centerY: HostLengthPercentage
     let stops: [HostLinearGradientStop]
 }
 
@@ -154,10 +154,10 @@ enum HostBackgroundSize: Equatable {
 }
 
 struct HostBackgroundGeometry {
-    let positionX: WhiskerMobileLengthPercentage
-    let positionY: WhiskerMobileLengthPercentage
-    let sizeWidth: WhiskerMobileLengthPercentage?
-    let sizeHeight: WhiskerMobileLengthPercentage?
+    let positionX: HostLengthPercentage
+    let positionY: HostLengthPercentage
+    let sizeWidth: HostLengthPercentage?
+    let sizeHeight: HostLengthPercentage?
     let repeatX: HostBackgroundRepeat
     let repeatY: HostBackgroundRepeat
     let origin: HostBackgroundBox
@@ -166,10 +166,10 @@ struct HostBackgroundGeometry {
     let intrinsicSize: CGSize?
 
     init(
-        positionX: WhiskerMobileLengthPercentage,
-        positionY: WhiskerMobileLengthPercentage,
-        sizeWidth: WhiskerMobileLengthPercentage?,
-        sizeHeight: WhiskerMobileLengthPercentage?,
+        positionX: HostLengthPercentage,
+        positionY: HostLengthPercentage,
+        sizeWidth: HostLengthPercentage?,
+        sizeHeight: HostLengthPercentage?,
         repeatX: HostBackgroundRepeat,
         repeatY: HostBackgroundRepeat,
         origin: HostBackgroundBox,
@@ -190,8 +190,8 @@ struct HostBackgroundGeometry {
     }
 
     static let initial = HostBackgroundGeometry(
-        positionX: WhiskerMobileLengthPercentage(),
-        positionY: WhiskerMobileLengthPercentage(),
+        positionX: HostLengthPercentage(),
+        positionY: HostLengthPercentage(),
         sizeWidth: nil,
         sizeHeight: nil,
         repeatX: .repeat,
@@ -581,7 +581,7 @@ private struct ResolvedGradient {
 }
 
 private func resolve(
-    _ value: WhiskerMobileLengthPercentage,
+    _ value: HostLengthPercentage,
     extent: CGFloat
 ) -> CGFloat {
     CGFloat(value.length) + CGFloat(value.fraction) * extent

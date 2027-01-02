@@ -103,7 +103,7 @@ public object ModuleGlue {
         public fun place(node: Long, created: ModuleView)
     }
 
-    /** Applies the `OP_VIEWS` of a frame, whose format `mobile.rs` describes. */
+    /** Applies the part of a frame for the Views, whose format `frame_bytes.rs` describes. */
     @JvmStatic
     public fun applyViews(frame: ByteBuffer, nodes: ViewNodes): Unit = orCrash {
         val reader = ModuleReader(frame)

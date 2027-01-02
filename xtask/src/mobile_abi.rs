@@ -19,29 +19,8 @@ struct GeneratedAbi {
 
 const MOBILE_TYPES: &[&str] = &[
     "MobileHostCapabilities",
-    "MobileRect",
-    "MobileLayoutGeometry",
-    "MobileColor",
-    "MobileLengthPercentage",
-    "MobileBoxPaint",
-    "MobileBoxShadow",
-    "MobileClipInset",
-    "MobileClipCircle",
-    "MobileClipEllipse",
-    "MobilePathCommand",
-    "MobileClipPathCommands",
-    "MobileClipPath",
-    "MobileGradientStop",
-    "MobileRadialGradient",
-    "MobileConicGradient",
-    "MobileBackgroundImage",
-    "MobileBackgroundLayer",
     "MobileFontFeature",
     "MobileFontVariation",
-    "MobileText",
-    "MobileOperation",
-    "MobileFrame",
-    "MobileApplyResponse",
     "MobileMemberRegistration",
     "MobileElementRegistration",
     "MobileBootstrap",
@@ -61,7 +40,6 @@ const CALLBACKS: &[(&str, &str)] = &[
     ("BootstrapCallback", "WhiskerMobileBootstrapCallback"),
     ("MeasureCallback", "WhiskerMobileMeasureCallback"),
     ("PresentFrameCallback", "WhiskerMobilePresentFrameCallback"),
-    ("PresentBytesCallback", "WhiskerMobilePresentBytesCallback"),
     (
         "ResourceCommandCallback",
         "WhiskerMobileResourceCommandCallback",
@@ -267,23 +245,14 @@ fn layout_assertions() -> &'static str {
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerValueRaw) == 24, "WhiskerValueRaw ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerKeyValueRaw) == 40, "WhiskerKeyValueRaw ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileHostCapabilities) == 24, "WhiskerMobileHostCapabilities ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileOperation) == 72, "WhiskerMobileOperation ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileFrame) == 72, "WhiskerMobileFrame ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileMeasureRequest) == 224, "WhiskerMobileMeasureRequest ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileMeasureResponse) == 96, "WhiskerMobileMeasureResponse ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileText) == 256, "WhiskerMobileText ABI drift");
-WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileBoxPaint) == 272, "WhiskerMobileBoxPaint ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileResourceCommand) == 64, "WhiskerMobileResourceCommand ABI drift");
 WHISKER_ABI_STATIC_ASSERT(sizeof(WhiskerMobileResourceEvent) == 56, "WhiskerMobileResourceEvent ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerValueRaw, type) == 0, "WhiskerValueRaw.type ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerValueRaw, v) == 8, "WhiskerValueRaw.v ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerKeyValueRaw, value) == 16, "WhiskerKeyValueRaw.value ABI drift");
 WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileHostCapabilities, native) == 8, "WhiskerMobileHostCapabilities.native ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, node) == 8, "WhiskerMobileOperation.node ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, integer) == 40, "WhiskerMobileOperation.integer ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileOperation, payload) == 56, "WhiskerMobileOperation.payload ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileFrame, surface) == 16, "WhiskerMobileFrame.surface ABI drift");
-WHISKER_ABI_STATIC_ASSERT(offsetof(WhiskerMobileFrame, operations) == 56, "WhiskerMobileFrame.operations ABI drift");
 #undef WHISKER_ABI_STATIC_ASSERT
 #endif
 "#

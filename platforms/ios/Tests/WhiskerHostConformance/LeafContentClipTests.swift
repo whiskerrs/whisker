@@ -43,13 +43,9 @@ extension HostConformanceTests {
     }
 
     private func setRadius(_ radius: Float, topLeft: Float? = nil, on node: WhiskerNodeView) {
-        var raw = WhiskerMobileBoxPaint()
-        raw.background.kind = 1
-        let length = WhiskerMobileLengthPercentage(length: radius, fraction: 0)
-        let first = WhiskerMobileLengthPercentage(length: topLeft ?? radius, fraction: 0)
-        raw.radii_horizontal = (first, length, length, length)
-        raw.radii_vertical = (first, length, length, length)
-        let paint = HostBoxPaint(raw)
+        var rounded = FrameBoxPaint()
+        rounded.setRadius(radius, topLeft: topLeft)
+        let paint = rounded.host
         node.paint = paint
         node.boxPainter.update(paint, bounds: node.bounds)
         node.boxPaintDidChange()

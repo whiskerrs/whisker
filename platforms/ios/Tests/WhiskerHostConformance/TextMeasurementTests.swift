@@ -86,7 +86,7 @@ final class TextMeasurementTests: XCTestCase {
         let fixture = try paragraph("styled")
         let first = try measure(view, fixture: fixture)
         let layout = try XCTUnwrap(view.preparedParagraphs.layout(first.raw.key))
-        view.present(WhiskerMobileFrame())
+        view.present([])
         let second = try measure(view, fixture: fixture)
         XCTAssertFalse(view.preparedParagraphs.layout(second.raw.key) === layout)
         XCTAssertTrue(view.preparedParagraphs.layout(first.raw.key) === layout)
@@ -154,7 +154,7 @@ final class TextMeasurementTests: XCTestCase {
             XCTAssertNotNil(layout)
         }
         XCTAssertNotNil(layout)
-        view.present(WhiskerMobileFrame())
+        view.present([])
         XCTAssertNil(layout)
     }
 
@@ -279,7 +279,7 @@ final class TextMeasurementTests: XCTestCase {
         let probe: (inout WhiskerMobileMeasureRequest) -> Void = { $0.available_width_kind = 1 }
         let first = try measure(view, fixture: fixture, change: probe)
         XCTAssertNil(view.preparedParagraphs.layout(first.raw.key))
-        view.present(WhiskerMobileFrame())
+        view.present([])
         assertEqual(try measure(view, fixture: fixture) { $0.available_width_kind = 1; $0.node = 2 }, first)
         assertEqual(try measure(view, fixture: fixture) { $0.available_width_kind = 1; $0.font_size = 32 },
             try measure(WhiskerView(frame: .zero), fixture: fixture) { $0.available_width_kind = 1; $0.font_size = 32 })
