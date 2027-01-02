@@ -2,13 +2,12 @@
 
 #include <windows.h>
 
-#include <optional>
 #include <vector>
 
 #include <d2d1_1.h>
 
+#include "frame_reader.h"
 #include "paint.h"
-#include "whisker_mobile.h"
 
 namespace whisker {
 
@@ -20,7 +19,7 @@ struct BoxShadow {
   float spread = 0;
   bool inset = false;
 
-  static std::optional<BoxShadow> From(const WhiskerMobileBoxShadow& raw);
+  static BoxShadow Read(FrameReader& frame);
 };
 
 // How far outer shadows reach past the border box on every side.

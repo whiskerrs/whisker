@@ -12,6 +12,7 @@
 
 #include "background.h"
 #include "clip_path.h"
+#include "frame_reader.h"
 #include "graphics.h"
 #include "module_runtime.h"
 #include "resources.h"
@@ -23,6 +24,22 @@
 #include <winrt/Microsoft.UI.Content.h>
 
 namespace whisker {
+
+// In logical pixels relative to the parent's border box.
+struct Rect {
+  float x = 0;
+  float y = 0;
+  float width = 0;
+  float height = 0;
+
+  static Rect Read(FrameReader& frame);
+};
+
+// The content box is relative to the border box.
+struct Geometry {
+  Rect border;
+  Rect content;
+};
 
 // Mirrors the Rust scene as one Composition visual subtree per node.
 class HostScene {
@@ -50,7 +67,8 @@ class HostScene {
   void SetAsk(AskFunction ask);
   bool Bootstrap(const WhiskerMobileBootstrap& bootstrap);
   void SetScale(float scale);
-  bool Apply(const WhiskerMobileFrame& frame, WhiskerMobileApplyResponse& response);
+  // Stops the app if the frame does not fit what is on the screen.
+  void Apply(const uint8_t* bytes, size_t size);
 
   // Points are logical pixels relative to the surface.
   int32_t CursorAt(float x, float y) const;
@@ -141,8 +159,8 @@ class HostScene {
     int32_t cursor = 0;
     int32_t hit_test = 0;
     std::array<float, 6> transform{1, 0, 0, 1, 0, 0};
-    WhiskerMobileLayoutGeometry geometry{};
-    std::optional<WhiskerMobileBoxPaint> paint;
+    Geometry geometry;
+    std::optional<BoxPaint> paint;
     std::vector<BackgroundLayer> layers;
     uint32_t image_rendering = 0;
     std::vector<BoxShadow> shadows;
@@ -158,12 +176,12 @@ class HostScene {
   };
 
   void Clear();
-  bool ApplyOperation(const WhiskerMobileOperation& operation);
-  void Create(uint64_t id);
+  void ApplyOperation(FrameReader& frame);
+  void Create(uint64_t id, uint32_t element_type);
   void Delete(uint64_t id);
   void Insert(uint64_t parent, uint64_t child, uint32_t index);
   void Detach(uint64_t child);
-  void Layout(Node& node, const WhiskerMobileLayoutGeometry& geometry);
+  void Layout(Node& node, const Geometry& geometry);
   void Flatten(Node& node);
   void FitGroup(Node& node);
   // Node-local bounds of everything the node and its unclipped descendants paint.
@@ -177,8 +195,8 @@ class HostScene {
   void CreateView(uint64_t id, const ViewDefinition& definition);
   void DrawView(uint64_t id, Node& node);
   void PlaceXaml(uint64_t id, Node& node);
-  void SetProperty(uint64_t id, Node& node, uint32_t property, const WhiskerValueRaw* value);
-  void Invoke(uint64_t id, uint32_t command, const WhiskerValueRaw* arguments);
+  void SetProperty(uint64_t id, Node& node, uint32_t property, const Value& value);
+  void Invoke(uint64_t id, uint32_t command, const Value& arguments);
   bool ScrollTo(uint64_t id, std::array<float, 2> offset);
   std::array<float, 2> ContentExtent(const Node& node) const;
   std::array<float, 2> MaxScrollOffset(const Node& node) const;

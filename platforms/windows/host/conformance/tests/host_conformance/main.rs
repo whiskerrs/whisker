@@ -32,21 +32,16 @@ use whisker_protocol::{
 
 use whisker_driver::ffi_runtime::host_conformance::{frame_sink, measurement_provider};
 use whisker_driver_sys::{
-    MobileApplyResponse, MobileFrame, MobileMeasureRequest, MobileMeasureResponse,
-    MobileResourceCommand, RESOURCE_COMMAND_LOAD, RESOURCE_COMMAND_RELEASE, RESOURCE_RASTER_IMAGE,
-    RESOURCE_SOURCE_BYTES, RESOURCE_SOURCE_NONE, RESOURCE_SOURCE_URL, WhiskerBytesRef,
-    WhiskerStringRef,
+    MobileMeasureRequest, MobileMeasureResponse, MobileResourceCommand, RESOURCE_COMMAND_LOAD,
+    RESOURCE_COMMAND_RELEASE, RESOURCE_RASTER_IMAGE, RESOURCE_SOURCE_BYTES, RESOURCE_SOURCE_NONE,
+    RESOURCE_SOURCE_URL, WhiskerBytesRef, WhiskerStringRef,
 };
 
 use whisker_windows_host_conformance::*;
 
-extern "C" fn present_frame(
-    host: *mut c_void,
-    frame: *const MobileFrame,
-    response: *mut MobileApplyResponse,
-) -> bool {
+extern "C" fn present_bytes(host: *mut c_void, bytes: *const u8, size: usize) {
     // SAFETY: the driver passes the live Host this sink was built with and a frame valid for the call.
-    unsafe { whisker_host_conformance_present(host, frame, response) }
+    unsafe { whisker_host_conformance_present(host, bytes, size) }
 }
 
 extern "C" fn measure(
@@ -737,7 +732,7 @@ impl Driver {
         );
         // SAFETY: the capability profile is a plain value.
         let capabilities = unsafe { whisker_host_conformance_capabilities() };
-        let mut sink = frame_sink(present_frame, host.cast(), &capabilities);
+        let mut sink = frame_sink(present_bytes, host.cast(), &capabilities);
         self.frames = Some(Box::new(move |packet| {
             sink.present(packet).map_err(|error| format!("{error:?}"))
         }));

@@ -13,6 +13,7 @@
 #include <winrt/Windows.Web.Http.h>
 
 #include "text.h"
+#include "value.h"
 
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -112,7 +113,7 @@ bool ResourceService::Load(uint64_t id, uint64_t generation,
         return true;
       }
       winrt::Windows::Web::Http::HttpClient client;
-      auto request = client.GetBufferAsync(winrt::Windows::Foundation::Uri(Widen(command.identifier)));
+      auto request = client.GetBufferAsync(winrt::Windows::Foundation::Uri(Widen(View(command.identifier))));
       request.Completed([self = self_, queue, id, generation](auto const& operation, auto status) {
         std::optional<std::vector<uint8_t>> bytes;
         if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
@@ -132,7 +133,7 @@ bool ResourceService::Load(uint64_t id, uint64_t generation,
       return true;
     }
     case WHISKER_RESOURCE_SOURCE_BUNDLED_ASSET: {
-      auto path = AssetRoot() / std::filesystem::path(Widen(command.identifier));
+      auto path = AssetRoot() / std::filesystem::path(Widen(View(command.identifier)));
       std::ifstream file(path, std::ios::binary);
       if (identifier.empty() || !file) {
         Fail(id, generation, WHISKER_RESOURCE_FAILURE_NOT_FOUND);

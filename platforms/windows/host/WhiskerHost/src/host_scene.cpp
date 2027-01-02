@@ -31,23 +31,20 @@ constexpr int32_t kHitTestNone = 1;
 constexpr int32_t kHitTestBoxOnly = 2;
 constexpr int32_t kHitTestDescendantsOnly = 3;
 
-winrt::Windows::UI::Color ToColor(const WhiskerMobileColor& color) {
-  auto c = ToD2DColor(color);
+winrt::Windows::UI::Color ToColor(const D2D1_COLOR_F& c) {
   auto byte = [](float v) { return static_cast<uint8_t>(std::lround(v * 255.0f)); };
   return {byte(c.a), byte(c.r), byte(c.g), byte(c.b)};
 }
 
-TextStyle ViewTextStyle(const WhiskerMobileText& text) {
+TextStyle ViewTextStyle(const FrameTextStyle& text) {
   TextStyle style;
-  for (size_t i = 0; i < text.font_family_count; ++i) {
-    style.font_families.emplace_back(View(text.font_families[i]));
-  }
-  style.font_size = text.font_size;
-  style.font_weight = text.font_weight;
-  style.italic = text.font_style != 0;
+  style.font_families.assign(text.families.begin(), text.families.end());
+  style.font_size = text.size;
+  style.font_weight = static_cast<uint16_t>(text.weight);
+  style.italic = text.style != 0;
   if (text.line_height > 0) style.line_height = text.line_height;
   style.letter_spacing = text.letter_spacing;
-  style.color = ToD2DColor(text.color);
+  style.color = text.color;
   bool rtl = text.direction == 2;
   style.direction = rtl ? TextDirection::Rtl : TextDirection::Ltr;
   switch (text.alignment) {
@@ -100,15 +97,39 @@ HRESULT __stdcall GeometrySource::GetGeometry(ID2D1Geometry** value) {
   return TryGetGeometryUsingFactory(SharedFactory(), value);
 }
 
-BoxGeometry Boxes(const std::optional<WhiskerMobileBoxPaint>& paint,
-                  const WhiskerMobileLayoutGeometry& geometry) {
+RoundedRect BorderShape(const std::optional<BoxPaint>& paint, const Rect& border) {
+  return RoundedRect::From(D2D1::RectF(0, 0, border.width, border.height),
+                           paint ? paint->radii : CornerRadii{});
+}
+
+BoxGeometry Boxes(const std::optional<BoxPaint>& paint, const Geometry& geometry) {
   auto const& border = geometry.border;
   auto const& content = geometry.content;
-  auto rounded = RoundedRect::From(paint ? &*paint : nullptr, border.width, border.height);
+  auto rounded = BorderShape(paint, border);
   auto widths = paint ? BorderWidths(*paint, border.width) : std::array<float, 4>{};
   return {rounded, rounded.Shrink(widths[0], widths[1], widths[2], widths[3]),
           rounded.Shrink(content.y, border.width - content.x - content.width,
                          border.height - content.y - content.height, content.x)};
+}
+
+// Windows has no accessibility tree for the views that Rust draws.
+void SkipAccessibility(FrameReader& frame) {
+  auto text = [&] {
+    if (frame.Bool()) frame.Text();
+  };
+  auto flag = [&] {
+    if (frame.Bool()) frame.Bool();
+  };
+  text();
+  text();
+  text();
+  text();
+  frame.Bool();
+  frame.Bool();
+  flag();
+  flag();
+  text();
+  flag();
 }
 
 bool HasInsetShadow(const std::vector<BoxShadow>& shadows) {
@@ -174,30 +195,29 @@ void HostScene::SetScale(float scale) {
   }
 }
 
-bool HostScene::Apply(const WhiskerMobileFrame& frame, WhiskerMobileApplyResponse& response) {
-  response.revision = revision_;
-  if (frame.abi_major != WHISKER_MOBILE_ABI_MAJOR ||
-      frame.protocol_major != WHISKER_FRAME_PROTOCOL_MAJOR ||
-      (frame.operation_count != 0 && frame.operations == nullptr)) {
-    response.status = WHISKER_APPLY_REJECTED;
-    return true;
+Rect Rect::Read(FrameReader& frame) {
+  Rect rect;
+  rect.x = frame.F32();
+  rect.y = frame.F32();
+  rect.width = frame.F32();
+  rect.height = frame.F32();
+  return rect;
+}
+
+void HostScene::Apply(const uint8_t* bytes, size_t size) try {
+  FrameReader frame(bytes, size);
+  bool snapshot = frame.U32() == WHISKER_FRAME_SNAPSHOT;
+  auto epoch = frame.U32();
+  auto base = frame.U64();
+  auto target = frame.U64();
+  if (snapshot) {
+    Clear();
+  } else if (epoch != scene_epoch_ || base != revision_) {
+    StopApp("a frame is for another state of the screen");
   }
-  bool snapshot = frame.mode == WHISKER_FRAME_SNAPSHOT;
-  if (!snapshot && (frame.scene_epoch != scene_epoch_ || frame.base_revision != revision_)) {
-    response.status = WHISKER_APPLY_NEED_SNAPSHOT;
-    return true;
-  }
-  if (snapshot && frame.base_revision != 0) {
-    response.status = WHISKER_APPLY_REJECTED;
-    return true;
-  }
-  if (snapshot) Clear();
-  for (size_t i = 0; i < frame.operation_count; ++i) {
-    if (!ApplyOperation(frame.operations[i])) {
-      response.status = WHISKER_APPLY_REJECTED;
-      return true;
-    }
-  }
+  auto operations = frame.Take(frame.U32());
+  while (!operations.AtEnd()) ApplyOperation(operations);
+  if (!frame.AtEnd()) StopApp("a frame has properties that only other Hosts take by number");
   for (auto parent : dirty_children_) SyncChildren(parent);
   dirty_children_.clear();
   for (auto& [id, node] : nodes_) {
@@ -208,11 +228,12 @@ bool HostScene::Apply(const WhiskerMobileFrame& frame, WhiskerMobileApplyRespons
   for (auto& [id, node] : nodes_) {
     if (node.group) FitGroup(node);
   }
-  scene_epoch_ = frame.scene_epoch;
-  revision_ = frame.target_revision;
-  response.status = WHISKER_APPLY_ACCEPTED;
-  response.revision = revision_;
-  return true;
+  scene_epoch_ = epoch;
+  revision_ = target;
+} catch (winrt::hresult_error const& error) {
+  StopApp("a frame failed: " + winrt::to_string(error.message()));
+} catch (std::exception const& error) {
+  StopApp("a frame failed: " + std::string(error.what()));
 }
 
 void HostScene::Clear() {
@@ -226,108 +247,89 @@ void HostScene::Clear() {
   dirty_views_.clear();
 }
 
-bool HostScene::ApplyOperation(const WhiskerMobileOperation& op) {
-  if (op.tag == WHISKER_OP_CREATE) {
-    if (op.node == 0 || nodes_.contains(op.node)) return false;
-    Create(op.node);
-    auto& node = nodes_.at(op.node);
-    node.element_type = op.member;
-    if (auto element = ElementOf(node); element && element->kind == Kind::ScrollView) {
-      node.scroll.emplace();
-      node.scroll_content = compositor_.CreateContainerVisual();
-      node.children_visual.Children().InsertAtTop(node.scroll_content);
-      UpdateClip(node);
-    }
-    if (auto element = ElementOf(node); element && element->view) {
-      CreateView(op.node, *element->view);
-    }
-    return true;
+void HostScene::ApplyOperation(FrameReader& frame) {
+  auto tag = frame.U32();
+  auto id = frame.U64();
+  if (tag == WHISKER_OP_CREATE) {
+    Create(id, frame.U32());
+    return;
   }
-  if (op.tag == WHISKER_OP_INSERT || op.tag == WHISKER_OP_MOVE || op.tag == WHISKER_OP_REMOVE) {
-    if (!nodes_.contains(op.parent) || !nodes_.contains(op.child)) return false;
-    if (op.tag == WHISKER_OP_REMOVE) {
-      Detach(op.child);
-    } else {
-      Insert(op.parent, op.child, op.index);
-    }
-    return true;
-  }
-  auto it = nodes_.find(op.node);
-  if (it == nodes_.end()) return false;
+  auto it = nodes_.find(id);
+  if (it == nodes_.end()) StopApp("operation " + std::to_string(tag) + " without a node");
   auto& node = it->second;
-  switch (op.tag) {
+  switch (tag) {
     case WHISKER_OP_DELETE:
-      Delete(op.node);
+      Delete(id);
       break;
-    case WHISKER_OP_LAYOUT:
-      if (!op.payload) return false;
-      Layout(node, *static_cast<const WhiskerMobileLayoutGeometry*>(op.payload));
-      if (node.view) dirty_views_.insert(op.node);
+    case WHISKER_OP_INSERT:
+    case WHISKER_OP_MOVE: {
+      auto parent = frame.U64();
+      Insert(parent, id, frame.U32());
       break;
-    case WHISKER_OP_PAINT: {
-      if (!op.payload) return false;
-      node.paint = OwnedPaint(*static_cast<const WhiskerMobileBoxPaint*>(op.payload));
+    }
+    case WHISKER_OP_REMOVE:
+      frame.U64();
+      Detach(id);
+      break;
+    case WHISKER_OP_LAYOUT: {
+      auto border = Rect::Read(frame);
+      Layout(node, {border, Rect::Read(frame)});
+      if (node.view) dirty_views_.insert(id);
+      break;
+    }
+    case WHISKER_OP_PAINT:
+      node.paint = BoxPaint::Read(frame);
       node.box_dirty = true;
       UpdateClip(node);
       UpdateClipPath(node);
       break;
-    }
-    case WHISKER_OP_BACKGROUND_LAYERS: {
-      if (op.payload_count && !op.payload) return false;
+    case WHISKER_OP_BACKGROUND_LAYERS:
       node.layers.clear();
-      auto layers = static_cast<const WhiskerMobileBackgroundLayer*>(op.payload);
-      for (size_t i = 0; i < op.payload_count; ++i) {
-        if (auto layer = BackgroundLayer::From(layers[i], resources_)) {
+      for (auto count = frame.U32(); count > 0; --count) {
+        if (auto layer = BackgroundLayer::Read(frame, resources_)) {
           node.layers.push_back(std::move(*layer));
         }
       }
       node.box_dirty = true;
       break;
-    }
-    case WHISKER_OP_BOX_SHADOWS: {
-      if (op.payload_count && !op.payload) return false;
-      node.shadows.clear();
-      auto shadows = static_cast<const WhiskerMobileBoxShadow*>(op.payload);
-      for (size_t i = 0; i < op.payload_count; ++i) {
-        if (auto shadow = BoxShadow::From(shadows[i])) node.shadows.push_back(*shadow);
-      }
+    case WHISKER_OP_BOX_SHADOWS:
+      node.shadows = frame.List(BoxShadow::Read);
       node.box_dirty = true;
       break;
-    }
     case WHISKER_OP_IMAGE_RENDERING:
-      node.image_rendering = static_cast<uint32_t>(op.integer);
+      node.image_rendering = frame.U32();
       node.box_dirty = true;
       break;
     case WHISKER_OP_CLIP_PATH:
       node.clip_path.reset();
-      if (op.payload) {
-        node.clip_path = ClipPath::From(*static_cast<const WhiskerMobileClipPath*>(op.payload));
-      }
+      if (frame.Bool()) node.clip_path = ClipPath::Read(frame);
       UpdateClipPath(node);
       break;
     case WHISKER_OP_CLIP:
-      node.clip_horizontal = op.flags & 1;
-      node.clip_vertical = op.flags & 2;
+      node.clip_horizontal = frame.Bool();
+      node.clip_vertical = frame.Bool();
       UpdateClip(node);
       break;
     case WHISKER_OP_TRANSFORM: {
-      if (!op.payload || op.payload_count != 16) return false;
-      auto m = static_cast<const float*>(op.payload);
+      std::array<float, 16> m;
+      for (auto& value : m) value = frame.F32();
       node.transform = {m[0], m[1], m[4], m[5], m[12], m[13]};
       node.visual.TransformMatrix({m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
                                    m[10], m[11], m[12], m[13], m[14], m[15]});
       break;
     }
-    case WHISKER_OP_OPACITY:
-      if (op.scalar < 1 && !node.group) Flatten(node);
+    case WHISKER_OP_OPACITY: {
+      auto opacity = frame.F32();
+      if (opacity < 1 && !node.group) Flatten(node);
       if (node.group) {
-        node.group_sprite.Opacity(op.scalar);
+        node.group_sprite.Opacity(opacity);
       } else {
-        node.visual.Opacity(op.scalar);
+        node.visual.Opacity(opacity);
       }
       break;
+    }
     case WHISKER_OP_VISIBILITY:
-      node.visible = op.integer != 0;
+      node.visible = frame.Bool();
       node.background.IsVisible(node.visible);
       if (node.shadow) node.shadow.IsVisible(node.visible);
       if (node.text_sprite) node.text_sprite.IsVisible(node.visible);
@@ -335,62 +337,88 @@ bool HostScene::ApplyOperation(const WhiskerMobileOperation& op) {
       if (node.xaml) node.xaml->placement.IsVisible(node.visible);
       break;
     case WHISKER_OP_Z_ORDER:
-      node.z_order = op.integer;
+      node.z_order = frame.I32();
       dirty_children_.insert(node.parent);
       break;
-    case WHISKER_OP_PROPERTY:
-      if (!op.payload) return false;
-      SetProperty(op.node, node, op.member, static_cast<const WhiskerValueRaw*>(op.payload));
+    case WHISKER_OP_PROPERTY: {
+      auto property = frame.U32();
+      SetProperty(id, node, property, frame.Value());
       break;
+    }
     case WHISKER_OP_CLEAR_PROPERTY:
-      SetProperty(op.node, node, op.member, nullptr);
+      SetProperty(id, node, frame.U32(), {});
       break;
     case WHISKER_OP_EVENT_MASK:
-      node.event_mask = op.wide;
+      node.event_mask = frame.U64();
       break;
     case WHISKER_OP_HIT_TEST:
-      node.hit_test = op.integer;
+      node.hit_test = frame.I32();
       break;
     case WHISKER_OP_CURSOR:
-      node.cursor = op.integer;
+      node.cursor = frame.I32();
       break;
-    case WHISKER_OP_COMMAND:
-      if (!op.payload) return false;
-      Invoke(op.node, op.member, static_cast<const WhiskerValueRaw*>(op.payload));
+    case WHISKER_OP_COMMAND: {
+      auto command = frame.U32();
+      Invoke(id, command, frame.Value());
       break;
+    }
     case WHISKER_OP_TEXT:
+      node.text = TextContent::Read(frame);
+      node.has_text = true;
+      node.text_dirty = true;
+      break;
     case WHISKER_OP_TEXT_STYLE: {
-      if (!op.payload) return false;
-      auto const& text = *static_cast<const WhiskerMobileText*>(op.payload);
-      if (op.tag == WHISKER_OP_TEXT_STYLE && node.view) {
+      auto style = FrameTextStyle::Read(frame);
+      if (node.view) {
         if (node.view_definition->text_style) {
-          node.view_definition->text_style(*node.view, ViewTextStyle(text));
+          node.view_definition->text_style(*node.view, ViewTextStyle(style));
         }
         break;
       }
-      auto content = node.text.text;
-      node.text = TextContent::From(text);
-      if (op.tag == WHISKER_OP_TEXT_STYLE) node.text.text = std::move(content);
+      auto text = std::move(node.text.text);
+      node.text = TextContent::From(style);
+      node.text.text = std::move(text);
       node.has_text = true;
       node.text_dirty = true;
       break;
     }
-    default:
+    case WHISKER_OP_ACCESSIBILITY:
+      SkipAccessibility(frame);
       break;
+    case WHISKER_OP_BACKDROP_BLUR:
+      frame.F32();
+      break;
+    case WHISKER_OP_CAPTURE:
+    case WHISKER_OP_RELEASE_CAPTURE:
+      frame.U64();
+      break;
+    default:
+      StopApp("a frame has the unknown operation " + std::to_string(tag));
   }
-  return true;
 }
 
-void HostScene::Create(uint64_t id) {
+void HostScene::Create(uint64_t id, uint32_t element_type) {
   Node node;
+  node.element_type = element_type;
   node.visual = compositor_.CreateContainerVisual();
   node.background = compositor_.CreateSpriteVisual();
   node.children_visual = compositor_.CreateContainerVisual();
   node.visual.Children().InsertAtTop(node.background);
   node.visual.Children().InsertAtTop(node.children_visual);
-  nodes_.emplace(id, std::move(node));
+  auto [created, is_new] = nodes_.emplace(id, std::move(node));
+  if (!is_new) StopApp("a frame creates a node twice");
   roots_.push_back(id);
   dirty_children_.insert(kRoot);
+  auto element = ElementOf(created->second);
+  if (!element) return;
+  if (element->kind == Kind::ScrollView) {
+    auto& scroller = created->second;
+    scroller.scroll.emplace();
+    scroller.scroll_content = compositor_.CreateContainerVisual();
+    scroller.children_visual.Children().InsertAtTop(scroller.scroll_content);
+    UpdateClip(scroller);
+  }
+  if (element->view) CreateView(id, *element->view);
 }
 
 // Composition fades each child separately (even under a LayerVisual), so translucent nodes draw
@@ -531,7 +559,7 @@ void HostScene::SyncChildren(uint64_t parent) {
   }
 }
 
-void HostScene::Layout(Node& node, const WhiskerMobileLayoutGeometry& geometry) {
+void HostScene::Layout(Node& node, const Geometry& geometry) {
   node.geometry = geometry;
   auto const& border = geometry.border;
   node.visual.Offset({border.x, border.y, 0});
@@ -555,7 +583,7 @@ void HostScene::UpdateClip(Node& node) {
   }
   auto const& border = node.geometry.border;
   if (horizontal && vertical) {
-    auto rounded = RoundedRect::From(node.paint ? &*node.paint : nullptr, border.width, border.height);
+    auto rounded = BorderShape(node.paint, border);
     if (!rounded.IsRectilinear()) {
       auto source = winrt::make<GeometrySource>(
           [rounded](ID2D1Factory* factory) { return rounded.Geometry(factory).as<ID2D1Geometry>(); });
@@ -597,7 +625,7 @@ void HostScene::DrawBox(Node& node) {
     node.background.Brush(nullptr);
     return;
   }
-  auto const paint = node.paint.value_or(WhiskerMobileBoxPaint{});
+  auto const paint = node.paint.value_or(BoxPaint{});
   if ((node.layers.empty() && !HasInsetShadow(node.shadows) &&
        !NeedsBoxSurface(paint, border.width, border.height)) ||
       border.width <= 0 || border.height <= 0) {
@@ -645,7 +673,7 @@ void HostScene::DrawShadow(Node& node) {
   node.shadow.Brush(brush);
   node.shadow.Offset({-extent, -extent, 0});
   node.shadow.Size({width, height});
-  auto rounded = RoundedRect::From(node.paint ? &*node.paint : nullptr, border.width, border.height);
+  auto rounded = BorderShape(node.paint, border);
   DrawSurface(surface, scale_, [&](ID2D1DeviceContext* context) {
     D2D1_MATRIX_3X2_F transform;
     context->GetTransform(&transform);
@@ -692,34 +720,32 @@ const HostScene::Element* HostScene::ElementOf(const Node& node) const {
   return it == elements_.end() ? nullptr : &it->second;
 }
 
-void HostScene::SetProperty(uint64_t id, Node& node, uint32_t property,
-                            const WhiskerValueRaw* value) {
+void HostScene::SetProperty(uint64_t id, Node& node, uint32_t property, const Value& value) {
   auto element = ElementOf(node);
   if (!element) return;
   auto name = element->properties.find(property);
   if (name == element->properties.end()) return;
   if (node.view) {
     if (name->second == "whisker-object") {
-      node.view_context->SetObject(value && value->type == WHISKER_VALUE_INT ? value->v.i : 0);
+      node.view_context->SetObject(value.AsInt().value_or(0));
       return;
     }
     auto handler = node.view_definition->properties.find(name->second);
     if (handler != node.view_definition->properties.end()) {
-      handler->second(*node.view, FromRaw(value));
+      handler->second(*node.view, value);
       dirty_views_.insert(id);
     }
     return;
   }
   if (!node.scroll) return;
   if (name->second == "scroll-orientation") {
-    node.scroll->horizontal = value && value->type == WHISKER_VALUE_STRING &&
-                              View(value->v.s) == "horizontal";
+    node.scroll->horizontal = value.AsString() == "horizontal";
   } else if (name->second == "enable-scroll") {
-    node.scroll->enabled = !value || value->type != WHISKER_VALUE_BOOL || value->v.b;
+    node.scroll->enabled = value.AsBool().value_or(true);
   }
 }
 
-void HostScene::Invoke(uint64_t id, uint32_t command, const WhiskerValueRaw* arguments) {
+void HostScene::Invoke(uint64_t id, uint32_t command, const Value& arguments) {
   auto& node = nodes_.at(id);
   if (node.view) {
     auto element = ElementOf(node);
@@ -728,13 +754,13 @@ void HostScene::Invoke(uint64_t id, uint32_t command, const WhiskerValueRaw* arg
     if (name == element->commands.end()) return;
     auto handler = node.view_definition->commands.find(name->second);
     if (handler != node.view_definition->commands.end()) {
-      handler->second(*node.view, FromRaw(arguments));
+      handler->second(*node.view, arguments);
       dirty_views_.insert(id);
     }
     return;
   }
   if (!node.scroll || (command != kScrollToCommand && command != kScrollByCommand)) return;
-  float distance = Number(MapEntry(arguments, "offset"));
+  float distance = Number(arguments.Get("offset"));
   auto offset = node.scroll->offset;
   size_t axis = node.scroll->horizontal ? 0 : 1;
   offset[axis] = command == kScrollByCommand ? offset[axis] + distance : distance;

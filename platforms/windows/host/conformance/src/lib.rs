@@ -5,8 +5,7 @@
 use std::ffi::c_void;
 
 use whisker_driver_sys::{
-    MobileApplyResponse, MobileFrame, MobileHostCapabilities, MobileMeasureRequest,
-    MobileMeasureResponse, MobileResourceCommand,
+    MobileHostCapabilities, MobileMeasureRequest, MobileMeasureResponse, MobileResourceCommand,
 };
 
 #[repr(C)]
@@ -25,11 +24,7 @@ unsafe extern "C" {
     pub fn whisker_host_conformance_create() -> *mut WhiskerHostConformance;
     pub fn whisker_host_conformance_destroy(host: *mut WhiskerHostConformance);
     pub fn whisker_host_conformance_capabilities() -> MobileHostCapabilities;
-    pub fn whisker_host_conformance_present(
-        host: *mut c_void,
-        frame: *const MobileFrame,
-        response: *mut MobileApplyResponse,
-    ) -> bool;
+    pub fn whisker_host_conformance_present(host: *mut c_void, bytes: *const u8, size: usize);
     pub fn whisker_host_conformance_measure(
         host: *mut c_void,
         requests: *const MobileMeasureRequest,

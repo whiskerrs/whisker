@@ -3,14 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <string>
+
+#include "whisker_mobile.h"
 
 namespace whisker {
 
 namespace {
-
-float Resolve(const WhiskerMobileLengthPercentage& value, float basis) {
-  return value.length + value.fraction * basis;
-}
 
 float Width(const D2D1_RECT_F& rect) { return rect.right - rect.left; }
 float Height(const D2D1_RECT_F& rect) { return rect.bottom - rect.top; }
@@ -83,8 +82,8 @@ void PaintLinear(ID2D1DeviceContext* context, const BackgroundLayer& layer, D2D1
 }
 
 void PaintRadial(ID2D1DeviceContext* context, const BackgroundLayer& layer, D2D1_RECT_F tile) {
-  float rx = Resolve(layer.radius_x, Width(tile));
-  float ry = Resolve(layer.radius_y, Height(tile));
+  float rx = layer.radius_x.Resolve(Width(tile));
+  float ry = layer.radius_y.Resolve(Height(tile));
   if (rx <= 0 || ry <= 0) return;
   auto stops = ResolveStops(layer.stops, rx);
   if (stops.front().position < 0) {
@@ -93,8 +92,8 @@ void PaintRadial(ID2D1DeviceContext* context, const BackgroundLayer& layer, D2D1
     stops.insert(stops.begin(), {first, 0});
   }
   float end = std::max(1.0f, stops.back().position);
-  D2D1_POINT_2F center{tile.left + Resolve(layer.center_x, Width(tile)),
-                       tile.top + Resolve(layer.center_y, Height(tile))};
+  D2D1_POINT_2F center{tile.left + layer.center_x.Resolve(Width(tile)),
+                       tile.top + layer.center_y.Resolve(Height(tile))};
   winrt::com_ptr<ID2D1RadialGradientBrush> brush;
   winrt::check_hresult(context->CreateRadialGradientBrush(
       D2D1::RadialGradientBrushProperties(center, {0, 0}, rx * end, ry * end),
@@ -116,8 +115,8 @@ void PaintConic(ID2D1DeviceContext* context, const BackgroundLayer& layer, D2D1_
   float scale = dpi_x / 96;
   UINT32 width = std::max(1u, static_cast<UINT32>(std::ceil(Width(tile) * scale)));
   UINT32 height = std::max(1u, static_cast<UINT32>(std::ceil(Height(tile) * scale)));
-  float cx = Resolve(layer.center_x, Width(tile)) * scale;
-  float cy = Resolve(layer.center_y, Height(tile)) * scale;
+  float cx = layer.center_x.Resolve(Width(tile)) * scale;
+  float cy = layer.center_y.Resolve(Height(tile)) * scale;
   float start = layer.degrees / 360;
   std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
   auto byte = [](float v) { return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
@@ -191,52 +190,39 @@ void PaintRaster(ID2D1DeviceContext* context, const Raster& raster, D2D1_RECT_F 
 }
 
 // `natural` is the intrinsic size of a raster image, when there is one.
-D2D1_RECT_F ImageBounds(const WhiskerMobileBackgroundLayer& g, D2D1_RECT_F box,
+D2D1_RECT_F ImageBounds(const BackgroundLayer& layer, D2D1_RECT_F box,
                         std::optional<D2D1_SIZE_F> natural) {
   float box_w = Width(box);
   float box_h = Height(box);
   float w = natural ? natural->width : box_w;
   float h = natural ? natural->height : box_h;
-  switch (g.size_kind) {
-    case WHISKER_BACKGROUND_SIZE_EXPLICIT:
-      w = Resolve(g.size_width, box_w);
-      h = Resolve(g.size_height, box_h);
-      break;
-    case WHISKER_BACKGROUND_SIZE_WIDTH:
-      w = Resolve(g.size_width, box_w);
-      if (natural) h = w * natural->height / natural->width;
-      break;
-    case WHISKER_BACKGROUND_SIZE_HEIGHT:
-      h = Resolve(g.size_height, box_h);
-      if (natural) w = h * natural->width / natural->height;
-      break;
-    case WHISKER_BACKGROUND_SIZE_COVER:
-    case WHISKER_BACKGROUND_SIZE_CONTAIN:
-      if (natural) {
-        float sx = box_w / natural->width;
-        float sy = box_h / natural->height;
-        float s = g.size_kind == WHISKER_BACKGROUND_SIZE_COVER ? std::max(sx, sy) : std::min(sx, sy);
-        w = natural->width * s;
-        h = natural->height * s;
-      }
-      break;
-    default: break;
+  bool explicit_size = layer.size_kind == WHISKER_BACKGROUND_SIZE_EXPLICIT;
+  if (explicit_size) {
+    if (layer.width) w = layer.width->Resolve(box_w);
+    if (layer.height) h = layer.height->Resolve(box_h);
+    if (natural && !layer.height) h = w * natural->height / natural->width;
+    if (natural && !layer.width) w = h * natural->width / natural->height;
+  } else if (natural && layer.size_kind != WHISKER_BACKGROUND_SIZE_AUTO) {
+    float sx = box_w / natural->width;
+    float sy = box_h / natural->height;
+    float s = layer.size_kind == WHISKER_BACKGROUND_SIZE_COVER ? std::max(sx, sy) : std::min(sx, sy);
+    w = natural->width * s;
+    h = natural->height * s;
   }
-  float tile_w = RoundTile(w, box_w, g.repeat_x);
-  float tile_h = RoundTile(h, box_h, g.repeat_y);
-  bool round_x = g.repeat_x == WHISKER_BACKGROUND_ROUND;
-  bool round_y = g.repeat_y == WHISKER_BACKGROUND_ROUND;
-  bool auto_height = g.size_kind == WHISKER_BACKGROUND_SIZE_WIDTH ||
-                     (natural && g.size_kind == WHISKER_BACKGROUND_SIZE_AUTO);
-  bool auto_width = g.size_kind == WHISKER_BACKGROUND_SIZE_HEIGHT ||
-                    (natural && g.size_kind == WHISKER_BACKGROUND_SIZE_AUTO);
+  float tile_w = RoundTile(w, box_w, layer.repeat_x);
+  float tile_h = RoundTile(h, box_h, layer.repeat_y);
+  bool round_x = layer.repeat_x == WHISKER_BACKGROUND_ROUND;
+  bool round_y = layer.repeat_y == WHISKER_BACKGROUND_ROUND;
+  bool natural_size = natural && layer.size_kind == WHISKER_BACKGROUND_SIZE_AUTO;
+  bool auto_height = natural_size || (explicit_size && !layer.height);
+  bool auto_width = natural_size || (explicit_size && !layer.width);
   if (auto_height && round_x && !round_y && w > 0) {
     tile_h = h * tile_w / w;
   } else if (auto_width && round_y && !round_x && h > 0) {
     tile_w = w * tile_h / h;
   }
-  float x = box.left + g.position_x.length + g.position_x.fraction * (box_w - tile_w);
-  float y = box.top + g.position_y.length + g.position_y.fraction * (box_h - tile_h);
+  float x = box.left + layer.position_x.length + layer.position_x.fraction * (box_w - tile_w);
+  float y = box.top + layer.position_y.length + layer.position_y.fraction * (box_h - tile_h);
   return {x, y, x + tile_w, y + tile_h};
 }
 
@@ -250,18 +236,17 @@ const RoundedRect& BoxFor(uint32_t value, const BoxGeometry& boxes) {
 
 void PaintLayer(ID2D1DeviceContext* context, ID2D1Factory* factory, const BackgroundLayer& layer,
                 const BoxGeometry& boxes, uint32_t image_rendering) {
-  auto const& g = layer.geometry;
-  auto positioning = BoxFor(g.origin, boxes).rect;
+  auto positioning = BoxFor(layer.origin, boxes).rect;
   std::optional<D2D1_SIZE_F> natural;
   if (layer.raster) {
     natural = D2D1::SizeF(static_cast<float>(layer.raster->width),
                           static_cast<float>(layer.raster->height));
   }
-  auto image = ImageBounds(g, positioning, natural);
+  auto image = ImageBounds(layer, positioning, natural);
   if (Width(image) <= 0 || Height(image) <= 0) return;
-  auto const& clip = BoxFor(g.clip, boxes);
+  auto const& clip = BoxFor(layer.clip, boxes);
   winrt::com_ptr<ID2D1Geometry> mask;
-  if (g.clip == WHISKER_BACKGROUND_BOX_BORDER_AREA) {
+  if (layer.clip == WHISKER_BACKGROUND_BOX_BORDER_AREA) {
     auto outer = boxes.border.Geometry(factory);
     auto inner = boxes.padding.Geometry(factory);
     ID2D1Geometry* parts[] = {outer.get(), inner.get()};
@@ -278,19 +263,19 @@ void PaintLayer(ID2D1DeviceContext* context, ID2D1Factory* factory, const Backgr
   float inset = layer.raster ? 0 : 0.5f / std::max(dpi_x / 96, 1.0f);
   auto cover = clip.rect;
   auto xs = TileOrigins(image.left, Width(image), positioning.left, positioning.right, cover.left,
-                        cover.right, g.repeat_x);
+                        cover.right, layer.repeat_x);
   auto ys = TileOrigins(image.top, Height(image), positioning.top, positioning.bottom, cover.top,
-                        cover.bottom, g.repeat_y);
+                        cover.bottom, layer.repeat_y);
   if (xs.empty() || ys.empty() || xs.size() > 65536 / ys.size()) return;
   context->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), mask.get()), nullptr);
   for (float x : xs) {
     for (float y : ys) {
       D2D1_RECT_F tile{x, y, x + Width(image), y + Height(image)};
       auto tile_clip = tile;
-      if (g.repeat_x == WHISKER_BACKGROUND_NO_REPEAT && tile.left > positioning.left) {
+      if (layer.repeat_x == WHISKER_BACKGROUND_NO_REPEAT && tile.left > positioning.left) {
         tile_clip.left = std::min(tile_clip.right, tile_clip.left + inset);
       }
-      if (g.repeat_y == WHISKER_BACKGROUND_NO_REPEAT && tile.top > positioning.top) {
+      if (layer.repeat_y == WHISKER_BACKGROUND_NO_REPEAT && tile.top > positioning.top) {
         tile_clip.top = std::min(tile_clip.bottom, tile_clip.top + inset);
       }
       context->PushAxisAlignedClip(tile_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -311,52 +296,49 @@ void PaintLayer(ID2D1DeviceContext* context, ID2D1Factory* factory, const Backgr
 
 }  // namespace
 
-std::optional<BackgroundLayer> BackgroundLayer::From(const WhiskerMobileBackgroundLayer& raw,
+std::optional<BackgroundLayer> BackgroundLayer::Read(FrameReader& frame,
                                                      const ResourceService& resources) {
-  if (!raw.image.payload) return std::nullopt;
   BackgroundLayer layer;
-  layer.kind = raw.image.kind;
-  layer.degrees = raw.image.scalar;
-  layer.geometry = raw;
-  layer.geometry.image = {};
-  if (raw.image.kind == WHISKER_BACKGROUND_RESOURCE) {
-    if (raw.image.payload_count != 1) return std::nullopt;
-    layer.raster = resources.Find(*static_cast<const uint64_t*>(raw.image.payload));
-    if (!layer.raster) return std::nullopt;
-    return layer;
-  }
-  const WhiskerMobileGradientStop* stops = nullptr;
-  size_t count = 0;
-  switch (raw.image.kind) {
+  layer.kind = frame.U32();
+  switch (layer.kind) {
+    case WHISKER_BACKGROUND_RESOURCE:
+      layer.raster = resources.Find(frame.U64());
+      break;
     case WHISKER_BACKGROUND_LINEAR:
-      stops = static_cast<const WhiskerMobileGradientStop*>(raw.image.payload);
-      count = raw.image.payload_count;
+      layer.degrees = frame.F32();
       break;
-    case WHISKER_BACKGROUND_RADIAL: {
-      auto const& radial = *static_cast<const WhiskerMobileRadialGradient*>(raw.image.payload);
-      layer.center_x = radial.center_x;
-      layer.center_y = radial.center_y;
-      layer.radius_x = radial.radius_x;
-      layer.radius_y = radial.radius_y;
-      stops = radial.stops;
-      count = radial.stop_count;
+    case WHISKER_BACKGROUND_RADIAL:
+      layer.center_x = frame.Length();
+      layer.center_y = frame.Length();
+      layer.radius_x = frame.Length();
+      layer.radius_y = frame.Length();
       break;
-    }
-    case WHISKER_BACKGROUND_CONIC: {
-      auto const& conic = *static_cast<const WhiskerMobileConicGradient*>(raw.image.payload);
-      layer.center_x = conic.center_x;
-      layer.center_y = conic.center_y;
-      stops = conic.stops;
-      count = conic.stop_count;
+    case WHISKER_BACKGROUND_CONIC:
+      layer.degrees = frame.F32();
+      layer.center_x = frame.Length();
+      layer.center_y = frame.Length();
       break;
-    }
     default:
-      return std::nullopt;
+      StopApp("a frame has the unknown background image " + std::to_string(layer.kind));
   }
-  if (!stops || count < 2) return std::nullopt;
-  for (size_t i = 0; i < count; ++i) {
-    layer.stops.push_back({ToD2DColor(stops[i].color), stops[i].position});
+  if (layer.kind != WHISKER_BACKGROUND_RESOURCE) {
+    layer.stops = frame.List([](FrameReader& item) {
+      GradientStop stop;
+      stop.color = item.Color();
+      stop.position = item.Length();
+      return stop;
+    });
   }
+  layer.position_x = frame.Length();
+  layer.position_y = frame.Length();
+  layer.size_kind = frame.U32();
+  if (frame.Bool()) layer.width = frame.Length();
+  if (frame.Bool()) layer.height = frame.Length();
+  layer.repeat_x = frame.U32();
+  layer.repeat_y = frame.U32();
+  layer.origin = frame.U32();
+  layer.clip = frame.U32();
+  if (layer.kind == WHISKER_BACKGROUND_RESOURCE && !layer.raster) return std::nullopt;
   return layer;
 }
 
