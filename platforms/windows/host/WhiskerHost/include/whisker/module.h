@@ -15,6 +15,10 @@
 #include <variant>
 #include <vector>
 
+namespace winrt::Microsoft::UI::Composition {
+struct ContainerVisual;
+}
+
 namespace whisker {
 
 // Owned form of the values exchanged with the Rust runtime.
@@ -84,6 +88,9 @@ using Arguments = std::vector<Value>;
 // Host services available to one mounted view.
 class ViewContext {
  public:
+  // Shows the children of a `#[whisker::view(children)]`, and fills its parent unless the class
+  // changes its size. Needs `whisker/visual_module.h`.
+  virtual winrt::Microsoft::UI::Composition::ContainerVisual Container() = 0;
   virtual void Emit(std::string_view event, Value detail) = 0;
   virtual std::optional<Value> Ask(std::string_view handler, Value arguments, HANDLE surface) = 0;
   virtual void Invalidate() = 0;

@@ -3,7 +3,8 @@
 > **Status: agreed design, implemented in part.** Objects with methods,
 > handlers, `end`, and `Shared` work on Android, iOS, macOS, and the Web, and in
 > Rust on every platform. Views work on every platform, and
-> with `children` on Android, iOS, and macOS. An annotation or type that is not implemented yet is a compile error.
+> with `children` on Android, iOS, macOS, and Windows. An annotation or type that
+> is not implemented yet is a compile error.
 > [`ModuleContext` and `ViewContext`](#modulecontext) have what the contract
 > lists for Android, iOS, and macOS, except for `registerForResult`. On the
 > other Hosts they do not have it yet. `AppEvents` works on iOS, with the methods of the
@@ -747,6 +748,22 @@ class Card(context: ViewContext) : CardSpec() {
 }
 ```
 
+```cpp
+class Card : public whisker::VisualModuleView {  // whisker/visual_module.h
+ public:
+  explicit Card(whisker::ViewContext& context) : VisualModuleView(context) {
+    auto compositor = context.Container().Compositor();
+    visual_ = compositor.CreateSpriteVisual();
+    visual_.Brush(compositor.CreateColorBrush({255, 255, 240, 220}));
+    visual_.Children().InsertAtTop(context.Container());
+  }
+  winrt::Microsoft::UI::Composition::Visual Visual() override { return visual_; }
+
+ private:
+  winrt::Microsoft::UI::Composition::SpriteVisual visual_{nullptr};
+};
+```
+
 - **The class adds `container` before the constructor returns.** Otherwise the
   app stops with an error that names the class. Reading `container` in a View
   without `children` stops the app too. With the `ViewContext(context)` that a
@@ -761,6 +778,9 @@ class Card(context: ViewContext) : CardSpec() {
   whose corners then cover those of the border. `overflow: hidden` clips both. The
   View of a module without `children` is always clipped.
 - `visibility: hidden` also hides children that are `visible`.
+- On Windows `children` and `VisualModuleView` need each other, or the app stops
+  with an error that names the class. An `XamlModuleView` cannot have `children`
+  because its XAML takes the pointer before them.
 - `children` and `#[measure]` in one View are a compile error.
 - Where no Host class exists, the children show as in a `View`.
 

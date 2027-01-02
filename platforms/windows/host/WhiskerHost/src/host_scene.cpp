@@ -132,6 +132,14 @@ void SkipAccessibility(FrameReader& frame) {
   flag();
 }
 
+// The `ChildPolicy::Elements` of the bootstrap.
+constexpr uint8_t kElements = 1;
+
+bool Contains(const comp::Visual& ancestor, comp::Visual visual) {
+  while (visual && visual != ancestor) visual = visual.Parent();
+  return visual != nullptr;
+}
+
 bool HasInsetShadow(const std::vector<BoxShadow>& shadows) {
   return std::any_of(shadows.begin(), shadows.end(), [](auto const& s) { return s.inset; });
 }
@@ -155,6 +163,7 @@ bool HostScene::Bootstrap(const WhiskerMobileBootstrap& bootstrap) {
       element.commands.emplace(raw.commands[c].id, std::string(View(raw.commands[c].name)));
     }
     element.view = FindModuleView(View(raw.name));
+    element.has_children = raw.child_policy == kElements;
     for (size_t e = 0; e < raw.event_count; ++e) {
       auto id = raw.events[e].id;
       if (View(raw.events[e].name) == "scroll" && id >= 1 && id <= 64) {
@@ -282,6 +291,7 @@ void HostScene::ApplyOperation(FrameReader& frame) {
       node.box_dirty = true;
       UpdateClip(node);
       UpdateClipPath(node);
+      PlaceVisual(node);
       break;
     case WHISKER_OP_BACKGROUND_LAYERS:
       node.layers.clear();
@@ -334,6 +344,7 @@ void HostScene::ApplyOperation(FrameReader& frame) {
       if (node.shadow) node.shadow.IsVisible(node.visible);
       if (node.text_sprite) node.text_sprite.IsVisible(node.visible);
       if (node.view_sprite) node.view_sprite.IsVisible(node.visible);
+      if (node.visual_site) node.visual_site.IsVisible(node.visible);
       if (node.xaml) node.xaml->placement.IsVisible(node.visible);
       break;
     case WHISKER_OP_Z_ORDER:
@@ -418,7 +429,7 @@ void HostScene::Create(uint64_t id, uint32_t element_type) {
     scroller.children_visual.Children().InsertAtTop(scroller.scroll_content);
     UpdateClip(scroller);
   }
-  if (element->view) CreateView(id, *element->view);
+  if (element->view) CreateView(id, *element);
 }
 
 // Composition fades each child separately (even under a LayerVisual), so translucent nodes draw
@@ -432,8 +443,9 @@ void HostScene::Flatten(Node& node) {
   if (node.shadow) children.InsertAtTop(node.shadow);
   children.InsertAtTop(node.background);
   if (node.view_sprite) children.InsertAtTop(node.view_sprite);
+  if (node.visual_site) children.InsertAtTop(node.visual_site);
   if (node.text_sprite) children.InsertAtTop(node.text_sprite);
-  children.InsertAtTop(node.children_visual);
+  if (!node.container) children.InsertAtTop(node.children_visual);
   node.group_surface = compositor_.CreateVisualSurface();
   node.group_surface.SourceVisual(node.group);
   node.group_surface.SourceSize(size);
@@ -572,36 +584,31 @@ void HostScene::Layout(Node& node, const Geometry& geometry) {
   UpdateClipPath(node);
   node.box_dirty = true;
   if (node.has_text) node.text_dirty = true;
+  PlaceVisual(node);
 }
 
 void HostScene::UpdateClip(Node& node) {
+  auto const& clipped = node.container ? node.visual_site : node.children_visual;
   bool horizontal = node.clip_horizontal || node.scroll;
   bool vertical = node.clip_vertical || node.scroll;
   if (!horizontal && !vertical) {
-    node.children_visual.Clip(nullptr);
+    clipped.Clip(nullptr);
     return;
   }
   auto const& border = node.geometry.border;
-  if (horizontal && vertical) {
-    auto rounded = BorderShape(node.paint, border);
-    if (!rounded.IsRectilinear()) {
-      auto source = winrt::make<GeometrySource>(
-          [rounded](ID2D1Factory* factory) { return rounded.Geometry(factory).as<ID2D1Geometry>(); });
-      auto geometry = compositor_.CreatePathGeometry(comp::CompositionPath(source));
-      node.children_visual.Clip(compositor_.CreateGeometricClip(geometry));
-      return;
-    }
+  auto padding = Boxes(node.paint, node.geometry).padding;
+  if (horizontal && vertical && !padding.IsRectilinear()) {
+    auto source = winrt::make<GeometrySource>(
+        [padding](ID2D1Factory* factory) { return padding.Geometry(factory).as<ID2D1Geometry>(); });
+    auto geometry = compositor_.CreatePathGeometry(comp::CompositionPath(source));
+    clipped.Clip(compositor_.CreateGeometricClip(geometry));
+    return;
   }
-  auto clip = compositor_.CreateInsetClip();
-  if (!horizontal) {
-    clip.LeftInset(-kUnclipped);
-    clip.RightInset(-kUnclipped);
-  }
-  if (!vertical) {
-    clip.TopInset(-kUnclipped);
-    clip.BottomInset(-kUnclipped);
-  }
-  node.children_visual.Clip(clip);
+  auto const& box = padding.rect;
+  clipped.Clip(compositor_.CreateInsetClip(horizontal ? box.left : -kUnclipped,
+                                           vertical ? box.top : -kUnclipped,
+                                           horizontal ? border.width - box.right : -kUnclipped,
+                                           vertical ? border.height - box.bottom : -kUnclipped));
 }
 
 void HostScene::UpdateClipPath(Node& node) {
@@ -881,11 +888,36 @@ std::optional<uint64_t> HostScene::ScrollerAt(float x, float y, float dx, float 
   return std::nullopt;
 }
 
-void HostScene::CreateView(uint64_t id, const ViewDefinition& definition) {
+void HostScene::CreateView(uint64_t id, const Element& element) {
+  auto const& definition = *element.view;
   auto& node = nodes_.at(id);
   node.view_definition = &definition;
   node.view_context = std::make_unique<NodeViewContext>(*this, id);
+  if (element.has_children) {
+    node.visual.Children().Remove(node.children_visual);
+    node.container = compositor_.CreateContainerVisual();
+    node.container.RelativeSizeAdjustment({1, 1});
+    node.container.Children().InsertAtTop(node.children_visual);
+  }
   node.view = definition.create(*node.view_context);
+  auto visual_view = dynamic_cast<VisualModuleView*>(node.view.get());
+  if (!visual_view != !node.container) {
+    StopApp("the class of `" + definition.name +
+            "` has to be a `VisualModuleView` if it has `children`, and only then");
+  }
+  if (visual_view) {
+    node.module_visual = visual_view->Visual();
+    if (!Contains(node.module_visual, node.container)) {
+      StopApp("the class of `" + definition.name +
+              "` did not add `Container()` to its visual in the constructor");
+    }
+    node.module_visual.RelativeSizeAdjustment({0, 0});
+    node.visual_site = compositor_.CreateContainerVisual();
+    node.visual_site.IsVisible(node.visible);
+    node.visual_site.Children().InsertAtTop(node.module_visual);
+    node.visual.Children().InsertAbove(node.visual_site, node.background);
+    return;
+  }
   if (dynamic_cast<XamlModuleView*>(node.view.get())) {
     node.xaml = std::make_unique<XamlSite>();
     node.xaml->placement = compositor_.CreateContainerVisual();
@@ -902,6 +934,17 @@ void HostScene::CreateView(uint64_t id, const ViewDefinition& definition) {
 HostScene::XamlSite::~XamlSite() {
   if (link) link.Close();
   if (island) island.Close();
+}
+
+void HostScene::PlaceVisual(Node& node) {
+  if (!node.visual_site) return;
+  auto const& border = node.geometry.border;
+  auto padding = Boxes(node.paint, node.geometry).padding.rect;
+  node.visual_site.Size({border.width, border.height});
+  node.module_visual.Offset({padding.left, padding.top, 0});
+  node.module_visual.Size({padding.right - padding.left, padding.bottom - padding.top});
+  // Keeps the children in the coordinates of this node.
+  node.children_visual.Offset({-padding.left, -padding.top, 0});
 }
 
 void HostScene::PlaceXaml(uint64_t id, Node& node) {
@@ -975,6 +1018,7 @@ void HostScene::DrawViews() {
 }
 
 void HostScene::DrawView(uint64_t id, Node& node) {
+  if (node.visual_site) return;
   if (node.xaml) {
     PlaceXaml(id, node);
     return;
@@ -1002,6 +1046,12 @@ void HostScene::DrawView(uint64_t id, Node& node) {
   DrawSurface(surface, scale_, [&](ID2D1DeviceContext* context) {
     node.view->Draw(context, content.width, content.height);
   });
+}
+
+comp::ContainerVisual HostScene::NodeViewContext::Container() {
+  auto const& node = scene_.nodes_.at(id_);
+  if (!node.container) StopApp("only a `#[whisker::view(children)]` has a `Container()`");
+  return node.container;
 }
 
 void HostScene::NodeViewContext::Emit(std::string_view event, Value detail) {

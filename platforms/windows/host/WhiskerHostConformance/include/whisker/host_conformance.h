@@ -19,6 +19,10 @@ void whisker_host_conformance_destroy(WhiskerHostConformance* host);
 
 WhiskerMobileHostCapabilities whisker_host_conformance_capabilities(void);
 
+// `test:Card` is an orange View with `children`. `test:Forgetful` does not add its `Container()`.
+bool whisker_host_conformance_bootstrap(WhiskerHostConformance* host,
+                                        const WhiskerMobileBootstrap* bootstrap);
+
 void whisker_host_conformance_present(void* host, const uint8_t* bytes, size_t size);
 bool whisker_host_conformance_measure(void* host, const WhiskerMobileMeasureRequest* requests,
                                       size_t count, WhiskerMobileMeasureResponse* responses);

@@ -18,6 +18,7 @@
 #include "resources.h"
 #include "shadow.h"
 #include "text.h"
+#include "whisker/visual_module.h"
 #include "whisker/xaml_module.h"
 #include "whisker_mobile.h"
 
@@ -97,6 +98,7 @@ class HostScene {
     std::unordered_map<uint32_t, std::string> properties;
     std::unordered_map<uint32_t, std::string> commands;
     const ViewDefinition* view = nullptr;
+    bool has_children = false;
     uint64_t scroll_event_mask = 0;
   };
 
@@ -109,6 +111,7 @@ class HostScene {
   class NodeViewContext final : public ViewContext {
    public:
     NodeViewContext(HostScene& scene, uint64_t id) : scene_(scene), id_(id) {}
+    winrt::Microsoft::UI::Composition::ContainerVisual Container() override;
     void Emit(std::string_view event, Value detail) override;
     std::optional<Value> Ask(std::string_view handler, Value arguments, HANDLE surface) override;
     void Invalidate() override;
@@ -142,6 +145,11 @@ class HostScene {
     winrt::Microsoft::UI::Composition::SpriteVisual background{nullptr};
     winrt::Microsoft::UI::Composition::SpriteVisual text_sprite{nullptr};
     winrt::Microsoft::UI::Composition::SpriteVisual view_sprite{nullptr};
+    // Holds the visual of a `VisualModuleView`, which the Host only moves and sizes.
+    winrt::Microsoft::UI::Composition::ContainerVisual visual_site{nullptr};
+    winrt::Microsoft::UI::Composition::Visual module_visual{nullptr};
+    // What the class of a view with children places inside `module_visual`, around `children_visual`.
+    winrt::Microsoft::UI::Composition::ContainerVisual container{nullptr};
     // Declared before `view` so the view is destroyed first.
     std::unique_ptr<NodeViewContext> view_context;
     std::unique_ptr<ModuleView> view;
@@ -192,9 +200,10 @@ class HostScene {
   void DrawBox(Node& node);
   void DrawShadow(Node& node);
   void DrawText(Node& node);
-  void CreateView(uint64_t id, const ViewDefinition& definition);
+  void CreateView(uint64_t id, const Element& element);
   void DrawView(uint64_t id, Node& node);
   void PlaceXaml(uint64_t id, Node& node);
+  void PlaceVisual(Node& node);
   void SetProperty(uint64_t id, Node& node, uint32_t property, const Value& value);
   void Invoke(uint64_t id, uint32_t command, const Value& arguments);
   bool ScrollTo(uint64_t id, std::array<float, 2> offset);
